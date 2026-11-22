@@ -597,7 +597,8 @@ def _dialect_sql(sql: str, dialect: str) -> str:
 # must have. A type parameter is `(p, s)` for a decimal, read from the literals.
 _VALUES_SAMPLES: dict[str, tuple[tuple[str, ...], ...]] = {
     "string": (("'a'", "'bc'"), ("'a'", "NULL"), ("'1'", "'2'")),
-    "integer": (("1", "2"), ("-2147483648", "2147483647"), ("NULL", "1")),
+    # Not -2147483648, which sqlassert leaves untyped: DuckDB 2.0.1 types it BIGINT.
+    "integer": (("1", "2"), ("-2147483647", "2147483647"), ("NULL", "1")),
     "bigint": (("1", "2147483648"), ("-2147483649",), ("9223372036854775807",), ("-9223372036854775808", "NULL")),
     "decimal": (
         ("1.5",), ("1.5", "10.25"), ("1.50",), ("-1.5",), ("1.5", "NULL"), ("123456789012345678.123456789012345678",),

@@ -3,7 +3,7 @@
 -- does on a declared column. Text binds only where the dialect's text compares by
 -- identity. NULL does not change a column's type; mixed kinds, an expression, a
 -- boolean, an exponent, a decimal whose whole part is 0 and an all-NULL column
--- stay untyped, and so does an integer beyond BIGINT.
+-- stay untyped, and so do an integer beyond BIGINT and INTEGER's least value.
 
 CREATE TABLE t (
   id INTEGER PRIMARY KEY, code VARCHAR, name VARCHAR(20), n INTEGER, big BIGINT,
@@ -70,6 +70,13 @@ SELECT t.id FROM t
 -- DuckDB makes it a HUGEINT, MySQL a BIGINT UNSIGNED or DECIMAL, Postgres a NUMERIC.
 SELECT t.id FROM t
 /**ASSERT MANY TO ONE**/ JOIN (VALUES (9223372036854775808), (1)) AS v (k) ON t.big = v.k
+--~ UNKNOWN
+
+-- case: integer_least_value_is_untyped
+-- DuckDB 2.0.1 types -2147483648 as the negation of 2147483648, a BIGINT;
+-- another engine folds it to an INTEGER. Telling them apart buys nothing.
+SELECT t.id FROM t
+/**ASSERT MANY TO ONE**/ JOIN (VALUES (-2147483648), (1)) AS v (k) ON t.n = v.k
 --~ UNKNOWN
 
 -- case: decimal_column_binds_a_decimal_column_of_its_type

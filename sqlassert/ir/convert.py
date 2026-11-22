@@ -29,7 +29,7 @@ from sqlassert.provenance import AttachmentSite, Origin, SQL
 from sqlassert.sql_parse import (
     JOIN_MARKER_NOUNS, MARKER_NOUNS, ColumnMarker, ParsedProgram, assertion_span, column_markers,
     exhaustive_span, grouping, join_marker_kind, join_origin, literal_value, marker_position,
-    written_sql,
+    written_at, written_sql,
 )
 
 
@@ -416,7 +416,7 @@ class IrParser:
                 symbol = _Symbol(
                     name=cte.alias,
                     role=ir.RelationRole.CTE,
-                    origin=Origin(SQL, cte.sql(dialect=self.dialect)),
+                    origin=_placed(Origin(SQL, cte.sql(dialect=self.dialect)), cte.args.get("alias")),
                     body=cte.this if body is not None else None,
                     column_aliases=_column_aliases(cte),
                 )
@@ -792,7 +792,7 @@ class IrParser:
         if any(source.args.get(key) for key in ("pivots", "sample", "version", "changes")):
             relation = self._opaque_relation(source, self._source_required.get(id(source), set()))
             self._unsupported.append((relation, _unsupported_modifier(source)))
-            return self._alias(relation, source.alias_or_name, self._origin(source))
+            return self._alias(relation, source.alias_or_name, self._placed(source))
         if _is_named_table(source):
             symbol = self._table_symbols[id(source)]
             alias_name = source.alias or source.name
@@ -802,8 +802,8 @@ class IrParser:
                 if symbol.role is ir.RelationRole.VIEW:
                     self._report_cycle(symbol, source)
                 recursive = self._recursive_relation(symbol, source)
-                return self._alias(recursive, alias_name, self._origin(source), schema)
-            return self._alias(self._resolve_symbol(symbol), alias_name, self._origin(source), schema, _column_aliases(source))
+                return self._alias(recursive, alias_name, self._placed(source), schema)
+            return self._alias(self._resolve_symbol(symbol), alias_name, self._placed(source), schema, _column_aliases(source))
 
         nested = _nested_join(source) or _aliased_join(source)
         if nested is not None:
@@ -818,19 +818,19 @@ class IrParser:
             if relation is not None:
                 # DuckDB allows an unaliased FROM subquery; nothing can qualify
                 # a column by its name, so a placeholder serves.
-                return self._alias(relation, source.alias or "subquery", self._origin(source), column_aliases=_column_aliases(source))
+                return self._alias(relation, source.alias or "subquery", self._placed(source), column_aliases=_column_aliases(source))
 
         if isinstance(source, exp.Values):
             values = self._lower_values(source)
             if values is not None:
-                return self._alias(values, source.alias_or_name, self._origin(source))
+                return self._alias(values, source.alias_or_name, self._placed(source))
 
         columns = self._table_function_columns(source)
         if columns is not None:
             return self._lower_table_function(source, columns)
         opaque = self._opaque_relation(source, self._source_required.get(id(source), set()))
         self._unsupported.append((opaque, _unsupported_source(source) or _unlowered_source(source)))
-        return self._alias(opaque, source.alias_or_name or "opaque", self._origin(source))
+        return self._alias(opaque, source.alias_or_name or "opaque", self._placed(source))
 
     def _table_function_columns(self, source: Expr) -> tuple[str, ...] | None:
         """The columns a table function or UNNEST in FROM returns, when the
@@ -989,6 +989,8 @@ class IrParser:
             name = types.get("string")
         elif all(literal.type == "numeric" and _VALUES_INTEGER.fullmatch(literal.text) for literal in present):
             values = [int(literal.text) for literal in present]
+            if -(2**31) in values:
+                return None  # INTEGER's least value is typed apart: DuckDB 2.0.1 negates 2147483648, a BIGINT.
             if all(-(2**31) <= value < 2**31 for value in values):
                 name = types.get("integer")
             elif all(-(2**63) <= value < 2**63 for value in values):
@@ -1192,8 +1194,7 @@ class IrParser:
 
     def _lower_join(self, left: _Lowered, join: exp.Join) -> _Lowered:
         right = self._lower_source(join.this)
-        marked = assertion_span(join)
-        origin = self._origin(join, marked.line if marked is not None else None)
+        origin = _placed(self._origin(join), join)
         kind = _join_kind(join, self.dialect)
         if kind is None:
             return self._opaque_join(left, right, join, origin)
@@ -3293,9 +3294,20 @@ class IrParser:
         ))
         return None
 
+    def _placed(self, node: Expr) -> Origin:
+        """`node`'s Origin with where it is written, for a relation an
+        explanation points at (`rules/causes.py`)."""
+        return _placed(self._origin(node), node)
+
     def _origin(self, node: Expr, line: int | None = None) -> Origin:
         # A star's expansion names a merged USING column by a qualifier no SQL can write (`_merge_using`).
         return Origin(SQL, written_sql(node, self.dialect).replace(_USING_QUALIFIER, "using"), line)
+
+
+def _placed(origin: Origin, node: Expr | None) -> Origin:
+    """`origin` with the span where `node` is written, when it has one."""
+    span = written_at(node) if node is not None else None
+    return origin if span is None else replace(origin, line=span.line, span=span)
 
 
 def _pass_output_columns(inputs: tuple[ir.OutputColumn, ...], origin: Origin) -> tuple[ir.OutputColumn, ...]:
