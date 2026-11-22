@@ -159,7 +159,8 @@ CASES = [
     ("added literal key binds both columns", "SELECT a.id FROM a JOIN b ON a.k = b.k + 1", UnprovedJoin("no-unique-set", "undeclared-key")),
     ("one equality that binds beside one that does not", "SELECT a.id FROM a JOIN b ON a.k = b.k + 1 AND a.id = b.k / 2", UnprovedJoin("no-unique-set", "undeclared-key")),
     ("quotient key", "SELECT a.id FROM a JOIN b ON a.k = b.k / 2", UnprovedJoin("expression-key")),
-    ("cast to a type the column is not", "SELECT a.id FROM a JOIN b ON b.day = CAST(a.ts AS TIMESTAMP)", UnprovedJoin("expression-key")),
+    # A DATE beside a TIMESTAMP is its midnight, so the timestamp fixes the date (ADR 0009); b.day has no key.
+    ("cast to a timestamp fixes a date column", "SELECT a.id FROM a JOIN b ON b.day = CAST(a.ts AS TIMESTAMP)", UnprovedJoin("no-unique-set", "undeclared-key")),
     ("cast to a lossy type", "SELECT a.id FROM a JOIN b ON a.k = CAST(b.amount AS DOUBLE)", UnprovedJoin("expression-key")),
     ("expression that may be NULL for a value", "SELECT a.id FROM a JOIN b ON a.k = nullif(b.k, 0.5)", UnprovedJoin("expression-key")),
     ("an injective function against a product", "SELECT a.id FROM a JOIN b ON a.k + 1 = b.k / 2", UnprovedJoin("expression-key")),
