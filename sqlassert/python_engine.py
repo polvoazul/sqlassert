@@ -191,6 +191,16 @@ def analysis(stratum: Stratum):
         def evaluate(*args, **kwargs):
             bound = parameters.bind(*args, **kwargs)
             bound.apply_defaults()
+            arguments = tuple(sorted(bound.arguments.items()))
+            accepted = current_arena().accepted.get((function.__name__, arguments), ())
+            result = any_of(accepted) if accepted else function(*args, **kwargs)
+            return Result(result.value, function.__name__, tuple(bound.arguments.values()), [result], "claim", result.members)
+
+        # The Stratum check sits outside the cache, so a cached result cannot bypass it.
+        @wraps(function)
+        def checked(*args, **kwargs):
+            bound = parameters.bind(*args, **kwargs)
+            bound.apply_defaults()
             arena = current_arena()
             relation = _subject_relation(arena.program, bound.arguments.values())
             if relation is not None:
@@ -201,16 +211,13 @@ def analysis(stratum: Stratum):
                     )
             arena.active.append((relation, stratum, function.__name__))
             try:
-                arguments = tuple(sorted(bound.arguments.items()))
-                accepted = arena.accepted.get((function.__name__, arguments), ())
-                result = any_of(accepted) if accepted else function(*args, **kwargs)
+                return evaluate(*args, **kwargs)
             finally:
                 arena.active.pop()
-            return Result(result.value, function.__name__, tuple(bound.arguments.values()), [result], "claim", result.members)
 
-        evaluate.stratum = stratum
-        analysis_functions.append(evaluate)
-        return evaluate
+        checked.stratum = stratum  # ty: ignore[missing-attribute]
+        analysis_functions.append(checked)
+        return checked
 
     return decorate
 

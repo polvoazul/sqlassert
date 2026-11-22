@@ -113,6 +113,26 @@ def test_an_analysis_may_not_use_a_higher_stratum_fact_about_the_same_relation(m
         assert _high(join).value  # The failed call left no stale frame behind.
 
 
+def test_the_stratum_check_also_guards_a_cached_fact(monkeypatch):
+    monkeypatch.setattr(python_engine, "analysis_functions", python_engine.analysis_functions.copy())
+    conversion = convert()
+    join = conversion.program.assertions[0].property.join
+
+    @analysis(Stratum.UNIQUE_SET)
+    def _high(relation):
+        return Result(True, "high", (relation,))
+
+    @analysis(Stratum.NON_NULL)
+    def _low(relation, target):
+        return _high(target)
+
+    with Engine().session(conversion.program) as arena:
+        assert _high(join).value
+        assert any(key[0].__name__ == "_high" for key in arena.cache)
+        with pytest.raises(AssertionError, match="own or a lower stratum"):
+            _low(join, join)
+
+
 def test_any_analysis_function_accepts_declarations_without_a_rule_branch(monkeypatch):
     monkeypatch.setattr(Property, "_subclasses", Property._subclasses.copy())
     monkeypatch.setattr(python_engine, "analysis_functions", python_engine.analysis_functions.copy())
