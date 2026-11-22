@@ -41,7 +41,7 @@ constant: a cross or range join), `unresolved-key`, `untyped-key` (with
 where the type is lost: `values`, `computed`, `opaque-relation`,
 `set-operation`, `table`, `type-mismatch`), `expression-key` (every equality
 compares an expression that binds no column: a deterministic function of one
-input's columns binds the other's column when the comparison loses nothing, and
+input's columns binds the other's column when the comparison fixes it, and
 an injective one of a column (`-x`, `x + 1`) binds that column; a product, a
 float, a cast to another type, a volatile function does not),
 `no-unique-set` (the bound columns reach the Row Identity of neither input),
@@ -73,15 +73,27 @@ a One To Many (or Many To One) Join whose argument is on the side with one row
 per key.
 
 **Exact Comparison**:
-An equality `left = right` whose operands both have a known type (the type of
-a scalar expression: a column's, a literal's, a CAST's, integer arithmetic's,
-the one a CASE's results share) and that compares their values without a
-lossy coercion: both text compared by identity, or both of one type whose
-equal values are identical, or both integers (any width), or an integer or
-decimal literal beside an integer or decimal. An unknown type is none. What
-an equality pins, binds, merges into an Equality Group or makes a Functional
-Dependency of, all ask this one question.
-_Avoid_: Same type, pins, lossless comparison
+An equality `left = right` that is equal: a TRUE comparison means both sides
+are the same value. Both operands have a known type (the type of a scalar
+expression: a column's, a literal's, a CAST's, integer arithmetic's, the one a
+CASE's results share) and each widens, unchanged, into the type the engine
+compares in: both text compared by identity, or both of one type whose equal
+values are identical (a date or time type's precision aside), or both exact
+numbers (any width or scale), or a string literal beside a date or time. An
+unknown type is none. What an equality merges into an Equality Group, and the
+domains and foreign-key coverage it moves, ask this
+([ADR 0009](docs/adr/0009-equal-and-fixing-comparisons.md)).
+_Avoid_: Same type, lossless comparison
+
+**Fixing Comparison**:
+An equality `a = b` that fixes `a`: once `b`'s value is known, at most one
+value of `a` makes it TRUE. An Exact Comparison is one; so is one where the
+engine casts a side into the other's type keeping different values
+different, both compared by identity (a DATE beside a TIMESTAMP is its
+midnight: each fixes the other, though they are not the same value). What an
+equality binds as a join key, pins, or makes a Functional Dependency of, ask
+this ([ADR 0009](docs/adr/0009-equal-and-fixing-comparisons.md)).
+_Avoid_: Determining comparison
 
 **Lossy Comparison**:
 An equality comparison (`=`, `<>`, `IS [NOT] DISTINCT FROM`, an IN list or

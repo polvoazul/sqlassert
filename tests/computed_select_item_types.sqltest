@@ -30,11 +30,12 @@ SELECT *
 FROM badges
 /**ASSERT MANY TO ONE**/ JOIN keys ON badges.size = keys.k  --~ UNKNOWN
 
--- case: date_trunc_of_a_date_is_a_timestamp_so_does_not_bind_a_date
+-- case: date_trunc_of_a_date_is_a_timestamp_that_fixes_a_date
+-- A DATE beside a TIMESTAMP is its midnight: each fixes the other (ADR 0009).
 WITH months AS (SELECT DISTINCT date_trunc('month', born) AS m FROM people)
 SELECT *
 FROM dim
-/**ASSERT MANY TO ONE**/ JOIN months ON dim.month = months.m  --~ UNKNOWN
+/**ASSERT MANY TO ONE**/ JOIN months ON dim.month = months.m  --~ PROVED
 
 -- case: date_trunc_of_a_date_binds_a_timestamp
 WITH months AS (SELECT DISTINCT date_trunc('month', born) AS m FROM people)

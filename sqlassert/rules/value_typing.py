@@ -9,15 +9,25 @@ Convert records only what SQL says of one node (a declared type, a literal's
 kind, a CAST's target, a fixed result type); everything that follows from
 those is derived here, so no two places can disagree about an expression.
 
-`exact_comparison(left, right)` asks whether `left = right` compares their
-values with no lossy coercion: both types are known, and either both are text
-compared by identity, or both are of one type whose equal values are
-identical, or both are exact numbers (integers of any width, decimals of any
-scale, exact literals: the engine compares them by value), or one is a string
-literal and the other a date, time or timestamp compared by identity (the
-literal is read as that type). Every consumer of an equality reads this
-answer: what an equality pins or binds, the Equality Groups it merges, and
-the Hazard of a comparison that is not exact. An unknown type gives no fact.
+Every equality asks one of two questions (ADR 0009):
+
+- `exact_comparison(left, right)`: is `left = right` equal, so a TRUE
+  comparison means both sides are the same value? Both types are known, and
+  either both are text compared by identity, or both are of one type whose
+  equal values are identical, or both are exact numbers (integers of any
+  width, decimals of any scale, exact literals: the engine compares them by
+  value), or one is a string literal and the other a date, time or timestamp
+  compared by identity (the literal is read as that type). Equality Groups,
+  value domains and foreign-key coverage carry facts from one side to the
+  other, so they read this; so does the Hazard of a comparison that is not
+  exact.
+- `fixes(bound, value)`: once `value` is known, is at most one value of
+  `bound` TRUE against it? An equal comparison fixes; so does one where the
+  engine casts a side into the other's type keeping different values
+  different (`ValueTyping.casts_to`: a DATE beside a TIMESTAMP is its
+  midnight). Join keys, Functional Dependencies and pinning a column read this.
+
+An unknown type gives no fact.
 
 Values are assumed to stay in range (ADR 0007): how a dialect overflows
 changes no type here.
@@ -124,7 +134,7 @@ def _column_typing(column: ir.OutputColumn) -> Result[ir.ValueTyping | None]:
                     first.comparison_type, first.binary_text and second.binary_text,
                     first.identity_comparison and second.identity_comparison, first.exact_numeric and second.exact_numeric,
                     first.floating and second.floating, first.integer if first.integer == second.integer else None,
-                    first.text and second.text, first.temporal and second.temporal,
+                    first.text and second.text, first.temporal and second.temporal, first.casts_to & second.casts_to,
                 )
                 return Result(shared, "Both inputs of the set operation share the type", (column,), [left, right])
         return _unknown(column, "The inputs of the set operation do not share a type")
@@ -218,6 +228,29 @@ def exact_comparison(left: ir.ScalarExpr, right: ir.ScalarExpr) -> Result[bool]:
     if _string_literal(left) and b.temporal and b.identity_comparison or _string_literal(right) and a.temporal and a.identity_comparison:
         return Result(True, "A string literal is read as the date or time it is compared with", (left, right), premises)
     return Result(False, "The comparison may coerce a side and lose what tells values apart", (left, right), premises)
+
+
+@analysis(Stratum.COMPARISON)
+def fixes(bound: ir.ScalarExpr, value: ir.ScalarExpr) -> Result[bool]:
+    """Whether `bound = value` fixes `bound`: once `value` is known, at most
+    one value of `bound` makes it TRUE (ADR 0009). An equal comparison
+    (`exact_comparison`) does. So does one where the engine casts one side
+    into the other's type, keeping different values different, and both
+    compare by identity: `day = ts` compares the date's midnight, so a
+    timestamp equals at most one date and a date at most one timestamp. Each
+    side fixes the other, though they are not equal."""
+    exact = exact_comparison(bound, value)
+    if exact.value:
+        return Result(True, "An equal comparison fixes each side", (bound, value), [exact])
+    first, second = scalar_typing(bound), scalar_typing(value)
+    premises = [exact, first, second]
+    a, b = first.value, second.value
+    if a is not None and b is not None and a.identity_comparison and b.identity_comparison:
+        for source, target in ((a, b), (b, a)):
+            if target.comparison_type in source.casts_to:
+                why = f"The engine casts {source.comparison_type} to {target.comparison_type}, keeping different values different"
+                return Result(True, why, (bound, value), premises)
+    return Result(False, "The comparison may coerce a side and lose what tells values apart", (bound, value), premises)
 
 
 def _widest_integer(typings: Sequence[ir.ValueTyping]) -> ir.ValueTyping | None:

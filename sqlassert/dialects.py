@@ -71,6 +71,15 @@ class DialectSemantics:
     # identical. Not where it keeps the zone it was given (Trino, Snowflake's
     # TIMESTAMP_TZ, Oracle): equal instants in two zones differ as text.
     zoned_timestamp_is_instant: bool = False
+    # Pairs `(T, U)`, as the engine names the types: comparing a T with a U,
+    # the engine casts the T to U, and that cast keeps different values
+    # different but changes each (a DATE becomes its midnight). Each side then
+    # fixes the other, though they are not equal (ADR 0009). A cast that keeps
+    # each value as it is (INT to BIGINT, TIMESTAMP(3) to TIMESTAMP(6)) is not
+    # listed: those sides are equal. Certified as `injective_cast(T->U)`: the
+    # date's midnight is equal to the U, and a later time that day is not
+    # (which an engine casting the U down to a DATE would match).
+    injective_casts: tuple[tuple[str, str], ...] = ()
     pipes: PipesMeaning = None
     concat: ConcatMeaning = None
     # What `concat_ws(sep, a, ...)` does with a NULL value (a NULL separator
@@ -184,6 +193,9 @@ _SPARK = DialectSemantics(
     casts_raise=False,
     text_is_binary=True,  # UTF8_BINARY is the default collation.
     zoned_timestamp_is_instant=True,
+    # Tentative: a DATE beside a TIMESTAMP (an instant) is its midnight in
+    # the session zone, beside a TIMESTAMP_NTZ its midnight.
+    injective_casts=(("DATE", "TIMESTAMP"), ("DATE", "TIMESTAMP_NTZ")),
     pipes="strict",
     concat="strict",
     concat_ws="skips-null",
@@ -227,6 +239,9 @@ _JSON_TABLE_COLUMNS = ("key", "value", "type", "atom", "id", "parent", "fullkey"
 
 _SEMANTICS: dict[str, DialectSemantics] = {
     "duckdb": DialectSemantics(
+        # A DATE compared with a TIMESTAMP is its midnight (probed); with a
+        # TIMESTAMP WITH TIME ZONE, its midnight in the session zone.
+        injective_casts=(("DATE", "TIMESTAMP"), ("DATE", "TIMESTAMP WITH TIME ZONE")),
         checked_arithmetic=True,
         checked_sum=True,
         text_is_binary=True,
@@ -274,6 +289,8 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         alias_named_table_functions=("range", "generate_series", "unnest"),
     ),
     "postgres": DialectSemantics(
+        # Tentative: date = timestamp(tz) compares the date's midnight.
+        injective_casts=(("date", "timestamp"), ("date", "timestamptz")),
         checked_arithmetic=True,
         checked_division=True,
         checked_sum=True,
@@ -330,6 +347,10 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         alias_named_table_functions=("generate_series", "unnest", "regexp_split_to_table"),
     ),
     "mysql": DialectSemantics(
+        # Tentative: a DATE beside a DATETIME is its midnight. Not TIMESTAMP:
+        # it is compared as a local DATETIME, and the fall-back hour gives two
+        # instants one local time.
+        injective_casts=(("DATE", "DATETIME"),),
         # `*` over USING: the USING columns first, in the left input's order (probed, 8.4).
         using_star_order="left_order",
         # MySQL under its default strict sql_mode only (docs/dialects.md), so
@@ -371,6 +392,9 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         literal_types=(("decimal", "DECIMAL"), ("exponent", "DOUBLE")),
     ),
     "snowflake": DialectSemantics(
+        # Tentative: a DATE beside a TIMESTAMP_NTZ (TIMESTAMP and DATETIME by
+        # default) is its midnight. Not TIMESTAMP_TZ: it keeps the zone.
+        injective_casts=(("DATE", "TIMESTAMP_NTZ"), ("DATE", "TIMESTAMP"), ("DATE", "DATETIME")),
         # Not `checked_arithmetic`: its docs never say integer overflow raises.
         checked_division=True,
         text_is_binary=True,  # With no COLLATE, text compares by its UTF-8 representation.
@@ -406,6 +430,8 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         literal_types=(("decimal", "NUMBER"), ("exponent", "NUMBER")),
     ),
     "bigquery": DialectSemantics(
+        # Tentative: a DATE beside a DATETIME is its midnight.
+        injective_casts=(("DATE", "DATETIME"),),
         checked_arithmetic=True,
         checked_division=True,
         # Its docs: overflow raises, and NaN or an infinity makes NaN or an infinity.
@@ -455,6 +481,8 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         table_functions=(("unnest", ("unnest",)),),
     ),
     "redshift": DialectSemantics(
+        # Tentative: a DATE beside a TIMESTAMP or TIMESTAMPTZ is its midnight.
+        injective_casts=(("DATE", "TIMESTAMP"), ("DATE", "TIMESTAMPTZ")),
         checked_arithmetic=True,
         checked_division=True,
         # Not `checked_sum`: its docs say nothing of a sum that overflows or meets NaN.
@@ -494,6 +522,8 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     ),
     "spark": _SPARK,
     "hive": DialectSemantics(casts_raise=False, pipes="strict", concat="strict", unique_keys="unenforced", foreign_keys="unenforced",
+        # Tentative: a DATE beside a TIMESTAMP is its midnight.
+        injective_casts=(("DATE", "TIMESTAMP"),),
         check_constraints="unenforced",
         # Tentative. Not SHA2: `sha2(x, n)` is NULL for an unsupported `n`.
         # Tentative, from its docs and memory. Not `concat` (BINARY of BINARY);
@@ -515,6 +545,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     # SQLite claims no function result type: a value's type is its own
     # (storage class), not its expression's.
     "sqlite": DialectSemantics(
+        # No `injective_casts`: SQLite has no date or time type.
         pipes="strict",
         concat_ws="skips-null",
         using_star_order="left_position",
@@ -531,6 +562,8 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     # for a Nullable argument: a type that follows the argument, so no result
     # type is claimed.
     "clickhouse": DialectSemantics(
+        # Tentative: a Date beside a DateTime or DateTime64 is its midnight.
+        injective_casts=(("Date", "DateTime"), ("Date", "DateTime64")),
         concat_ws="strict", unique_keys="unenforced", foreign_keys="unenforced", hash_functions=("MD5Digest", "SHA", "SHA2"),
         # Tentative (probed by hand on 26.10, not certified): of a Nullable or
         # LowCardinality argument, the result is wrapped alike. Not `abs`
@@ -549,6 +582,9 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         literal_types=(("decimal", "Float64"), ("exponent", "Float64")),
     ),
     "oracle": DialectSemantics(
+        # Tentative: a DATE beside a TIMESTAMP keeps its time of day. Not
+        # TIMESTAMP WITH TIME ZONE: it keeps the zone.
+        injective_casts=(("DATE", "TIMESTAMP"),),
         empty_string_is_null=True,
         # Tentative, from its docs and memory: text functions return VARCHAR2
         # or CLOB as their argument is, math functions keep NUMBER or a binary float.
@@ -585,6 +621,9 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     # Trino has no constraint but NOT NULL: its CREATE TABLE rejects a key, so
     # one in the SQL describes a table some other engine holds.
     "trino": DialectSemantics(
+        # Tentative: a DATE beside a TIMESTAMP(p) is its midnight. Not
+        # TIMESTAMP WITH TIME ZONE: it keeps the zone.
+        injective_casts=(("DATE", "TIMESTAMP"),),
         checked_arithmetic=True,
         checked_division=True,
         checked_sum=True,

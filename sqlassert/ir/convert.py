@@ -1083,7 +1083,25 @@ class IrParser:
             return None
         if self._unscaled_decimal(kind):
             return None
+        return self._type_name(kind)
+
+    def _type_name(self, kind: exp.DataType) -> str:
+        """The name two values of one comparison type share: the type's SQL,
+        without a date or time type's parameters. TIMESTAMP(3) holds values
+        TIMESTAMP(6) holds unchanged, so they compare as one type (ADR 0009)."""
+        if kind.this in exp.DataType.TEMPORAL_TYPES and kind.expressions:
+            kind = kind.copy()
+            kind.set("expressions", [])
         return kind.sql(dialect=self.dialect)
+
+    def _casts_to(self, comparison_type: str) -> frozenset[str]:
+        """The types `comparison_type` is cast to when compared with them,
+        keeping different values different (`DialectSemantics.injective_casts`)."""
+        return frozenset(
+            self._type_name(exp.DataType.build(target, dialect=self.dialect))
+            for source, target in self.semantics.injective_casts
+            if self._type_name(exp.DataType.build(source, dialect=self.dialect)) == comparison_type
+        )
 
     def _identity_comparison(self, definition: exp.ColumnDef) -> bool:
         """Declared with a type whose equal values are identical (text only
@@ -2287,6 +2305,7 @@ class IrParser:
             comparison_type, self._is_binary_text(definition), self._identity_comparison(definition), self._exact_numeric(definition),
             floating=kind.this in _FLOATS, integer=_INTEGER_RANK.get(kind.this),
             text=kind.this in exp.DataType.TEXT_TYPES, temporal=kind.this in exp.DataType.TEMPORAL_TYPES,
+            casts_to=self._casts_to(comparison_type),
         )
 
     def _cast_typing(self, cast: exp.Cast) -> ir.ValueTyping | None:

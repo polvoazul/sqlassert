@@ -1,0 +1,85 @@
+-- Equal and fixing comparisons (ADR 0009). `a = b` is equal when both sides
+-- widen (values unchanged) into the type the engine compares in: a TRUE
+-- comparison means one value, so facts move from one side to the other. It
+-- fixes each side when the engine casts a side injectively but changes its
+-- value (a DATE beside a TIMESTAMP is its midnight): a join key or a
+-- dependency, not a moved value. A lossy cast fixes nothing.
+CREATE TABLE months (month DATE PRIMARY KEY, label VARCHAR);
+CREATE TABLE facts (month TIMESTAMP, amount INTEGER);
+CREATE TABLE stamps (ts TIMESTAMP PRIMARY KEY);
+CREATE TABLE zoned (tz TIMESTAMPTZ PRIMARY KEY);
+CREATE TABLE days (d DATE, ts TIMESTAMP, tz TIMESTAMPTZ);
+
+-- case: a_timestamp_fixes_a_date_key__duckdb
+SELECT * FROM facts /**ASSERT MANY TO ONE**/ JOIN months ON months.month = facts.month  --~ PROVED
+
+-- case: a_date_fixes_a_timestamp_key__duckdb
+SELECT * FROM days /**ASSERT MANY TO ONE**/ JOIN stamps ON stamps.ts = days.d  --~ PROVED
+
+-- case: a_date_fixes_an_instant_key__duckdb
+-- The date's midnight in the session zone: two dates are two instants in any zone.
+SELECT * FROM days /**ASSERT MANY TO ONE**/ JOIN zoned ON zoned.tz = days.d  --~ PROVED
+
+-- case: a_date_and_a_timestamp_determine_each_other
+SELECT d, ts FROM days WHERE d = ts /**ASSERT DETERMINES(d -> ts)**/  --~ PROVED
+/**ASSERT DETERMINES(ts -> d)**/  --~ PROVED
+
+-- case: a_fixing_comparison_moves_no_value
+-- `d` is a DATE, `ts` its midnight: not the same value, so `d`'s domain is not `ts`'s.
+SELECT ts FROM days WHERE d = '2024-01-01' AND ts = d /**ASSERT ENUM(ts IN ('2024-01-01'))**/  --~ UNKNOWN
+
+-- case: a_local_timestamp_does_not_fix_an_instant
+-- On the day clocks jump forward, local 02:30 and 03:30 are one instant.
+SELECT * FROM days /**ASSERT MANY TO ONE**/ JOIN zoned ON zoned.tz = days.ts  --~ UNKNOWN
+
+-- case: a_timestamp_precision_widens__postgres
+-- TIMESTAMP(3) holds values TIMESTAMP(6) holds unchanged: one comparison type.
+-- dialect: postgres
+CREATE TABLE p (ts TIMESTAMP(6) PRIMARY KEY);
+CREATE TABLE q (ts TIMESTAMP(3));
+SELECT * FROM q /**ASSERT MANY TO ONE**/ JOIN p ON p.ts = q.ts  --~ PROVED
+
+-- case: a_date_fixes_a_timestamp__postgres
+-- dialect: postgres
+SELECT * FROM facts /**ASSERT MANY TO ONE**/ JOIN months ON months.month = facts.month  --~ PROVED
+
+-- case: a_date_fixes_a_datetime__mysql
+-- dialect: mysql
+CREATE TABLE m (month DATE PRIMARY KEY);
+CREATE TABLE f (month DATETIME);
+SELECT * FROM f /**ASSERT MANY TO ONE**/ JOIN m ON m.month = f.month  --~ PROVED
+
+-- case: a_mysql_timestamp_does_not_fix_a_date
+-- MySQL compares a TIMESTAMP as a local DATETIME: not modelled as injective.
+-- dialect: mysql
+CREATE TABLE m (month DATE PRIMARY KEY);
+CREATE TABLE f (month TIMESTAMP);
+SELECT * FROM f /**ASSERT MANY TO ONE**/ JOIN m ON m.month = f.month  --~ UNKNOWN
+
+-- case: a_date_fixes_a_timestamp_ntz__snowflake
+-- dialect: snowflake
+CREATE TABLE m (month DATE PRIMARY KEY RELY);
+CREATE TABLE f (month TIMESTAMP_NTZ);
+SELECT * FROM f /**ASSERT MANY TO ONE**/ JOIN m ON m.month = f.month  --~ PROVED
+
+-- case: a_zone_keeping_timestamp_fixes_nothing__snowflake
+-- TIMESTAMP_TZ keeps the zone: equal instants in two zones differ.
+-- dialect: snowflake
+CREATE TABLE m (month DATE PRIMARY KEY RELY);
+CREATE TABLE f (month TIMESTAMP_TZ);
+SELECT * FROM f /**ASSERT MANY TO ONE**/ JOIN m ON m.month = f.month  --~ UNKNOWN
+
+-- case: a_date_fixes_a_datetime__bigquery
+-- dialect: bigquery
+CREATE TABLE m (month DATE, PRIMARY KEY (month) NOT ENFORCED);
+CREATE TABLE f (month DATETIME);
+SELECT * FROM f /**ASSERT MANY TO ONE**/ JOIN m ON m.month = f.month  --~ PROVED
+
+-- case: a_date_fixes_a_timestamp__spark
+-- dialect: spark
+SELECT * FROM facts /**ASSERT MANY TO ONE**/ JOIN months ON months.month = facts.month  --~ PROVED
+
+-- case: a_date_fixes_a_timestamp__trino
+-- dialect: trino
+CREATE TABLE f (month TIMESTAMP(6));
+SELECT * FROM f /**ASSERT MANY TO ONE**/ JOIN months ON months.month = f.month  --~ PROVED

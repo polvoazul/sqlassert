@@ -122,6 +122,7 @@ def facts(dialect: str, meaning: DialectSemantics | None = None) -> tuple[Fact, 
     found = [
         *_builtin_facts(dialect, meaning), *_flag_facts(dialect, meaning), *_result_type_facts(dialect, meaning),
         *_values_type_facts(dialect, meaning), *_literal_type_facts(dialect, meaning), *_table_function_facts(dialect, meaning),
+        *_injective_cast_facts(dialect, meaning),
     ]
     return tuple(sorted(found, key=lambda fact: fact.name))
 
@@ -677,6 +678,34 @@ def _literal_type_check(dialect: str, literal: str, expected: str) -> Check:
     if dialect not in _LITERAL_TYPE_OF:
         return Check("", "true", problem=f"{dialect} has no type function")
     return Check(f"SELECT {matches(_LITERAL_TYPE_OF[dialect].format(literal))}", "true")
+
+
+# A value of each source type of `DialectSemantics.injective_casts`, as a
+# string the engine casts to it and to the target type: (the value, the
+# target's equal value, a target value a cast down to the source would match).
+_INJECTIVE_CAST_SAMPLES = {"DATE": ("2024-01-01", "2024-01-01 00:00:00", "2024-01-01 10:00:00")}
+
+
+def _injective_cast_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
+    """Each claimed injective cast `(T, U)`: a T is equal to the U it casts to
+    (a date to its midnight), and not to a different U that a cast of the U
+    down to T would match (a later time that day)."""
+    for source, target in meaning.injective_casts:
+        name = f"injective_cast({source}->{target})"
+        remedy = f"drop ({source!r}, {target!r}) from injective_casts in dialects.py"
+        sample = _INJECTIVE_CAST_SAMPLES.get(exp.DataType.build(source, dialect=dialect).this.name)
+        if sample is None:
+            yield Fact(name, remedy, (Check("", "true", problem=f"no sample value of {source}"),))
+            continue
+        value, equal, other = sample
+
+        def compare(left: str, right: str, expected: str) -> Check:
+            return Check(
+                f"SELECT CASE WHEN CAST('{left}' AS {source}) = CAST('{right}' AS {target}) THEN {expected} ELSE 1 - {expected} END",
+                "true",
+            )
+
+        yield Fact(name, remedy, (compare(value, equal, "1"), compare(value, other, "0")))
 
 
 # Calls of each table function a dialect claims, with the argument lists its

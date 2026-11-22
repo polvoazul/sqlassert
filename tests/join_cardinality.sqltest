@@ -218,12 +218,13 @@ CREATE TABLE readings (id INTEGER PRIMARY KEY, v DOUBLE UNIQUE);
 SELECT * FROM readings /**ASSERT MANY TO ONE**/ JOIN big ON big.id = CAST(readings.v AS DOUBLE)
 --~ UNKNOWN
 
--- case: a_cast_to_another_type_binds_no_column
--- The comparison would cast the DATE to a TIMESTAMP, whose type is not the column's.
+-- case: a_cast_to_a_timestamp_still_fixes_a_date
+-- The comparison casts the DATE to its midnight, which keeps dates apart, so a
+-- timestamp equals at most one day (ADR 0009).
 CREATE TABLE events (id INTEGER PRIMARY KEY, ts TIMESTAMP UNIQUE);
 CREATE TABLE days (day DATE PRIMARY KEY);
 SELECT * FROM events /**ASSERT MANY TO ONE**/ JOIN days ON days.day = CAST(events.ts AS TIMESTAMP)
---~ UNKNOWN
+--~ PROVED
 
 -- case: a_cast_of_text_to_text_is_typed
 CREATE TABLE codes (code VARCHAR PRIMARY KEY);

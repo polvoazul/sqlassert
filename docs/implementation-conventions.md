@@ -161,9 +161,12 @@ domain language in `CONTEXT.md` and the semantic MVP boundary in
   kind, a CAST's target, a dialect-fixed result type, a row number) and derives
   the rest (integer arithmetic, a float contaminating arithmetic, the common
   type of a CASE, COALESCE or NULLIF's results, a set operation's columns).
-  `exact_comparison(left, right)` is the one question every equality asks:
-  what it pins or binds, which Equality Groups it merges, which Functional
-  Dependencies it gives, and the Lossy Comparison Hazard. Unknown and mixed
+  An equality asks one of two questions (ADR 0009): `fixes(bound, value)`
+  (at most one value of `bound` is TRUE against `value`) for what it binds,
+  pins and the Functional Dependencies it gives; `exact_comparison(left,
+  right)` (a TRUE comparison means one value) for the Equality Groups it
+  merges, the facts it moves from side to side, and the Lossy Comparison
+  Hazard. Unknown and mixed
   types do not rely on SQL's implicit casts. Set operations do not supply
   comparison types from their left arm.
   A DuckDB `UNION [ALL] BY NAME` is lowered to a positional set operation

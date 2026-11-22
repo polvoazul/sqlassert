@@ -42,6 +42,7 @@ before dialects were listed; see "Not done").
 | comparisons never NULL (`casts_raise`) | yes | yes | yes (strict `sql_mode`) | yes | yes | Databricks yes; Spark no (not documented) | yes | yes (no implicit casts) |
 | text without `COLLATE` compared by identity (`text_is_binary`) | yes | yes | no (`_ci`) | yes (UTF-8 by default) | yes (binary by default) | yes (`UTF8_BINARY` by default) | no (trailing spaces ignored) | yes (no collations) |
 | zoned timestamp compared by identity (`zoned_timestamp_is_instant`) | yes | yes | yes (`TIMESTAMP`) | no (`TIMESTAMP_TZ` keeps the zone) | yes (`TIMESTAMP`) | yes (`TIMESTAMP`) | yes | no (keeps the zone) |
+| DATE cast to its midnight beside (`injective_casts`; ADR 0009) | TIMESTAMP, TIMESTAMPTZ (probed) | timestamp, timestamptz | DATETIME (not TIMESTAMP: compared as local time) | TIMESTAMP_NTZ (not TIMESTAMP_TZ) | DATETIME | TIMESTAMP, TIMESTAMP_NTZ | TIMESTAMP, TIMESTAMPTZ | TIMESTAMP (not WITH TIME ZONE) |
 | `\|\|` | strict | lenient (`ARRAY[1] \|\| NULL` is `{1}`) | OR | strict | strict | strict | strict | strict (arrays too) |
 | `concat()` | skips NULL | skips NULL | strict | strict | strict | strict | not modelled | strict |
 | `concat_ws()` | skips NULL | skips NULL | skips NULL | strict | none | skips NULL | none | not modelled (array overload) |
@@ -379,7 +380,7 @@ certified by `scripts/certify_dialects.py`.
 
 For one row of a join's other input, an expression of that row's columns is
 one value, so an ON equality `m.c = f(o.x)` fixes the matched column `c` for
-each `o` row, if the comparison loses nothing (`rules/join_cardinality.py`,
+each `o` row, if the comparison fixes `c` (`fixes`, `rules/join_cardinality.py`,
 `_bound_columns`). `f` is any deterministic expression (`ir.determinants`:
 no volatile or user-defined function, aggregate, window or subquery); it
 need not be injective, nor `x` compared by identity, since it is one row.
@@ -391,10 +392,17 @@ does not).
 A CAST is not injective, so `CAST(m.ts AS DATE) = o.day` binds nothing of `m`
 while `m.day = CAST(o.ts AS DATE)` binds `day`.
 
-Losing nothing is `exact_comparison` of the two operands
-(`rules/value_typing.py`), the one question every equality asks (what it pins,
-binds or merges, the dependencies it gives, and the Hazard `Lossy
-comparison`), the same in every dialect (ADR 0007): both operands have a type,
+An equality asks one of two questions ([ADR 0009](adr/0009-equal-and-fixing-comparisons.md),
+`rules/value_typing.py`). `fixes(bound, value)`: once `value` is known, at most
+one value of `bound` makes it TRUE; join keys, dependencies and pinning ask
+it. It holds when the comparison is equal, or when the engine casts one side
+into the other's type keeping different values different, both compared by
+identity (`DialectSemantics.injective_casts`: a DATE beside a TIMESTAMP is its
+midnight, so each fixes the other though they are not the same value).
+`exact_comparison`: the comparison is equal, a TRUE one meaning one value on
+both sides; what an equality merges (Equality Groups), the domains and
+coverage it moves, and the Hazard `Lossy comparison` ask it, the same in
+every dialect (ADR 0007): both operands have a type,
 and either both are text compared by identity, or both have one type whose
 equal values are identical, or both are exact numbers (integers of any width,
 signed or unsigned, decimals of any precision or scale, exact literals: the

@@ -164,8 +164,10 @@ class ValueTyping:
     its `integer` width rank when it is a signed integer type (TINYINT 0, up;
     unsigned types are none), whether it is `text` (any character type, in any
     collation the dialect ships as default), and whether it is `temporal` (a
-    date, time or timestamp). An expression whose type is not known has no
-    ValueTyping."""
+    date, time or timestamp), and the types it `casts_to` when compared with
+    them, keeping different values different (`DialectSemantics.injective_casts`:
+    a DATE becomes its midnight beside a TIMESTAMP). An expression whose type
+    is not known has no ValueTyping."""
 
     comparison_type: str
     binary_text: bool
@@ -175,6 +177,7 @@ class ValueTyping:
     integer: int | None = None
     text: bool = False
     temporal: bool = False
+    casts_to: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
