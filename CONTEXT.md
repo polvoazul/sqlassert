@@ -139,16 +139,17 @@ than no marker at all.
 _Avoid_: Assertion, Property Declaration, annotation, hint
 
 **Property**:
-A structural semantic statement about a relation or query construct. The same
-Property types are used in two ways: an Assertion wraps one as a query, while a
-Property Declaration lists one as accepted Knowledge. A public Analysis
-Function evaluates a Property.
-_Avoid_: Rule, flag
+A structural semantic statement about a relation or query construct. A
+**Public Property** is user-facing: an Assertion wraps one as a query, while a
+Property Declaration lists one as accepted Knowledge (Join Cardinality, Unique
+Set). A **Private Property** is one the analysis derives only to prove others,
+and the user never names (Exact Comparison). An Analysis Function evaluates
+either kind.
+_Avoid_: Rule, flag, internal fact
 
 **Analysis Function**:
-A computation over the semantic program that returns an Analysis Result. A
-public Analysis Function evaluates a Property; an internal one derives a value
-needed by another Analysis Function.
+The implementation that evaluates a Property, Public or Private, or derives
+another value, over the semantic program, returning an Analysis Result.
 _Avoid_: Rule, property
 
 **Analysis Result**:
@@ -158,8 +159,8 @@ and members rather than by a separate evidence object.
 _Avoid_: Proof, property
 
 **Result Value**:
-The computed value inside an Analysis Result. It can be a Boolean property
-answer or a derived value used only during analysis.
+The computed value inside an Analysis Result: whether a Public or Private
+Property holds, or another derived value.
 _Avoid_: Property, proof
 
 **Evidence**:
