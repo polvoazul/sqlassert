@@ -295,9 +295,9 @@ A rewrite of the SQL itself, at one Attachment Site, that a Proof shows leaves
 the program's result unchanged as a multiset: an outer join that cannot keep a
 padded row written as an inner join, a join that is redundant or only filters,
 a redundant `DISTINCT` or grouping column, an unused CTE. It guarantees the
-same rows; a column's type or precision may change, or its arithmetic
+same rows; a column's name, type or precision may change, or its arithmetic
 overflow, which makes it a Rewrite with Caveat.
-Otherwise (same rows, same column types, no new error) it is a plain
+Otherwise (same rows, same column names and types, no new error) it is a plain
 Rewrite, suggestion type `rewrite`. `suggest` ranks Rewrites before Rewrites
 with Caveat, those before markers to paste, and those before Hazards. Every
 Rewrite is made by its Rewrite Edits, and is offered only with them.
@@ -313,18 +313,21 @@ edits, and the equivalence tests run exactly the SQL they make.
 _Avoid_: Patch, fix, rewritten query (for the edits themselves)
 
 **Rewrite with Caveat**:
-A Rewrite that keeps the rows but may change an output column's type,
-precision or overflow, its message naming the column and the risk
-(suggestion type `rewrite with caveat`): a `GROUP BY` whose groups are
-single rows, written as a projection, replaces `sum(x)` by `x` (DuckDB's
-HUGEINT sum becomes x's INTEGER, and `sum(x) + 1` as `x + 1` may overflow)
-and `avg(b)` of a BIGINT by `b` (exact, where avg's DOUBLE may round).
-sqlassert has no result-type model per dialect, so precision and type
-differences are always a caveat, never a refusal. A replacement whose value
-differs otherwise (`sum` of a BOOLEAN counts it) or whose type is unknown is
-no Rewrite.
-_Avoid_: Unsafe rewrite, approximate rewrite, lossy rewrite (the rows are
-the same)
+A Rewrite that may change an output column's name, type, precision or
+overflow, its message naming the column and the risk (suggestion type
+`rewrite with caveat`): a `GROUP BY` whose groups are single rows, written
+as a projection, replaces `sum(x)` by `x` (DuckDB's HUGEINT sum becomes x's
+INTEGER, and `sum(x) + 1` as `x + 1` may overflow) and `avg(b)` of a BIGINT
+by `b` (exact, where avg's DOUBLE may round). An aliased item keeps its
+name; an unaliased one takes the engine's name for its new text, and
+whatever reads the old name is the user's to rename (the Rewrite is still
+offered, though it breaks that reference). sqlassert has no result-type
+model per dialect, so precision and type differences are always a caveat,
+never a refusal, even where they reach a condition and so decide which rows
+pass (`HAVING avg(d) = ...` moved into WHERE): rare, and accepted. A
+replacement whose value differs otherwise (`sum` of a BOOLEAN counts it) or
+whose type is unknown is no Rewrite.
+_Avoid_: Unsafe rewrite, approximate rewrite, lossy rewrite
 
 **Implied Condition**:
 A conjunct of a WHERE or ON that the other conjuncts and the input's facts

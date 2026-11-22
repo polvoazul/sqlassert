@@ -688,7 +688,8 @@ def _grouping_is_projection(
         edits = list(having_edits)
         caveats.extend(having_caveats)
     for item in node.expressions:
-        name = quoted(item.alias if isinstance(item, exp.Alias) else written_sql(item, dialect))
+        tokens = None if isinstance(item, exp.Alias) else source.tokens_of(span(item))
+        name = quoted(item.alias if isinstance(item, exp.Alias) else source.text(*tokens) if tokens else written_sql(item, dialect))
         rewritten = _one_row(item, name, dialect, types)
         if rewritten is None:
             return None
@@ -699,6 +700,11 @@ def _grouping_is_projection(
                 return None
             edits.append(edit)
         caveats.extend(item_caveats)
+        if replacements and not isinstance(item, exp.Alias):
+            # The engine names an unaliased item after its text, which changes.
+            caveats.append(_Caveat(name, (
+                f"{name} has no alias, so its output name changes: rename by hand whatever reads it by that name"
+            ), castable=False))
     names = quoted_all(written_sql(expression, dialect) for expression in expressions)
     message = (
         f"no two rows agree on ({names}), NULL equal to NULL, so every group is one row: "
@@ -734,7 +740,8 @@ def _having_into_where(
             return None
         inner.append(Edit(edit.start - start, edit.end - start, edit.replacement))
     condition = apply_edits(source.sql[start:source.end(last)], inner)
-    caveats = [replace(caveat, castable=False) for caveat in caveats]
+    # In WHERE, a changed value decides which rows pass: rare, and caveated.
+    caveats = [replace(caveat, text=f"{caveat.text}, so WHERE may keep other rows or fail", castable=False) for caveat in caveats]
     moved = [(first, last)]
     where = node.args.get("where")
     adjacent = clause[0] == group[1] + 1

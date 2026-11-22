@@ -528,8 +528,45 @@ def test_a_having_aggregate_whose_type_may_change_is_a_caveat():
     rewrite, = suggest(ONE_ROW_SCHEMA + query).rewrites
     assert rewrite.suggest_type is SuggestType.REWRITE_WITH_CAVEAT
     assert rewrite.message.endswith(
-        "Caveat: HAVING runs its arithmetic in the type of i, not sum's result type, and may overflow where the aggregate's did not"
+        "Caveat: HAVING runs its arithmetic in the type of i, not sum's result type, and may overflow where the aggregate's did not, "
+        "so WHERE may keep other rows or fail"
     )
+
+
+def test_a_having_average_that_may_round_is_a_caveat_though_it_may_keep_other_rows():
+    # Rare, and accepted: avg's DOUBLE rounds 9007199254740993 to
+    # 9007199254740992, so HAVING keeps the row and the WHERE does not.
+    schema = "CREATE TABLE t (id INTEGER PRIMARY KEY, d DECIMAL(18, 0));"
+    query = "SELECT id FROM t GROUP BY id HAVING avg(d) = 9007199254740992"
+    rewrite, = suggest(schema + query).rewrites
+    assert rewrite.suggest_type is SuggestType.REWRITE_WITH_CAVEAT
+    assert rewrite.rewritten(schema + query).removeprefix(schema) == "SELECT id FROM t WHERE d = 9007199254740992"
+    assert (
+        "Caveat: HAVING takes d's exact value and type, where avg converts to DOUBLE in some dialects and may lose precision "
+        "(avg(9007199254740993) is 9007199254740992.0), so WHERE may keep other rows or fail"
+    ) in rewrite.message
+
+
+@pytest.mark.parametrize(("query", "replaced"), [
+    ("SELECT id, max(name) FROM users GROUP BY id", "SELECT id, name FROM users"),
+    # Offered where a reference reads the old name too: renaming it is the user's.
+    (
+        'SELECT q."max(name)" FROM (SELECT id, max(name) FROM users GROUP BY id) q',
+        'SELECT q."max(name)" FROM (SELECT id, name FROM users) q',
+    ),
+])
+def test_an_unaliased_aggregate_item_changes_its_name_with_a_caveat(query: str, replaced: str):
+    rewrite, = suggest(SCHEMA + query).rewrites
+    assert (rewrite.kind, rewrite.suggest_type) == (RewriteKind.GROUPING_PROJECTION, SuggestType.REWRITE_WITH_CAVEAT)
+    assert rewrite.rewritten(SCHEMA + query).removeprefix(SCHEMA) == replaced
+    assert rewrite.message.endswith(
+        "Caveat: 'max(name)' has no alias, so its output name changes: rename by hand whatever reads it by that name"
+    )
+
+
+def test_an_aliased_item_keeps_its_name_and_a_plain_column_is_not_renamed():
+    rewrite, = suggest(SCHEMA + "SELECT id, max(name) AS name FROM users GROUP BY id").rewrites
+    assert rewrite.suggest_type is SuggestType.REWRITE
 
 
 @pytest.mark.parametrize("having", [
