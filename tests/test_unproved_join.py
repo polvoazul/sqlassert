@@ -237,3 +237,15 @@ def test_a_correlated_function_of_another_dialect_is_one_to_many(dialect: str, s
     assert len(joins) == 1 and joins[0].lateral
     with Engine().session(conversion.program, conversion.knowledge):
         assert unproved_join(joins[0]) is None
+
+
+def test_each_direction_has_its_own_reason():
+    """`lower(c.code)` binds nothing in c, so c's key is lost to the
+    expression; a's `doc`, bound for each c row, has no key."""
+    sql = SCHEMA + "CREATE TABLE c (code VARCHAR PRIMARY KEY);\nSELECT a.id FROM a JOIN c ON lower(c.code) = a.doc"
+    conversion = IrParser("duckdb").parse(SqlParser("duckdb").parse(sql))
+    join, = [relation for relation in conversion.program.relations() if isinstance(relation, ir.Join)]
+    with Engine().session(conversion.program, conversion.knowledge):
+        assert unproved_join(join, "right") == UnprovedJoin("expression-key")
+        assert unproved_join(join, "left") == UnprovedJoin("no-unique-set", "undeclared-key")
+        assert unproved_join(join) == UnprovedJoin("no-unique-set", "undeclared-key")

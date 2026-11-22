@@ -7,11 +7,16 @@ relation it asks one question, whether the asserted columns reach its Row
 Identity there, and follows the inputs that decide it:
 
 - an Alias, projection, filter, LIMIT, semi or anti join passes the question
-  to its input; a CTE or view is a Step of its own, over its body;
-- a join keeps its left input's Unique Sets when it is many-to-one (its right
-  input's when one-to-many); otherwise the join is a Cause, given with its
-  Unproved Join Reason and the key its matched input misses;
-- a UNION needs a column that separates its inputs and each input unique;
+  to its input; a CTE or view is a Step of its own, over its body; an
+  asserted column a projection computes without keeping its input's values
+  apart is a Cause there;
+- a join must match each row of the input the columns fix at most once in
+  the other; a many-to-one join repeats no left row, so the walk follows its
+  left input (a one-to-many one, its right). A join that falls short is a
+  Cause, with its Unproved Join Reason for that direction and the key the
+  matched input misses;
+- a UNION needs a column that separates its inputs and each input unique; an
+  EXCEPT ALL or INTERSECT ALL keeps its left input's rows;
 - any other relation (a table, a GROUP BY, a DISTINCT) is a Cause when the
   columns miss every key it has: its closest minimal keys, and what each lacks.
 
@@ -31,9 +36,9 @@ from sqlassert.python_engine import Result, current_arena
 from sqlassert.reporting import CauseTag, Step
 from sqlassert.rules.column_set import Attribute, Closure, RowIdentity
 from sqlassert.rules.equality import _constant_value, _typed_arms
-from sqlassert.rules.join_cardinality import UnprovedJoin, many_to_one_join, one_to_many_join, unproved_join
+from sqlassert.rules.join_cardinality import Side, _unsupported_under, many_to_one_join, one_to_many_join, unproved_join
 from sqlassert.rules.nullability import Padding, _null_sources, non_null_column
-from sqlassert.rules.uniqueness import _closure, _definite, _distinct_tags, _functional_dependencies, _padded_with
+from sqlassert.rules.uniqueness import _closure, _definite, _distinct_tags, _functional_dependencies, _one_to_one, _padded_with
 
 # Who can act on each Unproved Join Reason. A cascade is no Cause of its own:
 # the walk follows it to the join or relation below that is.
@@ -42,8 +47,14 @@ _JOIN_TAGS: dict[str, CauseTag] = {
     "unconstrained": "sql", "partial-key": "sql", "undeclared-key": "declare",
 }
 
+# Codes of a relation's own key gap: folded into the join that matches it.
+_KEY_GAPS = {"missing-key-columns", "no-unique-set", "nullable-key", "undeclared-table"}
+
 # The longest relation text shown before it is shortened.
 _WIDTH = 80
+
+# Hidden outputs (a GROUP BY or PARTITION BY key not selected) are named so.
+_HIDDEN = "\0"
 
 
 @dataclass(frozen=True)
@@ -63,28 +74,28 @@ def explain_unique_set(columns: frozenset[ir.OutputColumn], non_null: bool) -> S
     relation = program.relation_of(columns)
     if relation is None:
         return None
-    label = next((site.label for site, node in program.attachment_sites if node is relation), None)
-    place = _Place("the final SELECT" if label in (None, "Root Select") else label)
+    place = asserted_place(relation)
     closure = _closure(relation, frozenset(columns), frozenset(columns))
     unique = RowIdentity(relation) in closure.value.columns
-    steps = () if unique else _walk(closure, place)
+    steps = () if unique else walk_unique(closure, place)
     nullable = tuple(_nullable(column) for column in relation.output_columns if column in columns and non_null and not non_null_column(column).value)
-    named = _names(column for column in relation.output_columns if column in columns)
+    named = names(column for column in relation.output_columns if column in columns)
     top = Step(f"{place.subject}: {'unique' if unique else 'not unique'} on {named}", unique, None, steps=(*steps, *nullable))
     return top if top.causes() else None
 
 
-def _walk(closure: Result[Closure], place: _Place) -> tuple[Step, ...]:
+def asserted_place(relation: ir.RelationExpr) -> _Place:
+    """The relation a marker asserts about, named by its Attachment Site."""
+    program = current_arena().program
+    label = next((site.label for site, node in program.attachment_sites if node is relation), None)
+    return _Place("the final SELECT" if label in (None, "Root Select") else label)
+
+
+def walk_unique(closure: Result[Closure], place: _Place) -> tuple[Step, ...]:
     """Steps saying why the closure misses its relation's Row Identity, or one
     PROVED Step when it reaches it."""
     relation = closure.value.relation.closed
-    match relation:
-        case ir.Alias():
-            place = _alias_place(relation)
-        case ir.NamedRelation(body=ir.RelationExpr()):
-            place = _named_place(relation)
-        case _:
-            pass  # Named by the relation that reads it.
+    place = own_place(relation, place)
     if RowIdentity(closure.value.relation) in closure.value.columns:
         return (Step(f"{place.subject}: unique on {_requested(closure)}", True, place.origin),)
     match relation:
@@ -93,18 +104,46 @@ def _walk(closure: Result[Closure], place: _Place) -> tuple[Step, ...]:
         case ir.NamedRelation(body=ir.RelationExpr() as body):
             inner = _follow(closure, body, place)
             return (Step(f"{place.subject}: not unique on {_requested(closure)}", False, place.origin, steps=inner),)
-        case ir.Project(input=source) | ir.Filter(input=source) | ir.Limit(input=source) | ir.Join(kind="semi" | "anti", left=source):
+        case ir.Project(input=source):
+            return _project(closure, relation, source, place)
+        case ir.Filter(input=source) | ir.Limit(input=source) | ir.Join(kind="semi" | "anti", left=source):
             return _follow(closure, source, place)
         case ir.Join():
             return _join(closure, relation, place)
         case ir.SetOperation(operator="union"):
-            return _union(closure, relation, place)
+            return _union(closure, relation)
+        case ir.SetOperation(distinct=False, left=source):
+            # EXCEPT ALL and INTERSECT ALL keep left rows, as many as each input allows.
+            return _follow(closure, source, place)
         case ir.OpaqueRelation():
-            construct = dict((id(node), name) for node, name in current_arena().program.unsupported).get(id(relation))
-            return (Step(f"{place.subject}: its rows are not modelled", False, place.origin, "sqlassert", "unsupported",
-                         (f"{construct} is not supported by sqlassert yet",) if construct else ()),)
+            return (_opaque(relation, place),)
         case _:
             return (_keys(closure, relation, place),)
+
+
+def own_place(relation: ir.RelationExpr, place: _Place) -> _Place:
+    """How `relation` is named: an Alias or a CTE or view by itself, a clause
+    that keeps one row per key by that clause, anything else as the relation
+    that reads it names it."""
+    match relation.closed:
+        case ir.Alias() as alias:
+            return _alias_place(alias)
+        case ir.NamedRelation(body=ir.RelationExpr()) as named:
+            return _named_place(named)
+        case ir.Aggregate(grouping_outputs=grouping):
+            return _Place(f"GROUP BY {listed(grouping)}", _spanned(relation.origin, place))
+        case ir.Distinct():
+            return _Place("SELECT DISTINCT", _spanned(relation.origin, place))
+        case ir.QualifyByPartition(partition_outputs=partition):
+            return _Place(f"one row per {names(partition)}", _spanned(relation.origin, place))
+        case ir.SetOperation(operator=operator, distinct=distinct):
+            return _Place(f"{operator.upper()}{'' if distinct else ' ALL'}", _spanned(relation.origin, place))
+        case _:
+            return place
+
+
+def _spanned(origin: Origin, place: _Place) -> Origin | None:
+    return origin if origin.span is not None else place.origin
 
 
 def _follow(closure: Result[Closure], source: ir.RelationExpr, place: _Place) -> tuple[Step, ...]:
@@ -112,7 +151,7 @@ def _follow(closure: Result[Closure], source: ir.RelationExpr, place: _Place) ->
     inner = _input(closure, source)
     if inner is None:
         return (Step(f"{place.subject}: sqlassert does not follow the asserted columns into it", False, place.origin, "sqlassert", "not-followed"),)
-    return _walk(inner, place)
+    return walk_unique(inner, place)
 
 
 def _input(closure: Result[Closure], source: ir.RelationExpr) -> Result[Closure] | None:
@@ -124,7 +163,7 @@ def _alias_place(alias: ir.Alias) -> _Place:
     its alias; a CTE or view names itself."""
     match alias.source.closed:
         case ir.NamedRelation(body=None):
-            return _Place(_brief(alias.origin.detail), alias.origin)
+            return _Place(brief(alias.origin.detail), alias.origin)
         case ir.NamedRelation() as named:
             return _named_place(named)
         case _:
@@ -137,48 +176,105 @@ def _named_place(relation: ir.NamedRelation) -> _Place:
     return _Place(f"{kind} {relation.name}", relation.origin)
 
 
+def _project(closure: Result[Closure], project: ir.Project, source: ir.RelationExpr, place: _Place) -> tuple[Step, ...]:
+    """A projection passes the question to its input, except for an asserted
+    column it computes so that two input rows may give it one value."""
+    _, requested, _ = closure.subjects
+    assert isinstance(requested, frozenset)
+    kept = _one_to_one(project, source)
+    inner = _input(closure, source)
+    reached = inner.value.columns if inner is not None else set()
+
+    def loses(column: ir.OutputColumn) -> bool:
+        # A constant, or a function of input columns the walk fixes anyway, loses nothing.
+        read = ir.determinants(column.scalar_expr)
+        return read is None or not all(member in reached for member in read)
+
+    computed = [column for column in project.output_columns if column in requested and column not in kept and loses(column)]
+    at = _Place(place.subject, _spanned(project.origin, place))
+    causes = tuple(computed_column(column, at) for column in computed)
+    passed = any(column in kept for column in requested)
+    return (*(_follow(closure, source, place) if passed or not causes else ()), *causes)
+
+
+def computed_column(column: ir.OutputColumn, place: _Place) -> Step:
+    """A column whose expression may give rows that differ one value."""
+    written = brief(column.origin.detail.rsplit(" AS ", 1)[0])
+    if isinstance(column.scalar_expr, ir.OpaqueExpression):
+        return Step(f"{quoted(column.name)} = {written}: sqlassert does not model its values", False, place.origin, "sqlassert", "opaque-column")
+    return Step(f"{quoted(column.name)} = {written} may give two rows one value", False, place.origin, "sql", "computed-column",
+                ("only a column itself, or an exact one-to-one function of one (x + 1), keeps rows apart",))
+
+
+def _opaque(relation: ir.RelationExpr, place: _Place) -> Step:
+    construct = _unsupported_under(relation)
+    return Step(f"{place.subject}: its rows are not modelled", False, place.origin, "sqlassert", "unsupported",
+                (f"{construct} is not supported by sqlassert yet",) if construct else ())
+
+
 def _join(closure: Result[Closure], join: ir.Join, place: _Place) -> tuple[Step, ...]:
+    """A join needs each row of the input the columns fix to match at most
+    once in the other input."""
     reached = closure.value.columns
-    subject = _brief(join.origin.detail)
+    left, right = RowIdentity(join.left) in reached, RowIdentity(join.right) in reached
+    subject = brief(join.origin.detail)
+    if left and not right:
+        return _matched(closure, join, "right")
+    # A many-to-one join repeats no left row: the left input is what is not unique.
     if many_to_one_join(join).value:
-        return (*_side(closure, join.left, place), Step(f"{subject}: many-to-one", True, join.origin))
-    if one_to_many_join(join).value:
-        return (*_side(closure, join.right, place), Step(f"{subject}: one-to-many", True, join.origin))
-    reason = unproved_join(join) or UnprovedJoin("unsupported")
+        return (*_follow(closure, join.left, place), Step(f"{subject}: many-to-one", True, join.origin))
+    if right and not left:
+        return _matched(closure, join, "left")
+    # A table function's rows have no key: follow the left input, whose rows it repeats.
+    if one_to_many_join(join).value and not join.lateral:
+        return (*_follow(closure, join.right, place), Step(f"{subject}: one-to-many", True, join.origin))
+    return (*_follow(closure, join.left, place), *_matched(closure, join, "right"))
+
+
+def _matched(closure: Result[Closure], join: ir.Join, matched: Side) -> tuple[Step, ...]:
+    """The join as a Cause: a row of the other input may match several rows
+    of `matched`, with what `matched` lacks."""
+    side = join.right if matched == "right" else join.left
+    inner = _input(closure, side)
+    if join.lateral and matched == "right":
+        return (Step(f"{brief(join.origin.detail)} repeats each row of its left input once per row it returns", False, join.origin, "sql", "table-function"),)
+    return (join_cause(join, matched, walk_unique(inner, side_place(side, join)) if inner is not None else ()),)
+
+
+def join_cause(join: ir.Join, matched: Side, side: tuple[Step, ...]) -> Step:
+    """A join whose rows of the other input may each match several rows of
+    `matched`: its Unproved Join Reason in that direction; `side`, the walk
+    into `matched`, gives the detail (a table's key gap) or the Steps under it."""
+    subject = brief(join.origin.detail)
+    reason = unproved_join(join, matched)
+    if reason is None:
+        # Proved in this direction, yet the identity is not reached: a padded side.
+        return Step(f"{subject}: its padded rows cannot be told apart", False, join.origin, "sqlassert", "padded-rows", steps=side)
     details: list[str] = []
     nested: list[Step] = []
-    if RowIdentity(join.right) not in reached and (right := _input(closure, join.right)) is not None:
-        for step in _walk(right, _right_place(join)):
-            # A table the join matches: its key gap is the join's own detail.
-            if step.tag is not None and not step.steps and step.code in {"missing-key-columns", "no-unique-set", "nullable-key"}:
-                details.extend((step.text, *step.details))
-            else:
-                nested.append(step)
+    for step in side:
+        if step.tag is not None and not step.steps and step.code in _KEY_GAPS:
+            details.extend((step.text, *step.details))
+        elif not step.proved:
+            nested.append(step)
     if reason.construct is not None:
         details.append(f"{reason.construct} is not supported by sqlassert yet")
     code = reason.reason if reason.detail is None else f"{reason.reason} ({reason.detail})"
-    tag = _JOIN_TAGS.get(reason.detail or "", _JOIN_TAGS.get(reason.reason))
-    verb = "is not many-to-one" if join.kind in {"left", "inner"} else "repeats rows of both inputs"
-    step = Step(f"{subject} {verb}", False, join.origin, tag, code, tuple(details), tuple(nested))
-    left = () if RowIdentity(join.left) in reached else _side(closure, join.left, place)
-    return (*left, step)
+    # A key the matched input lacks because of something below it: that is the Cause.
+    deferred = reason.reason == "no-unique-set" and any(step.causes() for step in nested)
+    tag = None if deferred else _JOIN_TAGS.get(reason.detail or "", _JOIN_TAGS.get(reason.reason, "sql"))
+    verb = "is not many-to-one" if matched == "right" else "is not one-to-many"
+    return Step(f"{subject} {verb}", False, join.origin, tag, code if tag is not None else None, tuple(details), tuple(nested))
 
 
-def _side(closure: Result[Closure], side: ir.RelationExpr, place: _Place) -> tuple[Step, ...]:
-    """The walk into one input of a join; nothing when its rows are told apart."""
-    if RowIdentity(side) in closure.value.columns:
-        return ()
-    return _follow(closure, side, place)
-
-
-def _right_place(join: ir.Join) -> _Place:
-    source = join.right.closed
-    if isinstance(source, ir.Alias):
+def side_place(side: ir.RelationExpr, join: ir.Join) -> _Place:
+    """An input of a join, named as it is read."""
+    if isinstance(source := side.closed, ir.Alias):
         return _alias_place(source)
-    return _Place("its right input", join.origin)
+    return _Place("its input", join.origin)
 
 
-def _union(closure: Result[Closure], union: ir.SetOperation, place: _Place) -> tuple[Step, ...]:
+def _union(closure: Result[Closure], union: ir.SetOperation) -> tuple[Step, ...]:
     reached = closure.value.columns
     is_definite = _definiteness(closure)
     arms = {column: pair for column in union.output_columns if (pair := _typed_arms(union, column)) is not None}
@@ -190,12 +286,14 @@ def _union(closure: Result[Closure], union: ir.SetOperation, place: _Place) -> t
             source, frozenset(arms[column][side] for column in determined),
             frozenset(arms[column][side] for column in determined if is_definite(column)),
         )
-        inputs.extend(_walk(inner, _Place("the first input" if side == 0 else "the second input")))
+        ordinal = "first" if side == 0 else "second"
+        inputs.extend(walk_unique(inner, _Place(f"its {ordinal} input", source.origin if source.origin.span else None)))
     name = "UNION" if union.distinct else "UNION ALL"
+    origin = union.origin if union.origin.span else None
     if separator is not None:
-        return (Step(f"{name}: inputs separated by {quoted(separator.name)}", True, None, steps=tuple(inputs)),)
+        return (Step(f"{name}: inputs separated by {quoted(separator.name)}", True, origin, steps=tuple(inputs)),)
     return (Step(
-        f"{name}: no asserted column separates its inputs", False, None, "sql", "inputs-not-separated",
+        f"{name}: no asserted column separates its inputs", False, origin, "sql", "inputs-not-separated",
         ("a column holding a different constant in each input, such as a literal tag, tells their rows apart",),
         tuple(inputs),
     ),)
@@ -214,15 +312,14 @@ def _keys(closure: Result[Closure], relation: ir.RelationExpr, place: _Place) ->
     reached = closure.value.columns
     have = _requested(closure)
     missed = f"{place.subject}: {have} is not a key" if have != "()" else f"{place.subject}: none of its columns is fixed"
-    identity = RowIdentity(closure.value.relation)
-    keys = [
-        dependency.determinant for dependency in _functional_dependencies(closure.value.relation).value
-        if dependency.dependent == identity and all(isinstance(member, ir.OutputColumn) for member in dependency.determinant)
-    ]
-    keys = [key for key in dict.fromkeys(keys) if not any(other < key for other in keys)]
+    if isinstance(relation, ir.NamedRelation) and relation.role is ir.RelationRole.TABLE and not relation.is_schema_complete:
+        return Step(f"{place.subject}: no CREATE TABLE declares it, so its keys are unknown", False, place.origin, "declare", "undeclared-table",
+                    ("declare it with CREATE TABLE, or analyze with a database connection",))
+    keys = relation_keys(closure.value.relation)
     if not keys:
-        return Step(missed, False, place.origin, "declare", "no-unique-set",
-                    ("it has no Unique Set: declare one if it holds",))
+        hint = "declare one if it holds" if isinstance(relation, ir.NamedRelation) else "nothing below it keeps its rows apart"
+        return Step(missed, False, place.origin, "declare" if isinstance(relation, ir.NamedRelation) else "sql", "no-unique-set",
+                    (f"it has no Unique Set: {hint}",))
     gaps = [(key, [column for column in relation.output_columns if column in key and column not in reached]) for key in keys]
     fewest = min(len(missing) for _, missing in gaps)
     closest = [(key, missing) for key, missing in gaps if len(missing) == fewest]
@@ -230,11 +327,22 @@ def _keys(closure: Result[Closure], relation: ir.RelationExpr, place: _Place) ->
         is_definite = _definiteness(closure)
         nullable = [column for key, _ in closest for column in relation.output_columns if column in key and not is_definite(column)]
         return Step(f"{place.subject}: {have} covers a key whose columns may be NULL", False, place.origin, "sql", "nullable-key",
-                    (f"a key holds only where {_listed(dict.fromkeys(nullable))} are non-null",))
+                    (f"a key holds only where {listed(dict.fromkeys(nullable))} are non-null",))
     return Step(missed, False, place.origin, "sql", "missing-key-columns", tuple(
-        f"closest minimal key {_names(column for column in relation.output_columns if column in key)}, missing {_listed(missing)}"
+        f"closest minimal key {names(column for column in relation.output_columns if column in key)}, missing {listed(missing)}"
         for key, missing in closest
     ))
+
+
+def relation_keys(relation: ir.RelationExpr) -> list[frozenset[ir.OutputColumn]]:
+    """The minimal keys a relation introduces itself, over its own columns."""
+    identity = RowIdentity(relation)
+    keys = [
+        frozenset(column for column in dependency.determinant if isinstance(column, ir.OutputColumn))
+        for dependency in _functional_dependencies(relation).value
+        if dependency.dependent == identity and all(isinstance(member, ir.OutputColumn) for member in dependency.determinant)
+    ]
+    return [key for key in dict.fromkeys(keys) if not any(other < key for other in keys)]
 
 
 def _nullable(column: ir.OutputColumn) -> Step:
@@ -242,7 +350,7 @@ def _nullable(column: ir.OutputColumn) -> Step:
     paddings = [source for source in _null_sources(column).value if isinstance(source, Padding)]
     if paddings:
         return Step(f"{quoted(column.name)} may be NULL", False, None, "sql", "nullable", tuple(
-            f"{_brief(padding.join.origin.detail)} pads it" for padding in paddings
+            f"{brief(padding.join.origin.detail)} pads it" for padding in paddings
         ))
     return Step(f"{quoted(column.name)} may be NULL", False, None, "declare", "nullable",
                 ("its source column is nullable: declare it NOT NULL if it holds",))
@@ -259,21 +367,27 @@ def _requested(closure: Result[Closure]) -> str:
     """The columns the closure was taken from: those the assertion fixes in this relation."""
     _, columns, _ = closure.subjects
     assert isinstance(columns, frozenset)
-    return _names(column for column in closure.value.relation.output_columns if column in columns)
+    return names(column for column in closure.value.relation.output_columns if column in columns)
 
 
-def _names(columns: Iterable[ir.OutputColumn]) -> str:
-    return f"({_listed(columns)})"
+def names(columns: Iterable[ir.OutputColumn]) -> str:
+    return f"({listed(columns)})"
 
 
-def _listed(columns: Iterable[ir.OutputColumn]) -> str:
-    return ", ".join(column.name for column in columns)
+def listed(columns: Iterable[ir.OutputColumn]) -> str:
+    return ", ".join(shown(column) for column in columns)
 
 
-def _brief(text: str) -> str:
+def shown(column: ir.OutputColumn) -> str:
+    """A column's name, or for a hidden one the expression it holds."""
+    if column.name.startswith(_HIDDEN):
+        return " ".join(column.origin.detail.rsplit(" AS ", 1)[0].split())
+    return column.name
+
+
+def brief(text: str) -> str:
     """Relation SQL on one line, its ON condition left out when long."""
     text = " ".join(text.split())
     if len(text) > _WIDTH and " ON " in text:
         text = text.split(" ON ")[0] + " ON …"
     return text if len(text) <= _WIDTH else text[:_WIDTH - 1] + "…"
-

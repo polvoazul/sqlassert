@@ -188,14 +188,18 @@ class UnprovedJoin:
     construct: str | None = None
 
 
-def unproved_join(join: ir.Join) -> UnprovedJoin | None:
+def unproved_join(join: ir.Join, matched: Side | None = None) -> UnprovedJoin | None:
     """Why `join` has no proved Join Cardinality; None when it has one or is
-    a semi or anti join, which has none. Runs inside an analysis session."""
+    a semi or anti join, which has none. With `matched`, why no row of the
+    other input is proved to match at most one row of that input (`right`:
+    why it is not many to one): the reasons that read an input's keys look
+    at that input alone. Runs inside an analysis session."""
     if join.kind in {"semi", "anti"}:
         return None
     if join not in _reachable():
         return UnprovedJoin("unsupported", construct=_unsupported_under(join))
-    if many_to_one_join(join).value or one_to_many_join(join).value:
+    directions: tuple[Side, ...] = ("right", "left") if matched is None else (matched,)
+    if any((many_to_one_join(join) if side == "right" else one_to_many_join(join)).value for side in directions):
         return None
     for relation in (join.left, join.right):
         source = relation
@@ -223,21 +227,22 @@ def unproved_join(join: ir.Join) -> UnprovedJoin | None:
                     return UnprovedJoin("untyped-key", loss[0], _unsupported_under(loss[1]) if loss[0] == "opaque-relation" else None)
             return UnprovedJoin("untyped-key", "type-mismatch")
     if all(not isinstance(first, ir.ColumnRef | ir.Constant) or not isinstance(second, ir.ColumnRef | ir.Constant) for first, second, _ in pairs) and not any(
-        _bound_columns(join, matched).value.columns for matched in ("left", "right")
+        _bound_columns(join, side).value.columns for side in directions
     ):
         return UnprovedJoin("expression-key")
-    return _no_unique_set(join, related)
+    return _no_unique_set(join, related, directions)
 
 
-def _no_unique_set(join: ir.Join, related: list[ir.ScalarExpr]) -> UnprovedJoin:
-    """Who can act on a join whose bound columns reach no Row Identity, from
-    the IR and analyses it already ran: one walk of each input's tree, and
-    the closures `_at_most_one_match` took (`related`: its ON equalities
-    that relate the inputs or an input to a constant)."""
-    unproved, constructs = _cascade(join)
+def _no_unique_set(join: ir.Join, related: list[ir.ScalarExpr], sides: tuple[Side, ...]) -> UnprovedJoin:
+    """Who can act on a join whose bound columns reach no Row Identity of
+    the `sides` asked about, from the IR and analyses it already ran: one
+    walk of each such input's tree, and the closures `_at_most_one_match`
+    took (`related`: its ON equalities that relate the inputs or an input to
+    a constant)."""
+    unproved, constructs = _cascade(join, tuple(sorted(sides)))
     if unproved or any(constructs):
         return UnprovedJoin("no-unique-set", "cascade", next(filter(None, constructs), None))
-    for matched in ("right", "left"):
+    for matched in sides:
         cols = _bound_columns(join, matched)
         if not all(equality in cols.value.equalities for equality in related):
             continue  # An equality binds nothing here: not as constrained as written.
@@ -248,21 +253,21 @@ def _no_unique_set(join: ir.Join, related: list[ir.ScalarExpr]) -> UnprovedJoin:
     return UnprovedJoin("no-unique-set", "undeclared-key")
 
 
-def _cascade(join: ir.Join) -> tuple[bool, tuple[str | None, str | None]]:
+def _cascade(join: ir.Join, sides: tuple[Side, ...] = ("left", "right")) -> tuple[bool, tuple[str | None, ...]]:
     """Whether a join below an input of `join` has no proved Join Cardinality
     (a semi or anti join has none to prove), and the unsupported construct
     nearest each input, in one walk of the two trees."""
     unsupported = {id(node): construct for node, construct in current_arena().program.unsupported}
     unproved = False
     constructs = []
-    for relation in (join.left, join.right):
+    for relation in (join.left if side == "left" else join.right for side in sides):
         nearest = None
         for node in _tree(relation):
             nearest = nearest or unsupported.get(id(node))
             if isinstance(node, ir.Join) and node.kind not in {"semi", "anti"}:
                 unproved |= not (many_to_one_join(node).value or one_to_many_join(node).value)
         constructs.append(nearest)
-    return unproved, (constructs[0], constructs[1])
+    return unproved, tuple(constructs)
 
 
 def _tree(relation: ir.RelationExpr) -> Iterator[ir.RelationExpr]:

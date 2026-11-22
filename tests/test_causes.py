@@ -148,7 +148,7 @@ def test_the_walk_passes_proved_relations_in_one_line_each():
         "a union no column separates",
         "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE b (id INTEGER PRIMARY KEY);\n"
         "SELECT id FROM a UNION ALL SELECT id FROM b\n/**ASSERT UNIQUE(id)**/",
-        [(None, "sql", "inputs-not-separated", "UNION ALL: no asserted column separates its inputs")],
+        [(3, "sql", "inputs-not-separated", "UNION ALL: no asserted column separates its inputs")],
     ),
     (
         "a table with no key",
@@ -156,10 +156,73 @@ def test_the_walk_passes_proved_relations_in_one_line_each():
         [(2, "declare", "no-unique-set", "events: (id) is not a key")],
     ),
     (
+        "a table with no CREATE",
+        "SELECT id FROM ghosts\n/**ASSERT UNIQUE(id)**/",
+        [(1, "declare", "undeclared-table", "ghosts: no CREATE TABLE declares it, so its keys are unknown")],
+    ),
+    (
+        "a GROUP BY key not selected, named by its expression",
+        "CREATE TABLE events (id INTEGER, kind VARCHAR, day DATE);\n"
+        "SELECT kind, count(*) AS n FROM events GROUP BY kind, day\n/**ASSERT UNIQUE(kind)**/",
+        [(2, "sql", "missing-key-columns", "GROUP BY kind, day: (kind) is not a key")],
+    ),
+    (
+        "a QUALIFY that keeps one row per partition",
+        "CREATE TABLE events (id INTEGER, kind VARCHAR, day DATE);\n"
+        "SELECT id, kind FROM events\nQUALIFY row_number() OVER (PARTITION BY kind, day) = 1\n/**ASSERT UNIQUE(kind)**/",
+        [(3, "sql", "missing-key-columns", "one row per (kind, day): (kind) is not a key")],
+    ),
+    (
+        "an EXCEPT ALL keeps its left input's rows",
+        "CREATE TABLE a (k INTEGER);\nCREATE TABLE b (k INTEGER PRIMARY KEY);\n"
+        "SELECT k FROM a EXCEPT ALL SELECT k FROM b\n/**ASSERT UNIQUE(k)**/",
+        [(3, "declare", "no-unique-set", "a: (k) is not a key")],
+    ),
+    (
+        "a computed column",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, email VARCHAR);\nSELECT lower(email) AS e FROM users\n/**ASSERT UNIQUE(e)**/",
+        [(2, "sql", "computed-column", "'e' = LOWER(email) may give two rows one value")],
+    ),
+    (
+        "a window column",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY);\nSELECT sum(id) OVER (ORDER BY id) AS s FROM users\n/**ASSERT UNIQUE(s)**/",
+        [(2, "sqlassert", "opaque-column", "'s' = SUM(id) OVER (ORDER BY id): sqlassert does not model its values")],
+    ),
+    (
+        "a join that repeats the rows the asserted columns fix",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY);\nCREATE TABLE emails (user_id INTEGER, email VARCHAR);\n"
+        "SELECT u.id, e.email FROM users AS u\nLEFT JOIN emails AS e ON e.user_id = u.id\n/**ASSERT UNIQUE(id)**/",
+        [(4, "declare", "no-unique-set (undeclared-key)", "LEFT JOIN emails AS e ON e.user_id = u.id is not many-to-one")],
+    ),
+    (
+        "the same join written from the other input: a many-to-one join repeats no left row",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY);\nCREATE TABLE emails (user_id INTEGER, email VARCHAR);\n"
+        "SELECT u.id FROM emails AS e\nJOIN users AS u ON e.user_id = u.id\n/**ASSERT UNIQUE(id)**/",
+        [(3, "declare", "no-unique-set", "emails AS e: (user_id) is not a key")],
+    ),
+    (
+        "a join whose right input the asserted columns fix, and whose left rows it repeats",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, org_id INTEGER);\nCREATE TABLE orgs (id INTEGER PRIMARY KEY);\n"
+        "SELECT o.id FROM orgs AS o\nJOIN users AS u ON u.org_id = o.id\n/**ASSERT UNIQUE(id)**/",
+        [(4, "declare", "no-unique-set (undeclared-key)", "JOIN users AS u ON u.org_id = o.id is not many-to-one")],
+    ),
+    (
+        "a join below a scalar subquery: the join is the Cause",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY);\nCREATE TABLE emails (user_id INTEGER, email VARCHAR);\n"
+        "SELECT u.id, (SELECT max(e.email) FROM emails AS e WHERE e.user_id = u.id) AS m FROM users AS u\n"
+        "JOIN emails AS x ON x.user_id = u.id\n/**ASSERT UNIQUE(id)**/",
+        [(4, "declare", "no-unique-set (undeclared-key)", "JOIN emails AS x ON x.user_id = u.id is not many-to-one")],
+    ),
+    (
+        "UNNEST repeats its left input's rows",
+        "CREATE TABLE events (id INTEGER PRIMARY KEY, tags VARCHAR[]);\nSELECT e.id, t.tag FROM events AS e,\nUNNEST(e.tags) AS t(tag)\n/**ASSERT UNIQUE(id)**/",
+        [(3, "sql", "table-function", "JOIN UNNEST(e.tags) AS t(tag) ON TRUE repeats each row of its left input once per row it returns")],
+    ),
+    (
         "a GROUP BY the asserted columns miss",
         "CREATE TABLE events (id INTEGER, kind VARCHAR, day DATE);\n"
         "SELECT kind, day, count(*) AS n FROM events GROUP BY kind, day\n/**ASSERT UNIQUE(kind)**/",
-        [(None, "sql", "missing-key-columns", "the final SELECT: (kind) is not a key")],
+        [(2, "sql", "missing-key-columns", "GROUP BY kind, day: (kind) is not a key")],
     ),
     (
         "a join on a key whose type sqlassert does not know",

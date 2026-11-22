@@ -601,7 +601,7 @@ class IrParser:
                 output_columns = _pass_output_columns(left.output_columns, origin)
             self._set_outputs.update(output_columns)
             relation = ir.SetOperation(
-                origin=self._origin(query), output_columns=output_columns, is_schema_complete=left.is_schema_complete and right.is_schema_complete,
+                origin=self._placed(query), output_columns=output_columns, is_schema_complete=left.is_schema_complete and right.is_schema_complete,
                 operator=_SET_OPERATORS[type(query)], left=left, right=right, distinct=bool(query.args.get("distinct")),
                 unpaired=unpaired, recursive=self._is_recursion(query),
             )
@@ -849,7 +849,7 @@ class IrParser:
         repeats it onto, is lost. The alias's column list names the leading
         columns; an alias alone names the one column of a function the dialect
         says it names (`DialectSemantics.alias_named_table_functions`)."""
-        origin = self._origin(source)
+        origin = self._placed(source)
         name = _table_function_name(source, self.dialect)
         assert name is not None
         names = _column_aliases(source) or ((source.alias,) if name in self.semantics.alias_named_table_functions and source.alias else ())
@@ -1485,7 +1485,7 @@ class IrParser:
                 unexpanded = None
             else:
                 lowered, _ = self._join_scalar_subqueries(lowered, items)
-                relation = self._project(lowered, items, self._origin(select))
+                relation = self._project(lowered, items, self._placed(select))
         if relation is None:
             opaque = self._opaque_relation(select, _selected_output_names(select))
             self._unsupported.append((opaque, _unsupported_grouping(select) or _unsupported_select(select, items, unexpanded)))
@@ -1989,7 +1989,7 @@ class IrParser:
             for call in written_calls
         )
         aggregate = ir.Aggregate(
-            origin=self._origin(select), output_columns=output_columns, is_schema_complete=True, input=lowered.relation,
+            origin=_placed(self._origin(select), select.args.get("group")), output_columns=output_columns, is_schema_complete=True, input=lowered.relation,
             grouping_outputs=tuple(grouping_outputs), calls=calls,
         )
         relation: ir.RelationExpr = aggregate if having is None else self._lower_having(aggregate, items, having)
@@ -2081,7 +2081,7 @@ class IrParser:
         if select.args.get("where") is not None:
             lowered = self._filter(lowered, select.args["where"])
         return ir.Distinct(
-            origin=self._origin(select), output_columns=self._selected_output_columns(items, lowered),
+            origin=self._placed(select), output_columns=self._selected_output_columns(items, lowered),
             is_schema_complete=True, input=lowered.relation,
         )
 
@@ -2121,7 +2121,7 @@ class IrParser:
             window, others = found
             plan = self._partition_plan(window.args.get("partition_by") or (), items, grouped=True)
             if plan is not None and all(isinstance(key, int) for key in plan) and len(relation.output_columns) == len(items):
-                origin = self._origin(qualify)
+                origin = self._placed(qualify)
                 output_columns = _pass_output_columns(relation.output_columns, origin)
                 kept = ir.QualifyByPartition(
                     origin=origin, output_columns=output_columns, is_schema_complete=True, input=relation,
@@ -2183,7 +2183,7 @@ class IrParser:
         predicate on the windowed rows): an opaque Filter follows."""
         if select.args.get("where") is not None:
             lowered = self._filter(lowered, select.args["where"])
-        origin = self._origin(select)
+        origin = _placed(self._origin(select), clause)
         plan = None if partitions is None else self._partition_plan(partitions, items)
         if plan is None:
             lowered, _ = self._join_scalar_subqueries(lowered, items)
