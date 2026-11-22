@@ -44,8 +44,10 @@ bounded equivalence checker decides it:
    (opt-in): for each PROVED assertion, EQ within bound N is a bounded proof,
    NEQ is a soundness bug with VeriEQL's counterexample turned into a
    regression. Record per program which oracle judged it.
-4. For SPJ queries, N = 2 is complete (Paulley Thm 11/12): report those
-   assertions as **verified**, not just tested.
+4. For SPJ queries reading each table once, with per-row constraints, N = 2
+   is complete (Paulley Thm 11/12); a table read k times needs N = 2k, and a
+   foreign key may need the rows it references. Report assertions inside that
+   bound as **verified**, not just tested.
 5. Optional: run it on UNKNOWN outcomes to sort missed proofs (EQ within N)
    from correct UNKNOWNs (NEQ), the completeness metric of 27 Part 2.
 

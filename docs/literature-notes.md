@@ -68,13 +68,22 @@ operations, and the ι / FD-graph representation ideas.
 ## Testing and guarantees
 
 - **Differential soundness test with tiny instances** — the strongest idea.
-  Paulley's Theorem 11 (p.196) is an iff condition for uniqueness in
-  select-project-join queries, and its proof builds every counterexample from
-  **two rows per table**; Theorem 12 (p.207) does the same for "at most one
-  match". So for each `PROVED` assertion: generate small random instances that
-  satisfy the DDL (Hypothesis), run the query on DuckDB, and assert the
-  property holds. For SPJ queries, ≤2 rows per table is complete; for the rest
-  it is a strong random check.
+  Paulley's Theorem 11 (p.196) is an iff condition for uniqueness of
+  projection and restriction over the product of **two keyed tables**, with
+  per-row table constraints, and its necessity proof builds every
+  counterexample from the two violating output rows: **two rows per table**.
+  Theorem 12 (p.207) does the same for "at most one match". The proof extends
+  to more tables (Paulley says so without proof), but the bound is per
+  **relation occurrence**, not per table: a table read k times may need 2k
+  rows. With `t.k` a key, `SELECT 1 FROM t AS a JOIN t AS b ON a.k < b.k`
+  returns at most one row on every instance of two rows, and three copies of
+  `1` on three distinct keys (checked in DuckDB). A foreign key may also need
+  the rows it references. So for each `PROVED` assertion: generate small
+  random instances that satisfy the DDL (Hypothesis), run the query on
+  DuckDB, and assert the property holds. The search is complete only for SPJ
+  queries reading each table once with per-row constraints; elsewhere it is
+  a strong random check. Characterizing the bound by occurrences, predicate
+  fragment and constraint kind is open.
 - **Counterexamples → `UNKNOWN` tests** (Paulley): Fig. 2.1 p.38 (lax
   transitivity), Example 16 p.85 (strict FD broken by padded row), Example 18
   p.91 (null-tolerant ON), Example 19 p.92 (extra ON conjunct), Example 24

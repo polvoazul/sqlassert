@@ -27,13 +27,17 @@ rules, and Hypothesis shrinks it to a minimal counterexample that becomes a
 regression test. A real engine is the ground truth, so no second model of SQL
 semantics has to be written or trusted.
 
-Why tiny instances: for select-project-join queries, any uniqueness
-counterexample fits in two rows per table (each violating output row draws one
-row per table, and per-row filters keep those rows once the others are
-deleted: each output row needs only the input rows it is built from; Paulley
-2000, Thm 11, p.196, and Thm 12, p.207 for "at most one match"). Beyond that
-fragment (outer joins, aggregates, `EXCEPT`) the check is a strong random
-search, not a complete one. See
+Why tiny instances: for select-project-join queries over keyed tables, each
+read once, with per-row constraints, any uniqueness counterexample fits in two
+rows per table (each violating output row draws one row per table, and
+per-row filters keep those rows once the others are deleted: each output row
+needs only the input rows it is built from; Paulley 2000, Thm 11, p.196, and
+Thm 12, p.207 for "at most one match"). The bound is per relation occurrence:
+a self-join reading a table twice may need four rows of it (`SELECT 1 FROM t
+AS a JOIN t AS b ON a.k < b.k` first repeats at three), and a foreign key may
+need the rows it references. Beyond that fragment (self-joins, outer joins,
+aggregates, `EXCEPT`) the check is a strong random search, not a complete
+one. See
 [`docs/literature-notes.md`](../literature-notes.md#testing-and-guarantees).
 
 ## Part 1 — judge existing `PROVED` outcomes

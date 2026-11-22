@@ -99,12 +99,29 @@ Key insights for sqlassert:
   NULL`. Later: Query Plan Guidance, CERT (cardinality estimates),
   Differential Query Plans, CODDTest. Our angle: an oracle on the derived
   *property* (key, FD, max-one-row), which names the faulty rule, and is
-  complete for SPJ queries on 2-row instances (Paulley Thm 11/12).
+  complete for SPJ queries reading each table once on 2-row instances
+  (Paulley Thm 11/12; a table read k times needs 2k rows).
   Use: [issue 63](issues/0063-generate-random-programs-for-the-oracle.md).
 - **ParSEval** (PVLDB 18, 2025) — plan-aware test-database generation to
   refute query equivalence ([sfu-db/ParSEval](https://github.com/sfu-db/ParSEval),
   Python, Apache-2.0). Prior art for our tiny-instance generator; use:
   [issue 63](issues/0063-generate-random-programs-for-the-oracle.md).
+- **Wu, Lee, Humayun, Gulzar & Kim — *Properties with Holes: Meta-Property-Based
+  Testing of Data-Intensive Computing Frameworks*** ([arXiv:2606.11132](https://arxiv.org/abs/2606.11132),
+  2026). Developer-completed metamorphic laws over generated DataFrame
+  workloads; 17 wrong-result bugs in Spark 4.2 and Flink 2.3. One is
+  [FLINK-40922](https://github.com/apache/flink/pull/29394): Flink's
+  unique-key metadata calls the group keys of a ROLLUP unique, so a DISTINCT
+  above it is removed and NULL-key duplicates survive. Found end to end,
+  through the rule that consumes the claim; our oracle judges the claim.
+- **Niu, Chen, Chen & Xie — ERIQ** ([arXiv:2608.30385](https://arxiv.org/abs/2608.30385),
+  2026). Compares one query's result with its intermediate result written as
+  a view, a CTE and a temporary table; 54 unique bugs in MySQL, MariaDB,
+  Percona, OceanBase. Result equivalence only.
+- **Lyu et al. — JoinEquiv** ([arXiv:2606.23294](https://arxiv.org/abs/2606.23294),
+  2026). Rewrites inner joins into INTERSECT/EXCEPT/UNION forms; 27 confirmed
+  issues in MySQL, TiDB, DuckDB, Percona. All columns NOT NULL, so none of
+  the NULL contracts our Properties carry.
 
 ### SQL semantics across engines (paper 3: dialect certification)
 

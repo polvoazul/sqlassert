@@ -6,9 +6,13 @@ Property is checked on the real result. A violation is a soundness bug in the
 rules; Hypothesis shrinks it to a minimal instance. Before the random search,
 a fixed set of edge-case instances is checked (empty tables, duplicates, rows
 differing in one column, NULLs, blank values), so a counterexample of those
-shapes is found every time. For select-project-join
-queries two rows per table suffice for any uniqueness counterexample (Paulley
-2000, Thm 11 and 12); beyond that fragment this is a random search. See
+shapes is found every time. Paulley 2000, Thm 11 and 12, bound a uniqueness
+counterexample for projection and restriction over keyed tables, each read
+once, with only per-row CHECKs: two rows per table suffice. The bound is per
+relation occurrence: a table read k times may need 2k rows (`SELECT 1 FROM t
+AS a JOIN t AS b ON a.k < b.k`, k a key, first repeats at three), and a
+foreign key may need the rows it references. MAX_ROWS covers tables read once
+in that fragment; everything else is a random search. See
 docs/issues/0027-soundness-oracle-against-duckdb.md.
 
 Run it over every program the test suite analyzes::
