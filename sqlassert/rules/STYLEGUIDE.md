@@ -5,8 +5,9 @@ is the computed Value and the remaining fields directly represent its evidence.
 `@analysis(stratum)` provides declaration lookup and analysis-scoped caching for public and
 internal analysis functions. Its `Stratum` orders facts about one relation: an analysis may
 use facts about the same relation only at its own or a lower stratum, which keeps the
-call graph acyclic; the decorator asserts this on every call. Every concrete public `Property` class has one
-snake-case public analysis function whose parameters match its fields. Internal
+call graph acyclic; the decorator asserts this on every call. Every concrete `Property` class has one
+snake-case public analysis function, decorated `@analysis(stratum, evaluates=TheProperty)`,
+whose parameters match its fields. Internal
 analysis functions start with `_`. `ColumnSet`, `Closure`, and `RowIdentity` are
 ordinary derived values defined in these rules. Uniqueness is a closure question:
 derive dependencies a relation introduces in `_functional_dependencies`, and let

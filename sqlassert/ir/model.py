@@ -21,13 +21,19 @@ type SetOperator = Literal["union", "intersect", "except"]
 
 @dataclass_transform(eq_default=False, frozen_default=True, kw_only_default=True)
 class NodeMeta(type):
-    """Turn every Node subclass into the same kind of semantic value."""
+    """Turn every Node subclass into the same kind of semantic value.
+
+    A node is the occurrence it stands for, so it equals only itself: two
+    Aliases of one table, or two Output Columns named alike, are different
+    nodes. A metaclass with `value_equality` makes its classes compare by
+    class and fields instead (ADR 0002)."""
 
     _subclasses: list
+    value_equality = False
 
     def __new__(metaclass, name, bases, namespace, *, abstract: bool = False):
         node_type = super().__new__(metaclass, name, bases, namespace)
-        node_type = dataclass(frozen=True, eq=False, kw_only=True)(node_type)
+        node_type = dataclass(frozen=True, eq=metaclass.value_equality, kw_only=True)(node_type)
         node_type.__ir_abstract__ = abstract
         node_type._subclasses = []
         if not abstract:

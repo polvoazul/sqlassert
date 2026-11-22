@@ -93,8 +93,7 @@ def test_cycles_fail_explicitly_and_failed_evaluations_do_not_poison_cache():
             assert not arena.cache
 
 
-def test_an_analysis_may_not_use_a_higher_stratum_fact_about_the_same_relation(monkeypatch):
-    monkeypatch.setattr(python_engine, "analysis_functions", python_engine.analysis_functions.copy())
+def test_an_analysis_may_not_use_a_higher_stratum_fact_about_the_same_relation():
     conversion = convert()
     join = conversion.program.assertions[0].property.join
 
@@ -113,8 +112,7 @@ def test_an_analysis_may_not_use_a_higher_stratum_fact_about_the_same_relation(m
         assert _high(join).value  # The failed call left no stale frame behind.
 
 
-def test_the_stratum_check_also_guards_a_cached_fact(monkeypatch):
-    monkeypatch.setattr(python_engine, "analysis_functions", python_engine.analysis_functions.copy())
+def test_the_stratum_check_also_guards_a_cached_fact():
     conversion = convert()
     join = conversion.program.assertions[0].property.join
 
@@ -135,13 +133,13 @@ def test_the_stratum_check_also_guards_a_cached_fact(monkeypatch):
 
 def test_any_analysis_function_accepts_declarations_without_a_rule_branch(monkeypatch):
     monkeypatch.setattr(Property, "_subclasses", Property._subclasses.copy())
-    monkeypatch.setattr(python_engine, "analysis_functions", python_engine.analysis_functions.copy())
+    monkeypatch.setattr(python_engine, "evaluators", python_engine.evaluators.copy())
     class ExampleProperty(Property):
         column: ir.OutputColumn
 
     calls = []
 
-    @analysis(Stratum.NON_NULL)
+    @analysis(Stratum.NON_NULL, evaluates=ExampleProperty)
     def example_property(column):
         calls.append(column)
         return unknown("No derivation", column)

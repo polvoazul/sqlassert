@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
 from enum import IntEnum
 from functools import wraps
 from inspect import signature
-
-from case_conversion import snake
 
 from sqlassert import ir
 from sqlassert.diagnostics import ALWAYS_NULL_COLUMN, DUPLICATE_DECLARATION, UNSUPPORTED_CONSTRUCT, Diagnostic, quoted
@@ -117,7 +115,8 @@ def _boolean_values(results):
 
 
 _active: ContextVar[Arena] = ContextVar("property_analysis")
-analysis_functions = []
+# Each Property class's evaluator: the analysis function that proves it.
+evaluators: dict[type[Property], Callable[..., Result[bool]]] = {}
 
 
 def cache(function):
@@ -180,8 +179,10 @@ class Stratum(IntEnum):
     DOMAIN = 70
 
 
-def analysis(stratum: Stratum):
-    """Cache and name an analysis function; public ones match Property names and fields."""
+def analysis(stratum: Stratum, evaluates: type[Property] | None = None):
+    """Cache and name an analysis function. One that `evaluates` a Property
+    takes that Property's fields as its parameters, and accepted Knowledge of
+    the Property stands in for its body."""
 
     def decorate(function):
         parameters = signature(function)
@@ -191,8 +192,7 @@ def analysis(stratum: Stratum):
         def evaluate(*args, **kwargs):
             bound = parameters.bind(*args, **kwargs)
             bound.apply_defaults()
-            arguments = tuple(sorted(bound.arguments.items()))
-            accepted = current_arena().accepted.get((function.__name__, arguments), ())
+            accepted = current_arena().accepted.get(evaluates(**bound.arguments), ()) if evaluates is not None else ()
             result = any_of(accepted) if accepted else function(*args, **kwargs)
             return Result(result.value, function.__name__, tuple(bound.arguments.values()), [result], "claim", result.members)
 
@@ -216,7 +216,9 @@ def analysis(stratum: Stratum):
                 arena.active.pop()
 
         checked.stratum = stratum  # ty: ignore[missing-attribute]
-        analysis_functions.append(checked)
+        if evaluates is not None:
+            assert evaluates not in evaluators, f"{evaluates.__name__} already has an evaluator"
+            evaluators[evaluates] = checked
         return checked
 
     return decorate
@@ -250,7 +252,8 @@ class Arena:
         self.cache: dict[tuple, object] = {}
         self.evaluating: set[tuple] = set()
         self.active: list[tuple[ir.RelationExpr | None, Stratum, str]] = []
-        self.accepted: dict[tuple, tuple[Result[bool], ...]] = {}
+        # Each accepted claim's evidence, under every Property class it is an instance of.
+        self.accepted: dict[Property, tuple[Result[bool], ...]] = {}
         self.program = program
         self.knowledge = (*knowledge, *program.declarations)
         # Schema Knowledge is accepted; Property Declarations are the author's trusted claims.
@@ -266,24 +269,17 @@ class Arena:
                         subjects.append(value)
             evidence = Result(True, f"{label} {type(item).__name__}", (item, *subjects), kind="accepted")
             for cls in Property._subclasses:
-                if cls not in type(item).__mro__:
-                    continue
-                key = _accepted_key(cls, item)
-                self.accepted[key] = (*self.accepted.get(key, ()), evidence)
+                if isinstance(item, cls):
+                    # A Foreign Key is also Referential Coverage over the same columns.
+                    claim = cls(**{field.name: getattr(item, field.name) for field in fields(cls)})
+                    self.accepted[claim] = (*self.accepted.get(claim, ()), evidence)
 
     def accepted_evidence(self, item: Property) -> tuple[Result[bool], ...]:
         """The evidence accepting `item` as Knowledge, empty when it is not."""
-        return self.accepted.get(_accepted_key(type(item), item), ())
+        return self.accepted.get(item, ())
 
     def prove(self, property: Property) -> Result[bool]:
-        values = {field.name: getattr(property, field.name) for field in fields(property)}
-        evaluator, = (function for function in analysis_functions if function.__name__ == snake(type(property).__name__))
-        return evaluator(**values)
-
-
-def _accepted_key(cls: type[Property], item: Property) -> tuple:
-    """How `item`, as an instance of `cls`, is looked up among accepted results."""
-    return (snake(cls.__name__), tuple(sorted((field.name, getattr(item, field.name)) for field in fields(cls))))
+        return evaluators[type(property)](**{field.name: getattr(property, field.name) for field in fields(property)})
 
 
 class Engine:

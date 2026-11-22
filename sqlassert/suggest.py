@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from decimal import Decimal
 from itertools import combinations
 from typing import ClassVar
@@ -159,7 +159,7 @@ class Suggester:
         self.diagnostics = ast.diagnostics + conversion.diagnostics
         self.blocked = any(diagnostic.code in _BLOCKING for diagnostic in self.diagnostics)
         present = (*self.program.declarations, *(assertion.property for assertion in self.program.assertions))
-        self.marked = {_identity(item) for item in present}
+        self.marked = set(present)
         self.marked_non_null = {
             column
             for item in present
@@ -225,7 +225,7 @@ class Suggester:
                     suggestions.extend(_select_suggestions(arena, site, relation, self.max_size, self.marked_non_null, dialect))
         kept = tuple(
             sorted(
-                (suggestion for suggestion in suggestions if _identity(suggestion.property) not in self.marked),
+                (suggestion for suggestion in suggestions if suggestion.property not in self.marked),
                 key=lambda suggestion: suggestion.site.offset,
             )
         )
@@ -370,11 +370,6 @@ def _nameable_columns(relation: ir.RelationExpr) -> tuple[ir.OutputColumn, ...]:
     """Output columns a marker names unambiguously: named, named once, and not
     a name an engine may give a repeated column (`ir/names.py`)."""
     return nameable(relation.output_columns)
-
-
-def _identity(item: Property) -> tuple:
-    """Properties compare by identity; this compares them by kind and fields."""
-    return (type(item), tuple(getattr(item, field.name) for field in fields(item)))
 
 
 def _value_order(value: ir.LiteralValue) -> tuple:

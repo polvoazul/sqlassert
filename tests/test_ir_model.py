@@ -3,7 +3,7 @@ from dataclasses import FrozenInstanceError, is_dataclass
 import pytest
 
 from sqlassert import ir
-from sqlassert.properties import Property, UniqueJoin, UniqueSet
+from sqlassert.properties import NonNullUniqueSet, Property, ReferentialCoverage, UniqueJoin, UniqueSet
 from sqlassert.provenance import Origin, SQL
 
 
@@ -40,6 +40,26 @@ def test_ir_nodes_are_frozen_identity_dataclasses_with_direct_references():
     assert first.origin == _origin("users AS u")
     with pytest.raises(FrozenInstanceError):
         first.name = "changed"  # ty: ignore[invalid-assignment]
+
+
+def test_properties_are_values_over_ir_occurrences():
+    def column() -> ir.OutputColumn:
+        return ir.OutputColumn(
+            origin=_origin("t.id"), name="id", scalar_expr=ir.OpaqueExpression(origin=_origin("t.id"), description="table column"),
+        )
+
+    first, second = column(), column()
+    claim = UniqueSet(columns=frozenset({first}))
+
+    assert claim == UniqueSet(columns=frozenset({first}))
+    assert hash(claim) == hash(UniqueSet(columns=frozenset({first})))
+    assert claim != NonNullUniqueSet(columns=frozenset({first}))  # Another kind of claim.
+    assert claim != UniqueSet(columns=frozenset({second}))  # About another occurrence of a column named alike.
+    assert ReferentialCoverage(columns=(first, second), referenced_columns=(second, first)) != ReferentialCoverage(
+        columns=(second, first), referenced_columns=(second, first),
+    )  # Columns pair by position.
+    with pytest.raises(FrozenInstanceError):
+        claim.columns = frozenset()  # ty: ignore[invalid-assignment]
 
 
 def test_assertions_point_directly_into_the_relation_graph():

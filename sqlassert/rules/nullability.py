@@ -16,7 +16,7 @@ from typing import assert_never
 
 from sqlassert.diagnostics import quoted
 from sqlassert import ir
-from sqlassert.properties import NonNullElements
+from sqlassert.properties import NonNullColumn, NonNullColumns, NonNullElements
 from sqlassert.python_engine import Result, Stratum, all_of, analysis, any_of, current_arena, unknown
 
 
@@ -47,7 +47,7 @@ ORGANIC = Organic()
 type _Sources = dict[NullSource, Result[bool]]
 
 
-@analysis(Stratum.NON_NULL)
+@analysis(Stratum.NON_NULL, evaluates=NonNullColumns)
 def non_null_columns(columns: frozenset[ir.OutputColumn]) -> Result[bool]:
     relation = current_arena().program.relation_of(columns)
     if relation is None:
@@ -57,7 +57,7 @@ def non_null_columns(columns: frozenset[ir.OutputColumn]) -> Result[bool]:
     return all_of(non_null_column(column) for column in ordered)
 
 
-@analysis(Stratum.NON_NULL)
+@analysis(Stratum.NON_NULL, evaluates=NonNullColumn)
 def non_null_column(column: ir.OutputColumn) -> Result[bool]:
     sources = _null_sources(column)
     if sources.value:
@@ -68,7 +68,7 @@ def non_null_column(column: ir.OutputColumn) -> Result[bool]:
 @analysis(Stratum.NON_NULL)
 def _null_sources(column: ir.OutputColumn) -> Result[frozenset[NullSource]]:
     arena = current_arena()
-    accepted = arena.accepted.get(("non_null_column", (("column", column),)), ())
+    accepted = arena.accepted_evidence(NonNullColumn(column=column))
     if accepted:
         return Result(frozenset(), "Known non-null", (column,), [any_of(accepted)])
     relation = column.get_relation(arena.program)
@@ -207,7 +207,7 @@ def _expression_sources(expression: ir.ScalarExpr) -> tuple[_Sources, list[Resul
             assert_never(expression)
 
 
-@analysis(Stratum.NON_NULL)
+@analysis(Stratum.NON_NULL, evaluates=NonNullElements)
 def non_null_elements(columns: frozenset[ir.OutputColumn]) -> Result[bool]:
     relation = current_arena().program.relation_of(columns)
     if relation is None:

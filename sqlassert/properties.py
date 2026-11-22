@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
+from typing import dataclass_transform
+
 from sqlassert.ir.model import Join, LiteralValue, NodeMeta, OutputColumn, SimpleCase
 
 
-class Property(metaclass=NodeMeta, abstract=True):
+@dataclass_transform(eq_default=True, frozen_default=True, kw_only_default=True)
+class PropertyMeta(NodeMeta):
+    """Make every Property a value: two claims of the same class over the
+    same subjects are one claim (ADR 0002). Its fields hold IR nodes, which
+    keep their identity, so equal claims are about the same occurrences."""
+
+    value_equality = True
+
+
+class Property(metaclass=PropertyMeta, abstract=True):
     """One semantic statement, independent of how it enters reasoning."""
 
 

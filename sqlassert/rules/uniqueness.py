@@ -28,6 +28,7 @@ from typing import assert_never
 
 from sqlassert.diagnostics import quoted
 from sqlassert import ir
+from sqlassert.properties import FunctionalDependency, NonNullUniqueSet, UniqueSet
 from sqlassert.python_engine import Result, Stratum, all_of, analysis, any_of, current_arena, unknown
 from sqlassert.rules.column_set import Attribute, Closure, RowIdentity
 from sqlassert.rules.equality import _constant_value, _equal_columns, _predicate_constants, _predicate_equalities, _same_set_types, _typed_arms
@@ -50,7 +51,7 @@ type Dependencies = dict[Dependency, Result[bool]]
 # Public analyses ---------------------------------------------------------------
 
 
-@analysis(Stratum.UNIQUE_SET)
+@analysis(Stratum.UNIQUE_SET, evaluates=UniqueSet)
 def unique_set(columns: frozenset[ir.OutputColumn]) -> Result[bool]:
     relation = current_arena().program.relation_of(columns)
     if relation is None:
@@ -58,12 +59,12 @@ def unique_set(columns: frozenset[ir.OutputColumn]) -> Result[bool]:
     return _reaches_row_identity(_closure(relation, frozenset(columns), frozenset(columns)))
 
 
-@analysis(Stratum.UNIQUE_SET)
+@analysis(Stratum.UNIQUE_SET, evaluates=NonNullUniqueSet)
 def non_null_unique_set(columns: frozenset[ir.OutputColumn]) -> Result[bool]:
     return unique_set(columns) & non_null_columns(columns)
 
 
-@analysis(Stratum.CLOSURE)
+@analysis(Stratum.CLOSURE, evaluates=FunctionalDependency)
 def functional_dependency(determinant: frozenset[ir.OutputColumn], dependent: frozenset[ir.OutputColumn]) -> Result[bool]:
     relation = current_arena().program.relation_of(determinant | dependent)
     if relation is None:
@@ -645,14 +646,15 @@ def _functional_dependencies(relation: ir.RelationExpr) -> Result[Dependencies]:
 
     identity = RowIdentity(relation)
     columns = set(relation.output_columns)
-    for (name, arguments), accepted in current_arena().accepted.items():
-        known = dict(arguments)
-        match name:
-            case "unique_set" if known["columns"] <= columns:
-                add(known["columns"], identity, False, any_of(accepted))
-            case "functional_dependency" if known["determinant"] | known["dependent"] <= columns:
-                for dependent in known["dependent"]:
-                    add(known["determinant"], dependent, False, any_of(accepted))
+    for claim, accepted in current_arena().accepted.items():
+        match claim:
+            case NonNullUniqueSet():
+                pass  # Also accepted as its Unique Set, which adds the dependency once.
+            case UniqueSet(columns=known) if known <= columns:
+                add(known, identity, False, any_of(accepted))
+            case FunctionalDependency(determinant=determinant, dependent=dependents) if determinant | dependents <= columns:
+                for dependent in dependents:
+                    add(determinant, dependent, False, any_of(accepted))
             case _:
                 pass  # Other Knowledge is not a dependency of this relation.
 

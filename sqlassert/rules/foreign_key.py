@@ -23,7 +23,7 @@ from typing import assert_never
 
 from sqlassert.diagnostics import quoted, quoted_all
 from sqlassert import ir
-from sqlassert.properties import ReferentialCoverage
+from sqlassert.properties import ForeignKey, ReferentialCoverage
 from sqlassert.python_engine import Result, Stratum, analysis, any_of, current_arena, unknown
 from sqlassert.rules.equality import _equal_columns
 from sqlassert.rules.uniqueness import unique_set
@@ -32,7 +32,7 @@ from sqlassert.rules.value_typing import exact_comparison
 type _Columns = tuple[ir.OutputColumn, ...]
 
 
-@analysis(Stratum.FOREIGN_KEY)
+@analysis(Stratum.FOREIGN_KEY, evaluates=ForeignKey)
 def foreign_key(columns: _Columns, referenced_columns: _Columns) -> Result[bool]:
     shape = _pairing(columns, referenced_columns)
     if not shape.value:
@@ -40,7 +40,7 @@ def foreign_key(columns: _Columns, referenced_columns: _Columns) -> Result[bool]
     return referential_coverage(columns, referenced_columns) & _referenced_unique_set(referenced_columns)
 
 
-@analysis(Stratum.FOREIGN_KEY)
+@analysis(Stratum.FOREIGN_KEY, evaluates=ReferentialCoverage)
 def referential_coverage(columns: _Columns, referenced_columns: _Columns) -> Result[bool]:
     shape = _pairing(columns, referenced_columns)
     if not shape.value:
@@ -50,7 +50,7 @@ def referential_coverage(columns: _Columns, referenced_columns: _Columns) -> Res
         # Pairs, not lists, are the relationship: (a, b) → (x, y) is (b, a) → (y, x).
         pairs = set(zip(columns, target))
         known = [
-            any_of(current_arena().accepted[_key(coverage)]) for coverage in _known()
+            any_of(current_arena().accepted_evidence(coverage)) for coverage in _known()
             if set(zip(coverage.columns, coverage.referenced_columns)) == pairs
         ]
         if known:
@@ -303,10 +303,6 @@ def _pairing(columns: _Columns, referenced_columns: _Columns) -> Result[bool]:
 
 def _known() -> list[ReferentialCoverage]:
     return [coverage for coverage in current_arena().knowledge if isinstance(coverage, ReferentialCoverage)]
-
-
-def _key(coverage: ReferentialCoverage) -> tuple:
-    return ("referential_coverage", (("columns", coverage.columns), ("referenced_columns", coverage.referenced_columns)))
 
 
 def _names(columns: _Columns) -> str:

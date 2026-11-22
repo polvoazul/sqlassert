@@ -1,3 +1,5 @@
 # Use a framework-independent semantic object graph
 
 Make the intermediate representation the integration boundary between SQL analysis and property reasoning. It is an immutable Python object graph with direct semantic references and direct Origins; shared Named Relations make it a DAG, while fresh Aliases and Output Columns preserve occurrence identity. The IR contains no SQLGlot nodes, database connections, or generated identifiers, so engine transport concerns cannot distort the semantic model.
+
+Identity follows what each thing stands for. An IR node is the occurrence it stands for, so it equals only itself: two Aliases of one table, or two Output Columns named alike, are different nodes. A Property about them is a value: two claims of the same kind over the same subjects are one claim, however each was built, so accepted Knowledge is looked up by the Property itself. A SQL name identifies a column only within the scope that resolved it, since a derived table may repeat a name ([ADR 0008](0008-best-effort-on-sql-the-user-should-fix.md), `sqlassert/ir/names.py`). A source location (an Origin) says where something was written, not what it is.

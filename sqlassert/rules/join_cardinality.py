@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from sqlassert import ir
+from sqlassert.properties import ManyToOneJoin, OneToManyJoin, OneToOneJoin, UniqueJoin
 from sqlassert.python_engine import Result, Stratum, all_of, any_of, analysis, cache, current_arena
 from sqlassert.rules.column_set import Attribute, ColumnSet
 from sqlassert.rules.nullability import non_null_column
@@ -34,26 +35,26 @@ from sqlassert.rules.value_typing import _comparison_type, _identity_comparison,
 type Side = Literal["left", "right"]
 
 
-@analysis(Stratum.UNIQUE_JOIN)
+@analysis(Stratum.UNIQUE_JOIN, evaluates=ManyToOneJoin)
 def many_to_one_join(join: ir.Join) -> Result[bool]:
     if join.scalar_subquery:
         return Result(True, "A scalar subquery returns at most one row for each outer row, or the query fails", (join,))
     return _at_most_one_match(join, "right")
 
 
-@analysis(Stratum.UNIQUE_JOIN)
+@analysis(Stratum.UNIQUE_JOIN, evaluates=OneToManyJoin)
 def one_to_many_join(join: ir.Join) -> Result[bool]:
     if join.lateral:
         return Result(True, "A table function reading the left input is evaluated once per left row, so each of its rows has one left row", (join,))
     return _at_most_one_match(join, "left")
 
 
-@analysis(Stratum.UNIQUE_JOIN)
+@analysis(Stratum.UNIQUE_JOIN, evaluates=OneToOneJoin)
 def one_to_one_join(join: ir.Join) -> Result[bool]:
     return all_of((many_to_one_join(join), one_to_many_join(join)))
 
 
-@analysis(Stratum.UNIQUE_JOIN)
+@analysis(Stratum.UNIQUE_JOIN, evaluates=UniqueJoin)
 def unique_join(join: ir.Join) -> Result[bool]:
     # Not many to many: the proved alternative names the input that is unique.
     return any_of((many_to_one_join(join), one_to_many_join(join)))

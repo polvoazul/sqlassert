@@ -21,13 +21,14 @@ coverage onto a narrowed right input must hold on its own.
 from typing import assert_never
 
 from sqlassert import ir
+from sqlassert.properties import ExactlyOneJoin
 from sqlassert.python_engine import Result, Stratum, analysis, all_of, unknown
 from sqlassert.rules.foreign_key import referential_coverage
 from sqlassert.rules.nullability import non_null_columns
 from sqlassert.rules.join_cardinality import many_to_one_join
 
 
-@analysis(Stratum.UNIQUE_JOIN)
+@analysis(Stratum.UNIQUE_JOIN, evaluates=ExactlyOneJoin)
 def exactly_one_join(join: ir.Join) -> Result[bool]:
     # As for a Many To One Join, the left row's matches decide it, except that an
     # anti join drops every matched row.

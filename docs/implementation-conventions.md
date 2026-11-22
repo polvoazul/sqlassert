@@ -209,12 +209,18 @@ domain language in `CONTEXT.md` and the architecture decisions in
   arena, caching, and trusted declarations. An analysis function returns
   `Result[Value]`: `.value` is its computed Value and its direct fields carry
   the evidence. `@analysis` provides declaration lookup and analysis-scoped caching
-  for public and underscore-prefixed internal analysis functions. A public
-  function evaluates a `Property`: its snake-case
-  name and parameters match the Property class and fields. `NodeMeta` collects
-  concrete descendants in `_subclasses`; one contract test checks every public
-  evaluator. Declarations supply accepted results without executing the public
-  evaluator body. The arena rejects nested analysis sessions.
+  for public and underscore-prefixed internal analysis functions.
+  `@analysis(stratum, evaluates=UniqueSet)` registers a function as the
+  Property's evaluator in `evaluators`, which `Arena.prove` dispatches on: its
+  snake-case name and parameters match the Property class and fields.
+  `NodeMeta` collects concrete descendants in `_subclasses`; one contract test
+  checks every evaluator. IR nodes compare by identity, while `PropertyMeta`
+  gives Properties value equality over their class and fields (ADR 0002), so
+  `Arena.accepted` maps each accepted Property, and its projection onto each
+  Property superclass (a `ForeignKey` is also `ReferentialCoverage`), to its
+  Evidence. An evaluator looks up the Property its arguments build there and,
+  when it is accepted, does not execute its body. The arena rejects nested
+  analysis sessions.
 - `reporting.py` defines the durable Report values.
 - `rules/` contains the analysis functions. `equality.py` computes each
   relation's Equality Groups; `nullability.py` computes each column's Null

@@ -37,7 +37,7 @@ from typing import assert_never
 from sqlassert.diagnostics import quoted
 from sqlassert import ir
 from sqlassert import properties as props
-from sqlassert.properties import EnumeratedDomain
+from sqlassert.properties import EnumeratedDomain, ExhaustiveCase
 from sqlassert.python_engine import Result, Stratum, analysis, any_of, current_arena, unknown
 from sqlassert.rules.equality import _equal_columns, _lax_equalities
 from sqlassert.rules.value_typing import _binary_text as _typed_binary_text, column_ref, exact_comparison
@@ -50,7 +50,7 @@ _TRUE = ir.LiteralValue(type="boolean", text="TRUE")
 _FALSE = ir.LiteralValue(type="boolean", text="FALSE")
 
 
-@analysis(Stratum.DOMAIN)
+@analysis(Stratum.DOMAIN, evaluates=EnumeratedDomain)
 def enumerated_domain(column: ir.OutputColumn, values: frozenset[ir.LiteralValue]) -> Result[bool]:
     domain = _domain(column)
     if domain.value is None:
@@ -64,7 +64,7 @@ def enumerated_domain(column: ir.OutputColumn, values: frozenset[ir.LiteralValue
     return Result(True, "Every possible value is listed", (column,), [domain])
 
 
-@analysis(Stratum.DOMAIN)
+@analysis(Stratum.DOMAIN, evaluates=ExhaustiveCase)
 def exhaustive_case(case: ir.SimpleCase) -> Result[bool]:
     operand = _operand_name(case.operand)
     domain = _expression_domain(case.operand)
