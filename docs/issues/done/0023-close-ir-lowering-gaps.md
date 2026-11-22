@@ -7,7 +7,7 @@
 
 Parent epic for what lowering ([`ir/convert.py`](../../../sqlassert/ir/convert.py)) loses.
 Each gap caps what the rules can prove, however good the rules get. Feature-level gaps
-live in [`docs/mvp-scope.md`](../../mvp-scope.md#limitations-and-future-features).
+lived in `docs/mvp-scope.md`, since retired.
 
 Closed: every item is done. Leftovers are tracked elsewhere: FDs of INTERSECT's
 right input in 37, cast and multiplication injectivity in 39, `ADD COLUMN` in

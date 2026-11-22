@@ -74,14 +74,11 @@ per key.
 
 **Exact Comparison**:
 An equality `left = right` that is equal: a TRUE comparison means both sides
-are the same value. Both operands have a known type (the type of a scalar
-expression: a column's, a literal's, a CAST's, integer arithmetic's, the one a
-CASE's results share) and each widens, unchanged, into the type the engine
-compares in: both text compared by identity, or both of one type whose equal
-values are identical (a date or time type's precision aside), or both exact
-numbers (any width or scale), or a string literal beside a date or time. An
-unknown type is none. What an equality merges into an Equality Group, and the
-domains and foreign-key coverage it moves, ask this
+are the same value. Both operands have a known type and each widens,
+unchanged, into the type the engine compares in
+([ADR 0007](docs/adr/0007-exact-comparisons-assume-values-in-range.md) lists
+which). An unknown type is none. What an equality merges into an Equality
+Group, and the domains and foreign-key coverage it moves, ask this
 ([ADR 0009](docs/adr/0009-equal-and-fixing-comparisons.md)).
 _Avoid_: Same type, lossless comparison
 
@@ -98,13 +95,11 @@ _Avoid_: Determining comparison
 **Lossy Comparison**:
 An equality comparison (`=`, `<>`, `IS [NOT] DISTINCT FROM`, an IN list or
 subquery) whose operands both have a known type and that is not an Exact
-Comparison because a float is on either side (a REAL, FLOAT or DOUBLE column,
-expression or literal: floats round, so `x = 0.1` misses a DOUBLE computed as
-`0.1 + 0.2 - 0.2`, and a BIGINT beside a DOUBLE matches two values above 2^53)
-or because text is compared with another type (the text is cast, so `'01'`
-and `'1'` both equal 1) (a Hazard). A string literal takes the type of the
-other side and is no text here. An ordering (`<`, `>`) is none, and so is an
-operand whose type is unknown.
+Comparison because a float is on either side or because text is compared with
+another type (a Hazard;
+[ADR 0007](docs/adr/0007-exact-comparisons-assume-values-in-range.md) owns
+the cases). An ordering (`<`, `>`) is none, and so is an operand whose type
+is unknown.
 _Avoid_: Float equality, implicit cast, float comparison (an ordering is fine),
 precision loss, rounding comparison
 
@@ -320,11 +315,14 @@ A rewrite of the SQL itself, at one Attachment Site, that a Proof shows leaves
 the program's result unchanged as a multiset: an outer join that cannot keep a
 padded row written as an inner join, a join that is redundant or only filters,
 a redundant `DISTINCT` or grouping column, an unused CTE. It guarantees the
-same rows; a column's name, type or precision may change, or its arithmetic
-overflow, which makes it a Rewrite with Caveat.
+same rows (but for the one precision case ADR 0010 accepts); a column's name,
+type or precision may change, or its arithmetic overflow, which makes it a
+Rewrite with Caveat.
 Otherwise (same rows, same column names and types, no new error) it is a plain
-Rewrite, suggestion type `rewrite`. `suggest` ranks Rewrites before Rewrites
-with Caveat, those before markers to paste, and those before Hazards. Every
+Rewrite, suggestion type `rewrite`
+([ADR 0010](docs/adr/0010-what-a-rewrite-preserves.md)). `suggest` ranks
+Rewrites before Rewrites with Caveat, those before markers to paste, and
+those before Hazards. Every
 Rewrite is made by its Rewrite Edits, and is offered only with them.
 _Avoid_: Improvement, optimization, lint, hint
 
@@ -343,13 +341,9 @@ overflow, its message naming the column and the risk (suggestion type
 `rewrite with caveat`): a `GROUP BY` whose groups are single rows, written
 as a projection, replaces `sum(x)` by `x` (DuckDB's HUGEINT sum becomes x's
 INTEGER, and `sum(x) + 1` as `x + 1` may overflow) and `avg(b)` of a BIGINT
-by `b` (exact, where avg's DOUBLE may round). An aliased item keeps its
-name; an unaliased one takes the engine's name for its new text, and
-whatever reads the old name is the user's to rename (the Rewrite is still
-offered, though it breaks that reference). sqlassert has no result-type
-model per dialect, so precision and type differences are always a caveat,
-never a refusal, even where they reach a condition and so decide which rows
-pass (`HAVING avg(d) = ...` moved into WHERE): rare, and accepted. A
+by `b` (exact, where avg's DOUBLE may round). Names, and type changes that
+reach a condition, are in
+[ADR 0010](docs/adr/0010-what-a-rewrite-preserves.md). A
 replacement whose value differs otherwise (`sum` of a BOOLEAN counts it) or
 whose type is unknown is no Rewrite.
 _Avoid_: Unsafe rewrite, approximate rewrite, lossy rewrite

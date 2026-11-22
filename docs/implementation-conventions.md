@@ -1,8 +1,8 @@
 # Property Engine Implementation Conventions
 
 This document records the implementation-level decisions that complement the
-domain language in `CONTEXT.md` and the semantic MVP boundary in
-`docs/mvp-scope.md`.
+domain language in `CONTEXT.md` and the architecture decisions in
+`docs/adr/`.
 
 ## Package Shape
 

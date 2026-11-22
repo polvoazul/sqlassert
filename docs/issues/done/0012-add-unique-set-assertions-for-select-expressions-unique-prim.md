@@ -65,7 +65,7 @@ Introduce a second assertion kind, the **Unique Set Assertion**, written as a tr
 - `column_not_null` propagation through `Aggregate`, `Distinct`, or `QualifyByPartition` — only `Project` is extended.
 - Attaching the assertion inside an already-unsupported construct (a JOIN nested in a CTE/subquery/view body, a scalar/correlated subquery, a set operation's own combined output, grouping sets/ROLLUP/CUBE) — these stay unmodeled exactly as today; an assertion there is reported as unanalyzed.
 - Per-column inline marking or any syntax alternative to the two chosen keywords — settled during design.
-- Everything already listed under Limitations in `docs/mvp-scope.md` remains out of scope; this doesn't narrow or widen that list beyond what's stated above.
+- Everything already listed under Limitations in `docs/mvp-scope.md` (since retired) remains out of scope; this doesn't narrow or widen that list beyond what's stated above.
 
 ## Further Notes
 

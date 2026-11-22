@@ -1,8 +1,7 @@
 -- Composite and nullable Unique Sets, constants, USING, and LEFT joins.
 --
 -- Covers the acceptance criteria of proving Unique Join Assertions from
--- composite and nullable Unique Sets supplied by Create Table declarations,
--- per docs/mvp-scope.md.
+-- composite and nullable Unique Sets supplied by Create Table declarations.
 
 -- case: fully_covering_a_composite_unique_set_in_an_inner_join_is_proved
 CREATE TABLE users (id INTEGER, region INTEGER, name VARCHAR, PRIMARY KEY (id, region));
