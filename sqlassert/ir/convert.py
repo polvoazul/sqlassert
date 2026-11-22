@@ -18,7 +18,7 @@ from sqlglot import Expr, exp
 from sqlassert import diagnostics as diag
 from sqlassert import ir
 from sqlassert.dialects import DialectSemantics, semantics
-from sqlassert.ir.names import derived_names, may_be_renamed, repeated_names
+from sqlassert.ir.names import may_be_renamed, repeated_names
 from sqlassert.diagnostics import Diagnostic, quoted, quoted_all
 from sqlassert.properties import (
     EnumeratedDomain, ExactlyOneJoin, ExhaustiveCase, ForeignKey, FunctionalDependency, ManyToOneJoin, NonNullColumn, NonNullColumns, NonNullElements, NonNullUniqueSet,
@@ -63,7 +63,8 @@ class _Symbol:
 @dataclass(frozen=True)
 class _Binding:
     qualifier: str
-    name: str
+    # None for a repeat of a derived table's name: no reference reaches it, a star does.
+    name: str | None
     column: ir.OutputColumn
     # The schema (and catalog) of an unaliased table, as `s1` in `s1.t.k`.
     schema: str = ""
@@ -1164,25 +1165,30 @@ class IrParser:
 
     def _aliased_outputs(self, source: ir.RelationExpr, origin: Origin, names: tuple[str, ...]) -> tuple[ir.OutputColumn, ...]:
         """The columns of a derived table over `source`, named by `names`
-        (a column alias list) and then `source`'s own names. A name repeated
-        names its first column only: the engine renames the others (DuckDB:
-        `k`, `k_1`), so each has an internal name no reference writes
-        (`ir/names.py`)."""
+        (a column alias list) and then `source`'s own names, as written: a
+        name may repeat (`_alias` binds only its first column)."""
         if names and not source.is_schema_complete:
             # Guessed source columns have no reliable positions.
-            return self._opaque_output_columns(derived_names(names), origin)
+            return self._opaque_output_columns(names, origin)
         written = [names[index] if index < len(names) else column.name for index, column in enumerate(source.output_columns)]
         return tuple(
             ir.OutputColumn(origin=origin, name=name, scalar_expr=ir.ColumnRef(origin=origin, column=column))
-            for name, column in zip(derived_names(written), source.output_columns)
+            for name, column in zip(written, source.output_columns)
         )
 
     def _alias(self, source: ir.RelationExpr, name: str, origin: Origin, schema: str = "", column_aliases: tuple[str, ...] = ()) -> _Lowered:
         output_columns = self._aliased_outputs(source, origin, column_aliases)
         alias = ir.Alias(origin=origin, output_columns=output_columns, is_schema_complete=source.is_schema_complete, source=source, name=name)
-        # A column alias list may replace an internal name, not the repeat it records.
+        # A column alias list replaces names, not the repeat the source had (the engine's renames: `ir/names.py`).
         repeated = repeated_names(column.name for column in source.output_columns) | repeated_names(column.name for column in output_columns)
-        return _Lowered(alias, tuple(_Binding(name.lower(), output.name.lower(), output, schema, repeated=repeated) for output in output_columns))
+        # A repeated name binds its first column only; a repeat is reached by a star, never by a name.
+        first: set[str] = set()
+        bindings = []
+        for output in output_columns:
+            spelled = output.name.lower()
+            bindings.append(_Binding(name.lower(), None if spelled in first else spelled, output, schema, repeated=repeated))
+            first.add(spelled)
+        return _Lowered(alias, tuple(bindings))
 
     def _lower_join(self, left: _Lowered, join: exp.Join) -> _Lowered:
         right = self._lower_source(join.this)
@@ -2486,17 +2492,37 @@ class IrParser:
     def _reads_renamed(self, column: exp.Column, bindings: Iterable[_Binding], qualifier: str, schema: str, origin: Origin) -> bool:
         """Whether `column` may name a column the engine renamed, one of a
         derived table that repeats a name (`_renamed`): it then binds nothing,
-        and warns, since which column it is depends on the engine."""
-        found = None if column.meta.get("star") else _renamed(bindings, qualifier, schema, column.name.lower())
+        and warns, since which column it is depends on the engine. A name the
+        derived table repeats binds its first column, best effort (ADR 0008),
+        and warns too."""
+        if column.meta.get("star"):
+            return False  # A star's expansion carries each column itself.
+        bindings = tuple(bindings)
+        name = column.name.lower()
+        at = origin if origin.line is not None else replace(origin, line=_source_line(column))
+        found = _renamed(bindings, qualifier, schema, name)
         if found is None:
-            return False  # A star's expansion names each column by exactly its own binding.
+            first = next((
+                binding for binding in bindings
+                if binding.name == name and name in binding.repeated and not binding.shadowed
+                and (not qualifier or (binding.qualifier == qualifier and (not schema or binding.schema == schema)))
+            ), None)
+            if first is not None:
+                self._warnings.append(Diagnostic(
+                    diag.AMBIGUOUS_DUPLICATE_COLUMN,
+                    f"column {quoted(column.name)} is ambiguous: {first.qualifier} outputs the name {quoted(column.name)} more than once, "
+                    "and sqlassert reads the first, as DuckDB does (another engine rejects the reference): "
+                    "give the repeated columns distinct aliases",
+                    at,
+                ))
+            return False
         table, repeated = found
         self._warnings.append(Diagnostic(
             diag.AMBIGUOUS_DUPLICATE_COLUMN,
             f"column {quoted(column.name)} may be one the engine renamed: {table} outputs the name {quoted(repeated)} more than once, "
             f"and DuckDB names the repeats {quoted(repeated + '_1')}, {quoted(repeated + '_2')}, ... (another engine rejects them or names them otherwise), "
             "so which column it reads depends on the engine: give the repeated columns distinct aliases",
-            origin if origin.line is not None else replace(origin, line=_source_line(column)),
+            at,
         ))
         return True
 
@@ -2534,6 +2560,9 @@ class IrParser:
             column = self._scoped_columns[id(expression)]
             if any(binding.column is column for binding in bindings):
                 return ir.ColumnRef(origin=origin, column=column)
+        if isinstance(expression, exp.Column) and isinstance(carried := expression.meta.get("star"), _Carried):
+            if any(binding.column is carried.column for binding in bindings):
+                return ir.ColumnRef(origin=origin, column=carried.column)
         if isinstance(expression, exp.Column):
             if expression.table:
                 schema = _schema_path(expression)
@@ -2893,7 +2922,7 @@ class IrParser:
 
     def _register_column_markers(self, relation: ir.RelationExpr, select: exp.Query) -> None:
         by_name = {output.name.lower(): output for output in relation.output_columns}
-        # A name the output repeats (a star over a derived table that does: its repeats have internal names) is ambiguous.
+        # A name the output repeats (as a star over a derived table that does) is ambiguous.
         repeated = repeated_names(output.name for output in relation.output_columns)
         for marker in column_markers(select):
             kind, columns, line = marker.kind, marker.columns, marker.span.line
@@ -3055,7 +3084,8 @@ class IrParser:
     def _columns_named(self, relation: ir.RelationExpr, names: Iterable[str]) -> tuple[ir.OutputColumn, ...] | None:
         by_name = {column.name.lower(): column for column in relation.output_columns}
         repeated = repeated_names(column.name for column in relation.output_columns)
-        columns = [None if may_be_renamed(repeated, name) else by_name.get(name.lower()) for name in names]
+        # As a marker's: a repeated name, or one an engine may give a repeat, names no column.
+        columns = [None if name.lower() in repeated or may_be_renamed(repeated, name) else by_name.get(name.lower()) for name in names]
         found = tuple(column for column in columns if column is not None)
         return found if len(found) == len(columns) else None
 
@@ -3988,14 +4018,11 @@ def _star_expansion(item: Expr, star: exp.Star, lowered: _Lowered) -> tuple[list
     """The select items a star stands for, one per column in the input's
     order, and whether any is renamed; else why it stays one item.
 
-    Each item names its column by qualifier, schema and name, and no other
-    column of the input may answer to that (two sources may share a column
-    name, an unaliased table is named with its schema): the lowering of the
-    item resolves by exactly those parts. A derived table's repeat has an
-    internal name (`ir/names.py`), which the item keeps, so that the next
-    relation carries the repeat on. Modifiers (DuckDB's) act on the star's own
-    columns, each named by exactly one of them, never by a name an engine may
-    have given a repeat."""
+    Each item is written as its column's qualified name and carries the
+    column itself (`_Carried`), which its lowering binds: a derived table's
+    repeat, which no name reaches, is carried on to the next relation so.
+    Modifiers (DuckDB's) act on the star's own columns, each named by exactly
+    one of them, never by a name an engine may have given a repeat."""
     bindings = lowered.bindings
     if isinstance(item, exp.Column):
         # `a.*` selects all of a's columns, a USING column's own side included.
@@ -4004,10 +4031,7 @@ def _star_expansion(item: Expr, star: exp.Star, lowered: _Lowered) -> tuple[list
     else:
         bindings = tuple(b for b in bindings if not b.shadowed)  # A USING column once, where `_merge_using` put it.
     covered = {b.column for b in lowered.bindings}
-    if (
-        not bindings or any(b.name == "*" for b in bindings) or not all(column in covered for column in lowered.relation.output_columns)
-        or any(len(_named(lowered.bindings, b.qualifier, b.name, b.schema)) != 1 for b in bindings)
-    ):
+    if not bindings or any(b.name == "*" for b in bindings) or not all(column in covered for column in lowered.relation.output_columns):
         return _UNNAMEABLE_STAR
 
     def find(name: str, qualifier: str = "", schema: str = "") -> int | None:
@@ -4038,11 +4062,22 @@ def _star_expansion(item: Expr, star: exp.Star, lowered: _Lowered) -> tuple[list
         if expression is None:
             catalog, _, db = binding.schema.rpartition(".")
             expression = exp.column(binding.column.name, binding.qualifier, db or None, catalog or None, quoted=True)
-            expression.meta["star"] = True  # `_partition_plan`: a name it writes may be this column's.
+            expression.meta["star"] = _Carried(binding.column)  # Also `_partition_plan`: a name it writes may be this column's.
         if (target := renamed.get(index)) is not None:
             expression = exp.Alias(this=expression, alias=target.copy())
         columns.append(expression)
     return (columns, bool(renamed)) if columns else _UNNAMEABLE_STAR  # No column left is no select item.
+
+
+class _Carried:
+    """A star's column, in the meta of the item it expands to: SQLGlot's deep
+    copy keeps it as itself, so the item binds that column, not a name."""
+
+    def __init__(self, column: ir.OutputColumn):
+        self.column = column
+
+    def __deepcopy__(self, memo: object) -> _Carried:
+        return self
 
 
 def _named(bindings: Iterable[_Binding], qualifier: str, name: str, schema: str) -> list[_Binding]:

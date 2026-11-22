@@ -120,18 +120,18 @@ domain language in `CONTEXT.md` and the semantic MVP boundary in
   of its own that hides b and c and has each of their columns under its own
   name, in the order of a star over the join (`_alias_join`); every name is
   opaque when a source's columns are not all known.
-- A derived table (a subquery, CTE, view or aliased join) names the first of a
-  repeated output name by it and gives each repeat an internal name,
-  `__duplicate_column_<name>_<n>` (`ir/names.py`, applied in
-  `_aliased_outputs`), because DuckDB renames the repeats `k_1`, `k_2`, ... (and a
-  real `k_1` in the way `k_1_1`) and other engines reject or rename them
-  otherwise: which column `s.k_1` is depends on the engine. So no reference binds an
-  internal name, and none binds a name `<repeated>_<digits>` of that derived
-  table (`_Binding.repeated`, `_renamed`): it lowers opaque and warns
-  `ambiguous-duplicate-column` (a warning about the SQL itself,
-  `diagnostics.SQL_WARNINGS`, which a connection cannot answer). A star over
-  the table expands the internal names unchanged, so the repeat is carried into
-  the next relation, and no modifier or marker names a renamed column
+- A derived table (a subquery, CTE, view or aliased join) keeps each output
+  name as written, so a name may repeat. DuckDB renames the repeats `k_1`,
+  `k_2`, ... (and a real `k_1` in the way `k_1_1`); other engines reject the
+  reference. Best effort, the same in every dialect (ADR 0008): only the
+  first column of a name is bound by it (`_alias`; a repeat's `_Binding.name`
+  is None), and a reference to it warns `ambiguous-duplicate-column`; a name
+  `<repeated>_<digits>` of that derived table binds nothing and warns the same
+  (`_Binding.repeated`, `_renamed`, `_reads_renamed`). Those are warnings about
+  the SQL itself (`diagnostics.SQL_WARNINGS`), which a connection cannot
+  answer. A star expands to items that carry their columns (`_Carried`), not
+  names, so a repeat is carried into the next relation, where it repeats
+  again; no modifier or marker names a repeated or renamed column
   (`_register_column_markers`, `_columns_named`, `suggest`'s `nameable`).
 - `*` over `a JOIN b USING (c1, c2)` selects each USING column once, as the
   merged column `_merge_using` binds (the left input's for INNER and LEFT, the

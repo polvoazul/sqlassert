@@ -1159,7 +1159,7 @@ def _self_join(
     tokens = source.tokens_of(span(node))
     if written is None or tokens is None:
         return None
-    columns = {column.name.lower(): column for column in relation.output_columns}
+    columns = {column.name.lower(): column for column in reversed(relation.output_columns)}  # A repeated name reads its first.
     extra = [(conjunct, first, last) for conjunct, first, last in written if not _key_equality(conjunct, mine, theirs, names)]
     if extra and join.kind == "inner" and _right_or_full_join_follows(node):
         return None

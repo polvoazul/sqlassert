@@ -484,11 +484,12 @@ aliased join whose outputs repeat a name:
 | Postgres, MySQL, Redshift, Snowflake, BigQuery, Databricks / Spark, Trino | from memory: reject a reference to the repeated name as ambiguous (MySQL rejects the derived table itself); none is known to rename |
 
 So which column `s.k_1` is depends on the engine, and the real `k_1` is not
-`s.k_1` in DuckDB. sqlassert treats every dialect like DuckDB where that is
-sound for the others too: the first column of a name keeps it, each repeat
-has an internal name no reference writes (`__duplicate_column_k_1`), and
-any reference to `<repeated>_<digits>` (or `<repeated>:<digits>`) in that derived table binds
-nothing and warns `ambiguous-duplicate-column`. The warning is a new code,
+`s.k_1` in DuckDB. sqlassert treats every dialect like DuckDB, best effort
+([ADR 0008](adr/0008-best-effort-on-sql-the-user-should-fix.md)): the first
+column of a name keeps it and a reference to it warns
+`ambiguous-duplicate-column`, no name reaches a repeat, and any reference to
+`<repeated>_<digits>` (or `<repeated>:<digits>`) in that derived table binds
+nothing and warns the same. The warning is a new code,
 not `ambiguous-column`, whose message is about columns a connection would
 supply; this one is about the SQL, which a connection cannot answer, so
 `analyze_database` keeps it. A reference that is an error in an engine

@@ -127,10 +127,13 @@ SELECT s.k_1_1 FROM (SELECT a.k, b.k, b.k_1 FROM a JOIN b ON a.k = b.k_1) s
 --~ ambiguous-duplicate-column "'k_1_1'"
 /**ASSERT UNIQUE(k_1_1)**/ --~ UNKNOWN
 
+-- The first of a repeated name keeps it, best effort (ADR 0008): DuckDB reads
+-- it, other engines reject the reference. It warns all the same.
 -- case: the_first_of_a_duplicated_name_keeps_it
 CREATE TABLE a (k INTEGER PRIMARY KEY);
 CREATE TABLE b (k INTEGER, k_1 INTEGER PRIMARY KEY);
 SELECT s.k FROM (SELECT a.k, b.k, b.k_1 FROM a JOIN b ON a.k = b.k_1) s
+--~ ambiguous-duplicate-column "'k'"
 /**ASSERT UNIQUE(k)**/ --~ PROVED
 
 -- case: an_unqualified_renamed_name_binds_nothing
@@ -167,6 +170,7 @@ SELECT x.k_1 FROM (a JOIN b ON a.k = b.k_1) AS x
 CREATE TABLE a (k INTEGER PRIMARY KEY);
 CREATE TABLE b (k INTEGER, k_1 INTEGER PRIMARY KEY);
 SELECT x.k FROM (a JOIN b ON a.k = b.k_1) AS x
+--~ ambiguous-duplicate-column "'k'"
 /**ASSERT UNIQUE(k)**/ --~ PROVED
 
 -- A star over the derived table must not hand the real k_1 to a later query
@@ -206,4 +210,27 @@ SELECT s.k_1 FROM (SELECT a.k, b.k, b.k_1 FROM a JOIN b ON a.k = b.k_1) AS s (fi
 -- case: a_name_repeated_three_times_keeps_only_the_first
 CREATE TABLE t (k INTEGER PRIMARY KEY, v INTEGER);
 SELECT s.k FROM (SELECT t.k, t.v AS k, t.v AS k FROM t) s
+--~ ambiguous-duplicate-column "'k'"
 /**ASSERT UNIQUE(k)**/ --~ PROVED
+
+-- A column whose name looks like one sqlassert might mint for a repeat is a
+-- column like any other: d.__duplicate_column_k_1 is the third, always NULL.
+-- (DuckDB names the columns k, k_1, __duplicate_column_k_1.)
+-- case: a_column_named_like_an_internal_name_is_that_column
+SELECT d.__duplicate_column_k_1 AS x
+FROM (SELECT 0 AS k, 1 AS k, CAST(NULL AS INT) AS __duplicate_column_k_1) AS d
+/**ASSERT NOT NULL(x)**/ --~ UNKNOWN
+
+-- A star carries each repeat on by itself, not by a name: the next query
+-- reads the first k, and warns.
+-- case: a_star_over_a_duplicate_carries_each_column
+CREATE TABLE t (k INTEGER PRIMARY KEY, v INTEGER);
+SELECT u.k FROM (SELECT * FROM (SELECT t.k, t.v AS k FROM t) s) u
+--~ ambiguous-duplicate-column "'k'"
+/**ASSERT UNIQUE(k)**/ --~ PROVED
+
+-- case: a_star_over_a_duplicate_keeps_the_repeat_apart
+CREATE TABLE t (k INTEGER PRIMARY KEY, v INTEGER);
+SELECT u.k FROM (SELECT * FROM (SELECT t.v AS k, t.k FROM t) s) u
+--~ ambiguous-duplicate-column "'k'"
+/**ASSERT UNIQUE(k)**/ --~ UNKNOWN

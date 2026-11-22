@@ -147,7 +147,7 @@ def hazards(
         if site.trailing and aggregate in reachable and isinstance(node, exp.Select):
             found.extend(_strange_constructs(site, node))
             if not isinstance(aggregate, ir.SimpleCase) and _rows_are_read(node):
-                found.extend(_duplicate_output_names(site, aggregate, node))
+                found.extend(_duplicate_output_names(site, aggregate, node, program))
         if site.trailing and aggregate in reachable and not isinstance(aggregate, ir.SimpleCase):
             found.extend(_always_empty(site, aggregate, arena))
             found.extend(_lossy_comparisons(site, _filter_conjuncts(aggregate), compared))
@@ -238,21 +238,27 @@ def _strange_constructs(site: AttachmentSite, select: exp.Select) -> list[Hazard
     return found
 
 
-def _duplicate_output_names(site: AttachmentSite, relation: ir.RelationExpr, select: exp.Select) -> list[Hazard]:
+def _duplicate_output_names(site: AttachmentSite, relation: ir.RelationExpr, select: exp.Select, program: ir.Program) -> list[Hazard]:
     """The names `select` outputs more than once, when its output columns are
     all known: a star left as one `*` column (its input's columns are unknown,
     or it is beside GROUP BY) leaves them unknown, and no name is reported.
-    The lowering keeps the first and gives each repeat an internal name
-    (`ir/names.py`), so a later reference by that name reads only the first, as
-    the engine's renamed repeats do (DuckDB's `w_1`). `*` is no name: it is the
+    A later reference by that name reads only the first, best effort, as the
+    engine's renamed repeats do (DuckDB's `w_1`; `ir/names.py`). A repeat
+    that a star only carries on from a relation that already repeats the
+    name was reported there, so a name is reported only where some column of
+    it is new. `*` is no name: it is the
     column a star or `count(*)` is written as, and the engine names it itself."""
     if not relation.is_schema_complete or (_has_star(select) and any(column.name == "*" for column in relation.output_columns)):
         return []
+    if isinstance(relation, ir.Alias):
+        return []  # A bare star over a derived table outputs its names: a repeat is its select's to report.
     if not _names_read(select):
         return []
     named = [column for column in relation.output_columns if column.name and column.name != "*"]
     counts = Counter(column.name.lower() for column in named)
     repeated = tuple(column for column in named if counts[column.name.lower()] > 1)
+    new = {column.name.lower() for column in repeated if not _carried_repeat(column, program)}
+    repeated = tuple(column for column in repeated if column.name.lower() in new)
     names = list({column.name.lower(): column.name for column in reversed(repeated)}.values())[::-1]  # Each once, as first written.
     if not names:
         return []
@@ -262,6 +268,18 @@ def _duplicate_output_names(site: AttachmentSite, relation: ir.RelationExpr, sel
         "and the engine renames the others (DuckDB appends _1, _2, ...) or rejects them. Alias each output column with a name of its own"
     )
     return [Hazard(site, Concern.DUPLICATE_OUTPUT_NAME, message, Result(True, "an output name repeats", repeated))]
+
+
+def _carried_repeat(column: ir.OutputColumn, program: ir.Program) -> bool:
+    """Whether `column` passes on, under its name and through pass-through
+    stages, a column of a derived table that repeats that name."""
+    name = column.name.lower()
+    while isinstance(reference := column.scalar_expr, ir.ColumnRef) and reference.column.name.lower() == name:
+        column = reference.column
+        parent = program.column_to_parent_relation_index.get(column)
+        if isinstance(parent, ir.Alias):
+            return sum(other.name.lower() == name for other in parent.output_columns) > 1
+    return False
 
 
 def _names_read(select: exp.Select) -> bool:

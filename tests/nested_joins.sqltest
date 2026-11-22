@@ -86,14 +86,14 @@ SELECT j.a, j.d FROM (office AS o JOIN region AS r ON r.region_id = o.office_reg
 /**ASSERT NOT NULL(d)**/  --~ PROVED
 
 -- Repeated names each dialect resolves differently (DuckDB renames the
--- second deptno deptno_1): a repeated name is opaque, the others are not.
+-- second deptno deptno_1): j.deptno reads the first, best effort, and warns.
 -- The ON still rejects a NULL j.deptno, whatever its value.
 -- case: an_aliased_nested_join_with_repeated_names
-SELECT j.deptno, j.empno
+SELECT j.deptno, j.empno  --~ ambiguous-duplicate-column "'deptno'"
 FROM dept AS d
 /**ASSERT MANY TO ONE**/ JOIN (  --~ UNKNOWN
     emp AS e /**ASSERT MANY TO ONE**/ JOIN dept AS d2 ON d2.deptno = e.deptno  --~ PROVED
-) AS j ON d.deptno = j.deptno
+) AS j ON d.deptno = j.deptno  --~ ambiguous-duplicate-column "'deptno'"
 /**ASSERT NOT NULL(deptno)**/  --~ PROVED
 /**ASSERT NOT NULL(empno)**/  --~ PROVED
 

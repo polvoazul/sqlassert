@@ -83,7 +83,7 @@ SELECT s.y_1 FROM (SELECT * RENAME (x AS y) FROM t) AS s
 -- The first y is the renamed key, which the derived table names y.
 -- case: a_rename_collision_keeps_the_first_name_of_the_derived_table
 CREATE TABLE t (x INTEGER PRIMARY KEY, y INTEGER, y_1 INTEGER UNIQUE NOT NULL);
-SELECT s.y FROM (SELECT * RENAME (x AS y) FROM t) AS s
+SELECT s.y FROM (SELECT * RENAME (x AS y) FROM t) AS s  --~ ambiguous-duplicate-column "'y'"
 /**ASSERT UNIQUE(y)**/  --~ PROVED
 
 -- A star beside other items.
@@ -141,7 +141,9 @@ FROM (SELECT *, 1 AS w FROM t AS l JOIN t AS r ON l.k = r.k) AS s (l_k, l_v, r_k
 /**ASSERT UNIQUE(l_k)**/  --~ PROVED
 /**ASSERT UNIQUE(r_v)**/  --~ UNKNOWN
 
--- case: a_star_over_unaliased_tables_of_one_name_in_two_schemas_stays_unexpanded
+-- A star carries each column itself, so tables of one name in two schemas
+-- expand: s.x is a's x, not a key.
+-- case: a_star_over_unaliased_tables_of_one_name_in_two_schemas_expands
 CREATE SCHEMA s1;
 CREATE TABLE a (id INTEGER PRIMARY KEY, x INTEGER);
 CREATE TABLE s1.a (id INTEGER PRIMARY KEY, z INTEGER);
@@ -149,11 +151,10 @@ CREATE TABLE f (k INTEGER, g INTEGER);
 SELECT f.g
 FROM f
 /**ASSERT MANY TO ONE**/ JOIN (SELECT *, 1 AS w FROM a JOIN s1.a ON a.id = s1.a.id) AS s ON s.x = f.k  --~ UNKNOWN
---~ unsupported-construct "a star whose columns cannot each be named unambiguously"
 
 -- A derived table that repeats a name names its first column by it, and the
--- star over it selects each column once: the first as `k`, the others under
--- the internal names that carry the repeat on (`ir/names.py`).
+-- star over it selects each column once, carrying the repeat on, so s repeats
+-- k too: s.k reads the first, best effort, and warns (`ir/names.py`).
 -- case: a_star_over_a_derived_table_of_a_duplicated_name_reads_its_first_column
 CREATE TABLE t (k INTEGER PRIMARY KEY, v INTEGER);
 CREATE TABLE f (k INTEGER, g INTEGER);
@@ -161,7 +162,7 @@ SELECT f.g
 FROM f
 /**ASSERT MANY TO ONE**/ JOIN (  --~ PROVED
     SELECT *, 1 AS w FROM (SELECT a.k, b.k FROM t AS a JOIN t AS b ON a.k = b.k) AS d
-) AS s ON s.k = f.k
+) AS s ON s.k = f.k  --~ ambiguous-duplicate-column "'k'"
 
 -- case: a_star_over_a_derived_table_of_a_duplicated_name_keeps_the_repeat_ambiguous
 CREATE TABLE t (k INTEGER PRIMARY KEY, v INTEGER);
@@ -408,25 +409,22 @@ FROM (SELECT *, 1 AS w FROM a JOIN s1.a ON a.id = s1.a.id) AS d JOIN u ON d.w = 
 /**ASSERT NOT NULL(v)**/
 --~ unknown-asserted-column "v"
 
--- A modified star that cannot expand cannot be honoured either: which names the
--- select outputs (what it excludes or renames another item may repeat) is
--- unknown, so the whole select is opaque; only this case.
--- case: a_modified_star_that_cannot_expand_makes_the_select_opaque
+-- A modified star over tables of one name in two schemas expands like any other.
+-- case: a_modified_star_over_tables_of_one_name_in_two_schemas_expands
 CREATE SCHEMA s1;
 CREATE TABLE a (id INTEGER PRIMARY KEY, x INTEGER);
 CREATE TABLE s1.a (id INTEGER PRIMARY KEY, z INTEGER);
 CREATE TABLE u (id INTEGER PRIMARY KEY, v INTEGER NOT NULL, z INTEGER);
 SELECT d.* EXCLUDE (z), u.v AS uv
 FROM (SELECT *, 1 AS w FROM a JOIN s1.a ON a.id = s1.a.id) AS d JOIN u ON d.w = u.id
-/**ASSERT NOT NULL(uv)**/
---~ unresolved-asserted-column "uv"
+/**ASSERT NOT NULL(uv)**/  --~ PROVED
 
 -- A qualified star over a USING join keeps the side's USING column, beside the
--- other side's: the derived table names the first k, and the repeat is carried on.
+-- other side's: the derived table names the first k, and warns.
 -- case: qualified_stars_over_a_using_join_keep_both_sides_columns
 CREATE TABLE a (k INTEGER NOT NULL, x INTEGER);
 CREATE TABLE b (k INTEGER PRIMARY KEY, y INTEGER);
-SELECT s.k FROM (SELECT a.*, b.* FROM a LEFT JOIN b USING (k)) AS s
+SELECT s.k FROM (SELECT a.*, b.* FROM a LEFT JOIN b USING (k)) AS s  --~ ambiguous-duplicate-column "'k'"
 /**ASSERT NOT NULL(k)**/  --~ PROVED
 
 -- DISTINCT.
