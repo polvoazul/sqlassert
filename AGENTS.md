@@ -31,6 +31,16 @@ off), and no meaning for SQL the standard rejects but a flavor tolerates
 (a column neither grouped nor aggregated): make it opaque and warn
 `unsupported-construct`. Simpler code beats supporting outdated SQL.
 
+## Best effort on SQL the user should fix, never silently
+
+Ambiguous or engine-dependent SQL (a name a derived table repeats) gets one
+simple reading, the same for every dialect, and always a warning saying
+what to change ([ADR 0008](docs/adr/0008-best-effort-on-sql-the-user-should-fix.md)).
+No per-dialect variants for it. Prefer a sure reading where telling is
+cheap (make the doubtful facts unknown); otherwise the reading may prove,
+since the warning carries the risk. Never a silent guess. Focus effort on
+the common, well-defined SQL.
+
 ## Where things are
 
 - Domain language: `CONTEXT.md`. Use its terms; it lists terms to avoid.
