@@ -5,11 +5,18 @@ test reads what dbt writes, never a hand-written manifest or catalog."""
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 import duckdb
 import pytest
 from dbt_runs import copy_source, dbt
+
+# The `dbt` a test runs as a process (and `sqlassert-dbt`'s `run_dbt`, which
+# takes it from PATH) is this interpreter's, not another environment's on PATH:
+# a dbt with another DuckDB cannot read the warehouse file this one writes.
+os.environ["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"
 
 
 @pytest.fixture(scope="session")
