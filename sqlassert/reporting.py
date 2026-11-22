@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from sqlassert import properties as props
 from sqlassert.diagnostics import Diagnostic
@@ -25,6 +25,34 @@ class Outcome(Enum):
     UNKNOWN = "unknown"
 
 
+# Who can act on a Cause: `sql`, the query lets rows repeat as written;
+# `declare`, a key the tables do not declare would prove it; `sqlassert`, a
+# construct or comparison sqlassert does not see through.
+type CauseTag = Literal["sql", "declare", "sqlassert"]
+
+
+@dataclass(frozen=True)
+class Step:
+    """One relation on the way from an UNKNOWN assertion to what it lacks
+    (`rules/causes.py`): `text` says what is proved of it there, `steps` the
+    relations under it that the explanation follows. A Step with a `tag` is a
+    Cause: where the Property is lost, and who can act on it; `code` names the
+    kind (`no-unique-set (partial-key)`), `details` the columns and key it misses."""
+
+    text: str
+    proved: bool
+    origin: Origin | None = None
+    tag: CauseTag | None = None
+    code: str | None = None
+    details: tuple[str, ...] = ()
+    steps: tuple[Step, ...] = ()
+
+    def causes(self) -> tuple[Step, ...]:
+        """Every Cause under this Step, in source order of the walk."""
+        own = (self,) if self.tag is not None else ()
+        return (*own, *(cause for step in self.steps for cause in step.causes()))
+
+
 @dataclass(frozen=True)
 class AssertionReport:
     """One assertion's outcome. `kind` is the marker that states it
@@ -38,6 +66,9 @@ class AssertionReport:
     # For an UNKNOWN assertion whose proof reaches a construct sqlassert does
     # not support yet: what that construct is.
     unsupported: str | None = None
+    # For an UNKNOWN Unique Set assertion: the relations it passes through,
+    # down to the Causes that lose it.
+    explanation: Step | None = None
 
 
 # The marker each assertable Property is written as, in the words of its `/**ASSERT ...**/`.

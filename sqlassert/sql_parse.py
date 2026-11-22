@@ -265,6 +265,7 @@ _MARKER_POSITION = "sqlassert.marker_position"
 # `(start, start)`: its end is its marker position). Rewrites place their
 # edits from these and the token stream (`edits.py`).
 _SPAN = "sqlassert.span"
+_WRITTEN_AT = "sqlassert.written_at"
 
 # Tokens that end a set operation's operand but not the query: another
 # operator, or the parenthesis around the operand.
@@ -520,6 +521,7 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
                     join.meta[_MARKER_POSITION] = (start.start, start.line)
                     if self._prev is not None:
                         join.meta[_SPAN] = (start.start, self._prev.end + 1)
+                        join.meta[_WRITTEN_AT] = Span.of(self.sql, start.start, self._prev.end + 1)
                 return join
 
             kind = JOIN_MARKER_KINDS[self._curr.token_type]
@@ -536,11 +538,14 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
             if self._curr is not None and self._curr.token_type is TokenType.COMMA:
                 raise unattached
 
+            start = self._curr
             join = super()._parse_join(*args, **kwargs)
             if join is None:
                 raise unattached
 
             join.meta[_ASSERTED_AT] = span
+            if start is not None and self._prev is not None:
+                join.meta[_WRITTEN_AT] = Span.of(self.sql, start.start, self._prev.end + 1)
             join.meta[_JOIN_MARKER_KIND] = kind
             return join
 
@@ -1045,6 +1050,22 @@ def span(node: Expr) -> tuple[int, int] | None:
     call or plain DISTINCT is written; for a Select, `(start, start)`: where
     it starts."""
     return node.meta.get(_SPAN)
+
+
+def written_at(node: Expr) -> Span | None:
+    """Where `node` is written: a Join from its first keyword to its last
+    token; any other node from its first identifier or literal to its last,
+    the positions SQLGlot keeps (keywords and parentheses around them are left
+    out). None when it carries no position."""
+    if (at := node.meta.get(_WRITTEN_AT)) is not None:
+        return at
+    tokens = [descendant.meta for descendant in node.walk() if "start" in descendant.meta and "col" in descendant.meta]
+    if not tokens:
+        return None
+    first = min(tokens, key=lambda meta: meta["start"])
+    last = max(tokens, key=lambda meta: meta["end"])
+    # SQLGlot's `col` is the column of a token's last character.
+    return Span(first["line"], first["col"] - (first["end"] - first["start"]), last["line"], last["col"] + 1)
 
 
 def column_markers(query: exp.Query) -> tuple[ColumnMarker, ...]:

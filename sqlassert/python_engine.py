@@ -15,7 +15,7 @@ from case_conversion import snake
 from sqlassert import ir
 from sqlassert.diagnostics import ALWAYS_NULL_COLUMN, DUPLICATE_DECLARATION, UNSUPPORTED_CONSTRUCT, Diagnostic, quoted
 from sqlassert.properties import Property
-from sqlassert.reporting import ASSERTED_KINDS, AssertionReport, Outcome, RelationFacts, Report
+from sqlassert.reporting import ASSERTED_KINDS, AssertionReport, Outcome, RelationFacts, Report, Step
 
 
 @dataclass(eq=False)
@@ -39,9 +39,14 @@ class Result[T]:
         return any_of((self, other))
 
     def explain(self) -> str:
-        """Render the evidence, referring back to shared premises by number."""
+        """Render the evidence, referring back to shared premises by number.
+
+        Under an UNKNOWN result, a PROVED premise is one line: what failed is
+        what matters, so its proof is not repeated. A PROVED result shows its
+        whole proof."""
         lines: list[str] = []
         seen: dict[Result, int] = {}
+        folded = self.value is False
 
         def visit(result: Result, depth: int) -> None:
             indent = "  " * depth
@@ -64,16 +69,26 @@ class Result[T]:
                     case _:
                         pass  # Property arguments may also be sets and other plain values.
             sources = "; ".join(
-                f"{origin.detail}" + (f" (line {origin.line})" if origin.line is not None else "")
+                _cited(origin.detail) + (f" (line {origin.line})" if origin.line is not None else "")
                 for origin in dict.fromkeys(locations)
             )
             suffix = f" — {sources}" if sources else ""
             lines.append(f"{indent}#{seen[result]} {state}: {result.reason}{suffix}")
+            if folded and result.value is True:
+                return
             for premise in result.premises:
                 visit(premise, depth + 1)
 
         visit(self, 0)
         return "\n".join(lines)
+
+
+def _cited(detail: str) -> str:
+    """How evidence cites an Origin: a CREATE statement by its first words
+    (`CREATE TABLE users`), not its whole text on every line that cites it."""
+    if detail.startswith("CREATE "):
+        return detail.split(" (", 1)[0].split(" AS ", 1)[0]
+    return detail
 
 
 def unknown(reason: str, *subjects: object) -> Result[bool]:
@@ -82,12 +97,12 @@ def unknown(reason: str, *subjects: object) -> Result[bool]:
 
 def all_of(results: Iterable[Result[bool]]) -> Result[bool]:
     premises = list(results)
-    return Result(all(_boolean_values(premises)), "All premises required", premises=premises, kind="all")
+    return Result(all(_boolean_values(premises)), "Each of these is needed", premises=premises, kind="all")
 
 
 def any_of(results: Iterable[Result[bool]]) -> Result[bool]:
     premises = list(results)
-    return Result(any(_boolean_values(premises)), "Any alternative suffices", premises=premises, kind="any")
+    return Result(any(_boolean_values(premises)), "One of these suffices", premises=premises, kind="any")
 
 
 def _boolean_values(results):
@@ -296,6 +311,7 @@ class Engine:
                 assertions.append(AssertionReport(
                     f"assert_{index}", Outcome.PROVED if evidence.value else Outcome.UNKNOWN, assertion.origin,
                     ASSERTED_KINDS[type(assertion.property)], evidence, unsupported,
+                    None if evidence.value else _explanation(assertion.property),
                 ))
                 if evidence.value:
                     # NULL is exempt from the Property, so a column that is always NULL satisfies it: say so, once.
@@ -318,6 +334,17 @@ class Engine:
                     tuple(column.name for column in key) for key in minimal_keys(relation)
                 )
             return Report(tuple(assertions), tuple(diagnostics), RelationFacts(facts), tuple(warnings))
+
+
+def _explanation(property: Property) -> Step | None:
+    """Why an UNKNOWN Unique Set assertion is UNKNOWN, down to its Causes
+    (`rules/causes.py`); None for other Properties."""
+    from sqlassert.properties import NonNullUniqueSet, UniqueSet
+    from sqlassert.rules.causes import explain_unique_set
+
+    if isinstance(property, UniqueSet):
+        return explain_unique_set(property.columns, isinstance(property, NonNullUniqueSet))
+    return None
 
 
 def _unsupported_reached(program: ir.Program, property: Property) -> str | None:

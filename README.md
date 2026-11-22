@@ -42,7 +42,7 @@ $ sqlassert check join.sql
 join.sql:6:1: error unproved-many-to-one-join: /**ASSERT MANY TO ONE**/ is not proved (UNKNOWN)
 ```
 
-Nothing makes `user_emails.user_id` unique, so the join may fan out, and `--explain` says exactly that: "No known unique set on this relation — user_emails". Add the key (or a `GROUP BY`, `DISTINCT`, or `QUALIFY row_number() = 1`) and it is `PROVED`. From then on, a change that breaks it fails CI rather than corrupting a dashboard.
+Nothing makes `user_emails.user_id` unique, so the join may fan out, and `--explain` says exactly that: "No known unique set on this relation — user_emails AS e". Add the key (or a `GROUP BY`, `DISTINCT`, or `QUALIFY row_number() = 1`) and it is `PROVED`. From then on, a change that breaks it fails CI rather than corrupting a dashboard.
 
 ### Fan traps: sums counted twice
 
@@ -527,7 +527,20 @@ A path is a file, a directory (every `*.sql` under it), or a glob (`**` crosses 
 Options:
 
 - `--format text|json|sarif|github`: `text` (default) is `path:line:column: severity code: message` plus a summary; `json` lists every assertion's outcome and every Finding with its span; `sarif` is a SARIF 2.1.0 log for GitHub code scanning; `github` prints `::error`/`::warning` workflow commands, which GitHub Actions shows as annotations on the marker.
-- `--explain`: print each `UNKNOWN` assertion's evidence (in `json` and `sarif` too), as `suggest --explain` does.
+- `--explain`: print each `UNKNOWN` assertion's explanation (in `json` and `sarif` too). For a `UNIQUE` or `PRIMARY KEY`, it is the relations the columns pass through, each one line, down to the Causes; for any other marker, its evidence, a proved premise in one line.
+
+An `UNKNOWN` `UNIQUE` or `PRIMARY KEY` lists its Causes under the finding, with or without `--explain`: each relation where the Unique Set is lost, at `path:line:column`, tagged with who can act (`[sql]`: the query lets rows repeat as written; `[declare]`: a key the tables do not declare; `[sqlassert]`: something sqlassert does not see through), with the columns it fixes there and the closest minimal keys they miss:
+
+```console
+q.sql:61:1: error unproved-unique: /**ASSERT UNIQUE(transaction_id, account_id, is_card, user_id)**/ is not proved (UNKNOWN)
+    q.sql:32:10: account_transactions AS t: (transaction_id, account_id) is not a key  [sql] missing-key-columns
+        closest minimal key (transaction_id, account_id, user_id), missing user_id
+    q.sql:33:5: LEFT JOIN accounts AS a USING (account_id) is not many-to-one  [sql] no-unique-set (partial-key)
+        accounts AS a: (account_id, user_id) is not a key
+        closest minimal key (account_id, organisation_id, user_id), missing organisation_id
+```
+
+`json` gives them as `causes`, `sarif` as `relatedLocations`, and `github` as a `::notice` where each is written.
 - `--ignore CODE`: also drop Findings with this code, on top of the configured `ignore` (repeatable, or comma-separated). The codes are the Diagnostic codes plus one per marker for an assertion that is not proved: `unproved-unique`, `unproved-not-null-unique` (also `PRIMARY KEY`), `unproved-not-null`, `unproved-not-null-elements`, `unproved-foreign-key`, `unproved-determines`, `unproved-enum`, `unproved-exhaustive`, `unproved-unique-join`, `unproved-many-to-one-join`, `unproved-one-to-many-join`, `unproved-one-to-one-join`, `unproved-exactly-one-join`.
 - `--only-ignore CODE`: drop Findings with these codes instead of the configured `ignore`; `--only-ignore ''` ignores nothing.
 - `--dialect NAME`: the SQLGlot dialect (default `duckdb`).

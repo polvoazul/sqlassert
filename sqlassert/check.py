@@ -32,7 +32,7 @@ from sqlassert import diagnostics as diag
 from sqlassert.diagnostics import UNSUPPORTED_CONSTRUCT, Diagnostic
 from sqlassert.main import DEFAULT_DIALECT, analyze
 from sqlassert.provenance import Origin, Span
-from sqlassert.reporting import ASSERTED_KINDS, Outcome, Report
+from sqlassert.reporting import ASSERTED_KINDS, AssertionReport, Outcome, Report, Step
 
 # Exit codes, shared by every command that checks SQL.
 EXIT_OK = 0  # every assertion PROVED and no Diagnostic (warnings allowed)
@@ -66,8 +66,10 @@ class Severity(Enum):
 class Finding:
     """One thing a check reports: an `UNKNOWN` assertion or a Diagnostic.
 
-    `path` is the file as shown to the user. `evidence` is an `UNKNOWN`
-    assertion's explained Evidence, printed only when asked for.
+    `path` is the file as shown to the user. `causes` are where an `UNKNOWN`
+    Unique Set assertion is lost (`Step.causes`), always shown. `evidence` is
+    an `UNKNOWN` assertion's explanation: the relations it passes through
+    when it has Causes, else its explained Evidence; printed only when asked for.
     """
 
     path: str
@@ -76,6 +78,7 @@ class Finding:
     message: str
     origin: Origin | None = None
     evidence: str | None = None
+    causes: tuple[Step, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -102,7 +105,8 @@ def findings(path: str, sql: str, report: Report, *, ignore: Iterable[str] = ())
             path, Severity.ERROR, unproved(assertion.kind),
             f"{_written(sql, assertion.origin)} is not proved (UNKNOWN)"
             + (f": {assertion.unsupported} is not supported by sqlassert yet, which may be why" if assertion.unsupported else ""),
-            assertion.origin, assertion.evidence.explain() if assertion.evidence is not None else None,
+            assertion.origin, _evidence(path, assertion),
+            assertion.explanation.causes() if assertion.explanation is not None else (),
         )
         for assertion in report.assertions
         if assertion.outcome is Outcome.UNKNOWN
@@ -118,6 +122,45 @@ def findings(path: str, sql: str, report: Report, *, ignore: Iterable[str] = ())
         finding for finding in sorted((*unknown, *reported, *warned), key=_source_order)
         if finding.code not in ignored
     )
+
+
+def _evidence(path: str, assertion: AssertionReport) -> str | None:
+    """The explanation of an UNKNOWN assertion: the walk to its Causes when
+    there is one, else its Evidence."""
+    if assertion.explanation is not None:
+        return "\n".join(_tree(path, assertion.explanation))
+    return assertion.evidence.explain() if assertion.evidence is not None else None
+
+
+def _tree(path: str, step: Step, depth: int = 0) -> list[str]:
+    indent = "  " * depth
+    lines = [indent + _step_line(path, step)]
+    lines.extend(f"{indent}    {detail}" for detail in step.details)
+    for inner in step.steps:
+        lines.extend(_tree(path, inner, depth + 1))
+    return lines
+
+
+def _step_line(path: str, step: Step) -> str:
+    """`path:line:column: text`, and `[tag] code` for a Cause."""
+    place = _step_place(path, step.origin)
+    tagged = f"  [{step.tag}] {step.code}" if step.tag is not None else ""
+    return f"{place}: {step.text}{tagged}" if place else f"{step.text}{tagged}"
+
+
+def _step_place(path: str, origin: Origin | None) -> str | None:
+    if origin is None or origin.span is None:
+        return None
+    return f"{path}:{origin.span.line}:{origin.span.column}"
+
+
+def cause_lines(finding: Finding) -> list[str]:
+    """Each Cause of a Finding and its details, one per line."""
+    lines = []
+    for cause in finding.causes:
+        lines.append(_step_line(finding.path, cause))
+        lines.extend(f"    {detail}" for detail in cause.details)
+    return lines
 
 
 def check(path: str, sql: str, *, dialect: str = DEFAULT_DIALECT, ignore: Iterable[str] = ()) -> Checked:
@@ -287,6 +330,7 @@ def render_text(checked: Sequence[Checked], *, explain: bool = False) -> str:
     for result in checked:
         for finding in result.findings:
             lines.append(f"{_place(finding)}: {finding.severity.value} {finding.code}: {finding.message}")
+            lines.extend(indented(line) for line in cause_lines(finding))
             if explain and finding.evidence is not None:
                 lines.append(indented(finding.evidence))
     lines.append(_summary_line(checked))
@@ -300,6 +344,11 @@ def render_json(checked: Sequence[Checked], *, explain: bool = False) -> str:
             "path": item.path, "severity": item.severity.value, "code": item.code, "message": item.message,
             "location": _location(item.origin),
         }
+        if item.causes:
+            shown["causes"] = [
+                {"tag": cause.tag, "code": cause.code, "message": cause.text, "details": list(cause.details), "location": _location(cause.origin)}
+                for cause in item.causes
+            ]
         if explain and item.evidence is not None:
             shown["evidence"] = item.evidence
         return shown
@@ -328,12 +377,8 @@ def render_sarif(checked: Sequence[Checked], *, explain: bool = False) -> str:
     except PackageNotFoundError:
         pass
 
-    def result(finding: Finding) -> dict:
-        message = finding.message
-        if explain and finding.evidence is not None:
-            message += "\n\n" + finding.evidence
-        location: dict = {"artifactLocation": {"uri": _uri(finding.path)}}
-        origin = finding.origin
+    def physical(path: str, origin: Origin | None) -> dict:
+        location: dict = {"artifactLocation": {"uri": _uri(path)}}
         if origin is not None and origin.line is not None:
             region: dict = {"startLine": origin.line}
             if origin.span is not None:
@@ -341,13 +386,27 @@ def render_sarif(checked: Sequence[Checked], *, explain: bool = False) -> str:
                     startColumn=origin.span.column, endLine=origin.span.end_line, endColumn=origin.span.end_column
                 )
             location["region"] = region
-        return {
+        return location
+
+    def result(finding: Finding) -> dict:
+        message = "\n".join([finding.message, *cause_lines(finding)])
+        if explain and finding.evidence is not None:
+            message += "\n\n" + finding.evidence
+        shown: dict = {
             "ruleId": finding.code,
             "ruleIndex": codes.index(finding.code),
             "level": finding.severity.value,
             "message": {"text": message},
-            "locations": [{"physicalLocation": location}],
+            "locations": [{"physicalLocation": physical(finding.path, finding.origin)}],
         }
+        # Where each Cause is written, so a review sees it there too.
+        related = [
+            {"id": index, "physicalLocation": physical(finding.path, cause.origin), "message": {"text": cause.text}}
+            for index, cause in enumerate(finding.causes, 1) if cause.origin is not None and cause.origin.line is not None
+        ]
+        if related:
+            shown["relatedLocations"] = related
+        return shown
 
     log = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
@@ -373,11 +432,19 @@ def render_github(checked: Sequence[Checked], *, explain: bool = False) -> str:
                     if span.end_line == span.line:
                         properties.update(col=str(span.column), endColumn=str(span.end_column))
             properties["title"] = f"sqlassert {finding.code}"
-            message = finding.message
+            message = "\n".join([finding.message, *cause_lines(finding)])
             if explain and finding.evidence is not None:
                 message += "\n" + finding.evidence
             shown = ",".join(f"{key}={_escape_property(value)}" for key, value in properties.items())
             lines.append(f"::{finding.severity.value} {shown}::{_escape_data(message)}")
+            # A notice where each Cause is written, so the fix is annotated where it is made.
+            for cause in finding.causes:
+                if cause.origin is None or cause.origin.span is None:
+                    continue
+                span = cause.origin.span
+                noticed = {"file": finding.path, "line": str(span.line), "col": str(span.column), "title": f"sqlassert cause of {finding.code}"}
+                text = "\n".join([cause.text, *cause.details])
+                lines.append(f"::notice {','.join(f'{key}={_escape_property(value)}' for key, value in noticed.items())}::{_escape_data(text)}")
     return "".join(line + "\n" for line in lines)
 
 

@@ -27,6 +27,10 @@ labelled. The assertion is UNKNOWN, as it should be, for three reasons:
    (`expression-key`, see #73 item 32). With `t.counterparty = f.tax_id`
    it is.
 
+Since 24465fc (function result types), cause 3 is gone: `lpad` and
+`regexp_replace` have a result type, so the join to `f` is proved
+many-to-one, and fixing 1 and 2 proves the assertion.
+
 Fixing 1 and 2 still leaves the assertion UNKNOWN; fixing all three proves
 it. Run it with:
 
@@ -163,18 +167,18 @@ UNIQUE(transaction_id, account_id, is_card, user_id) on the final SELECT is UNKN
 
 ## To do
 
-- [ ] Follow an uncovered Unique Set into the input that lacks it, through
+- [x] Follow an uncovered Unique Set into the input that lacks it, through
   projections, filters and CTE boundaries, to the first relation that loses
   it, and name that relation by its CTE or view name and line.
-- [ ] Where a join loses it, give the join's own Unproved Join Reason (the
+- [x] Where a join loses it, give the join's own Unproved Join Reason (the
   same reason and detail the join cardinality report uses) instead of a
   generic "not covered".
-- [ ] For a set operation, say whether its inputs are separated and which
+- [x] For a set operation, say whether its inputs are separated and which
   input is not unique.
-- [ ] Hide the PROVED subtrees of an UNKNOWN proof by default (one line each,
+- [x] Hide the PROVED subtrees of an UNKNOWN proof by default (one line each,
   with a flag to expand), and name the alternatives tried in plain words
   instead of "Any alternative suffices" / "All premises required".
-- [ ] Print each relation once by name, not its whole `CREATE TABLE` on
+- [x] Print each relation once by name, not its whole `CREATE TABLE` on
   every line that cites it.
 - [ ] For `untyped-key`, name where the type is lost: the column, its
   expression, the relation and line (`_type_loss` walks down to it, then
@@ -194,5 +198,52 @@ UNIQUE(transaction_id, account_id, is_card, user_id) on the final SELECT is UNKN
 - [ ] The dbt audit report gives, for each unproved join, the cause the
   explanation names, grouped by cause, so one pattern behind many joins
   shows at a glance.
-- [ ] Keep this case as a test: the explanation names lines 33 and 35, and
+- [x] Keep this case as a test: the explanation names lines 33 and 35, and
   after fixing them, the next cause.
+
+## Done
+
+`rules/causes.py` walks from the asserted relation to the Causes
+(CONTEXT.md, Cause): through Aliases, projections, filters, semi joins and
+CTE or view boundaries; a join that is many-to-one (one-to-many) is one
+PROVED line and the walk follows its left (right) input, any other join is
+a Cause with its Unproved Join Reason and the key gap of the input it
+matches; a UNION says which column separates its inputs and walks each; a
+table, GROUP BY or DISTINCT whose keys the columns miss is a Cause with
+its closest minimal keys (ties all shown) and what each lacks; for a
+PRIMARY KEY, a column that may be NULL is a Cause naming the join that pads
+it. Each Cause is tagged `[sql]`, `[declare]` or `[sqlassert]`.
+
+`check` prints the Causes under the finding always, at `path:line:column`
+(joins, FROM items and CTE names now carry their span); `--explain` prints
+the walk; `json` has `causes`, `sarif` `relatedLocations`, `github` a
+`::notice` per Cause. Other markers keep the proof tree, a PROVED premise
+one line under an UNKNOWN result (a PROVED result shows its whole proof),
+`One of these suffices` / `Each of these is needed`, a `CREATE` cited by its
+first words. No flag expands the folded tree: `Result.explain` on the
+premise does, from Python. Tests: `tests/test_causes.py`.
+
+Output now:
+
+```text
+repro.sql:61:1: error unproved-unique: /**ASSERT UNIQUE(transaction_id, account_id, is_card, user_id)**/ is not proved (UNKNOWN)
+    repro.sql:32:10: account_transactions AS t: (transaction_id, account_id) is not a key  [sql] missing-key-columns
+        closest minimal key (transaction_id, account_id, user_id), missing user_id
+    repro.sql:33:5: LEFT JOIN accounts AS a USING (account_id) is not many-to-one  [sql] no-unique-set (partial-key)
+        accounts AS a: (account_id, user_id) is not a key
+        closest minimal key (account_id, organisation_id, user_id), missing organisation_id
+```
+
+The first Cause is one the issue's list missed: with `a.user_id`
+selected, `t`'s key `(transaction_id, account_id, user_id)` is not
+covered either, whatever the join.
+
+Found on the way: `JOIN b ON lower(b.code) = a.code` is classified
+`no-unique-set (undeclared-key)`, a reason about the left input (`a.code`
+has no key), so the Cause reads `[declare]` while what loses the right
+input's key is the expression. `unproved_join` reports one reason for both
+directions; a join Cause should take the reason for the direction the walk
+needs (many-to-one).
+
+Left open: the type-loss items above, `unknown-function`, and the dbt audit
+grouping, which can now group on a Cause's `code`.

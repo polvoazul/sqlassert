@@ -42,7 +42,8 @@ class Origin:
     """A SQL source span or catalog fact that a semantic element arose from.
 
     `line` is the first source line, when known; `span` the exact region,
-    when the element is a Property Marker (its `line` is then `line`).
+    when the element is a Property Marker or a relation an explanation points
+    at: a JOIN, a FROM item, a CTE's name (its `line` is then `line`).
     """
 
     kind: str

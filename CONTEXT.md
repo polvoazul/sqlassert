@@ -54,6 +54,18 @@ the project could declare). A diagnostic about a missing proof, never a claim
 about the data: an `unconstrained` join is not shown to be many to many.
 _Avoid_: Many-to-many join (for `unconstrained`), failure reason
 
+**Cause**:
+Where an UNKNOWN Unique Set assertion is lost, found by following its columns
+from the asserted relation through the relations they pass through
+(`rules/causes.py`): a join that is not many-to-one (with its Unproved Join
+Reason), a UNION no asserted column separates, or a relation whose keys the
+columns miss (with its closest minimal keys and what each lacks). Tagged with
+who can act: `sql` (the query lets rows repeat as written), `declare` (a key
+the tables do not declare), `sqlassert` (a construct or comparison sqlassert
+does not see through). Read from the analyses the proof ran: never a Disproof,
+and it never changes an outcome.
+_Avoid_: Blame, root cause, error
+
 **Fan Trap**, **Chasm Trap**:
 An aggregate whose argument's rows a join may repeat (a Hazard). A Fan Trap
 is through a join that is not proved to be a Unique Join; a Chasm Trap through
