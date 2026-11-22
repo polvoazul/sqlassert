@@ -83,7 +83,8 @@ CASES = [
     ("typed VALUES key", "SELECT a.id FROM a JOIN (VALUES (1), (2)) AS v (k) ON a.k = v.k", None),
     (
         "computed key",
-        "SELECT a.id FROM a JOIN (SELECT date_trunc('month', ts) AS day FROM a) AS m ON m.day = a.id",
+        # A builtin with no result type: json_extract's depends on the document.
+        "SELECT a.id FROM a JOIN (SELECT json_extract(doc, '$.a') AS day FROM a) AS m ON m.day = a.id",
         UnprovedJoin("untyped-key", "computed"),
     ),
     (
@@ -147,7 +148,7 @@ CASES = [
     ),
     (
         "recursive CTE key whose base case is computed",
-        "WITH RECURSIVE r AS (SELECT id, date_trunc('month', ts) AS k FROM a UNION ALL SELECT r.id, r.k FROM r) "
+        "WITH RECURSIVE r AS (SELECT id, json_extract(doc, '$.a') AS k FROM a UNION ALL SELECT r.id, r.k FROM r) "
         "SELECT a.id FROM a JOIN r ON a.ts = r.k",
         UnprovedJoin("untyped-key", "computed"),
     ),
