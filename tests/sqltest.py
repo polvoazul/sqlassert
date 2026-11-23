@@ -17,6 +17,7 @@ An annotation is a comma-separated list of `PROVED "substring" ...`,
 substrings must appear in that assertion's `evidence.explain()`; a code's, in
 the Diagnostic's message. Matching is exhaustive: every assertion and every
 Diagnostic (errors and warnings alike) must be annotated, and nothing else.
+Every UNKNOWN assertion must name at least one Cause, and no PROVED one any.
 
 Collection only parses; analysis runs when the case does. Directive and
 annotation text is blanked out of the Program rather than removed, so every
@@ -356,6 +357,19 @@ def mismatches(case: Case, report: Report) -> list[str]:
 # Pytest ------------------------------------------------------------------
 
 
+def _unexplained(report: Report) -> list[str]:
+    """Every UNKNOWN assertion names its Causes, and no PROVED one has any
+    (`rules/causes`): the explanation covers each kind of marker."""
+    problems = []
+    for assertion in report.assertions:
+        line = assertion.origin.line
+        if assertion.outcome.value == "unknown" and assertion.explanation is None:
+            problems.append(f"line {line}: the UNKNOWN assertion has no Cause")
+        if assertion.outcome.value == "proved" and assertion.explanation is not None:
+            problems.append(f"line {line}: the PROVED assertion has a Cause")
+    return problems
+
+
 class SqlTestFile(pytest.File):
     def collect(self):
         try:
@@ -376,7 +390,7 @@ class SqlTestItem(pytest.Item):
         report = sqlassert.analyze(
             self.case.sql, dialect=self.case.dialect, trust_unenforced_keys=self.case.trust_unenforced_keys,
         )
-        problems = mismatches(self.case, report)
+        problems = [*mismatches(self.case, report), *_unexplained(report)]
         if problems:
             raise SqlTestMismatch(problems)
 

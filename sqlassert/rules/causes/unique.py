@@ -119,10 +119,17 @@ def walk_dependent(closure: Result[Closure], target: ir.OutputColumn, place: _Pl
         case ir.Alias(source=source) | ir.NamedRelation(body=ir.RelationExpr() as source) | ir.Filter(input=source) | ir.Limit(input=source) | ir.Join(kind="semi" | "anti", left=source):
             return _follow_value(closure, target, source, place)
         case ir.Project(input=source):
+            at = _Place(place.subject, _spanned(relation.origin, place))
             if target not in _one_to_one(relation, source) and not isinstance(target.scalar_expr, ir.ColumnRef):
                 read = ir.determinants(target.scalar_expr)
                 if read is None:
-                    return (computed_column(target, _Place(place.subject, _spanned(relation.origin, place))),)
+                    return (computed_column(target, at),)
+                inner = _input(closure, source)
+                if inner is not None and all(column in inner.value.columns for column in read):
+                    # Its inputs are fixed, yet two equal inputs may give it different values.
+                    written = brief(target.origin.detail.rsplit(" AS ", 1)[0])
+                    return (Step(f"{quoted(target.name)} = {written}: inputs that compare equal may give it different values", False, at.origin,
+                                 "sqlassert", "not-identity", ("only inputs compared by identity fix a computed value: -0.0 = 0.0 as a DOUBLE, but not as text",)),)
             return _follow_value(closure, target, source, place)
         case ir.Join():
             side = join_side(relation, target)
