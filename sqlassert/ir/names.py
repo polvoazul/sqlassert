@@ -41,3 +41,23 @@ def nameable(columns: Sequence[OutputColumn]) -> tuple[OutputColumn, ...]:
         column for column in columns
         if column.name and column.name.lower() not in repeated and not may_be_renamed(repeated, column.name)
     )
+
+
+def named_columns(columns: Sequence[OutputColumn], names: Iterable[str]) -> tuple[dict[str, OutputColumn], list[str], list[str]]:
+    """How a Property Marker, or a test bound as one, names columns of one
+    relation: each name that names one column, lower-case, with it; the names
+    that are ambiguous (repeated, or one an engine may give a repeat); and
+    those that name no column."""
+    repeated = repeated_names(column.name for column in columns)
+    by_name = {column.name.lower(): column for column in columns}
+    found: dict[str, OutputColumn] = {}
+    ambiguous: list[str] = []
+    unknown: list[str] = []
+    for name in names:
+        if name.lower() in repeated or may_be_renamed(repeated, name):
+            ambiguous.append(name)
+        elif name.lower() in by_name:
+            found[name.lower()] = by_name[name.lower()]
+        else:
+            unknown.append(name)
+    return found, ambiguous, unknown

@@ -19,7 +19,8 @@ else here is deferred.
 - Readers see a **table**: its columns from an enforced contract or the
   catalog, else unknown. Its passing tests are facts on it (when trusted).
 - Each branch is **its own view** in the project's Program, with the model's
-  tests as markers. A test or marker holds only if every branch proves it.
+  tests bound to it as Assertions. A test or marker holds only if every
+  branch proves it.
 - `{{ this }}` in a branch reads a **previous-run table** with unknown
   columns and no facts, never the model's table: the model's tests ran after
   the last insert, so the previous table may violate them, and a batch must

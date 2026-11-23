@@ -383,14 +383,23 @@ domain language in `CONTEXT.md` and the architecture decisions in
   (`declared`, None when it is no fact). `program.py` builds one Program per
   run, parsed and lowered once (no root SELECT): each model whose rows are its
   query is a `CREATE VIEW` under its relation name, the compiled SQL as a FROM
-  subquery starting on a line of its own and its tests as markers after it;
-  other relations are tables, or, under a warehouse fetcher (`fetcher=`,
+  subquery starting on a line of its own; other relations are tables, or, under a warehouse fetcher (`fetcher=`,
   `--connect` through dbt's own adapter in `connect.py`), hydrated from the
   warehouse as `analyze_database` does, in place of `catalog.json` (an
   enforced contract's table is still declared from the contract); an incremental model's branches (reading
   `{{ this }}` as a separate table of unknown columns, never its own facts)
-  and an ephemeral model's body are views under generated names. Results map
-  back by each statement's line range. A model whose SQL alone does not parse,
+  and an ephemeral model's body are views under generated names. The SQL
+  holds no marker but the author's: after conversion, each test of a body is
+  bound as an `ir.Assertion` over that view's Output Columns, its columns
+  named as a marker names them (a repeated or missing name binds none), and a
+  relationships test as Referential Coverage only, never a Foreign Key (it
+  checks no referenced Unique Set). The relation such a test references is
+  passed to `IrParser` as a `required_relations` entry, so it is reached as a
+  marker's `REFERENCES` would reach it (an undeclared table gets the columns,
+  a fetcher hydrates it). A test's result is read from its Assertion's
+  report, matched by identity; its Origin names the test, at no line. The
+  author's markers and the Diagnostics of a model's SQL map back by each
+  statement's line range. A model whose SQL alone does not parse,
   or that would block the whole Program (duplicate declaration, NATURAL JOIN),
   is left out with its Diagnostics. Declarations are bound as Properties onto
   the linked IR, as `discovery/` binds catalog facts, so a table with unknown

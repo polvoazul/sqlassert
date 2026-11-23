@@ -4,16 +4,15 @@ everything those read, parsed and lowered once (`Builder`).
 A model whose rows are its query (a view, a table rebuilt each run) is a
 `CREATE VIEW` under its relation name whose body reads the model's SQL as a
 FROM subquery, starting on a line of its own, so each line of the model's SQL
-is one line of the Program; its tests follow as Assertion Markers on that
-body, one per line. Any other relation (a source, seed, snapshot, incremental
-model) is a table, with a `CREATE TABLE` when its columns are known
-completely. An incremental model's `is_incremental()` branches, and an
-ephemeral model's body, are views of their own under generated names. Tests
-that are facts become Property Declarations, bound to the IR after linking.
+is one line of the Program. Any other relation (a source, seed, snapshot,
+incremental model) is a table, with a `CREATE TABLE` when its columns are
+known completely. An incremental model's `is_incremental()` branches, and an
+ephemeral model's body, are views of their own under generated names.
 
-Nothing here writes a marker the author did not: the generated markers live on
-the generated bodies only, so the Property Markers stay the one user-facing
-contract.
+Nothing here writes a marker: after conversion, each test of a body is bound
+as an Assertion over that body's Output Columns, and each test that is a fact
+as a Property Declaration of its relation, so the Property Markers in the
+Program are the author's alone.
 """
 
 from __future__ import annotations
@@ -39,13 +38,14 @@ from sqlassert.edits import unified_diff
 from sqlassert.rewrites import Rewrite, SuggestType
 from sqlassert.ir.convert import IrConversionResult, IrParser
 from sqlassert.ir.model import LiteralValue
-from sqlassert.provenance import AttachmentSite
+from sqlassert.ir.names import named_columns
+from sqlassert.provenance import AttachmentSite, Origin
 from sqlassert.properties import (
-    EnumeratedDomain, ForeignKey, NonNullColumn, NonNullColumns, NonNullUniqueSet, Property, ReferentialCoverage,
+    EnumeratedDomain, NonNullColumn, NonNullColumns, NonNullUniqueSet, Property, ReferentialCoverage,
     UniqueSet,
 )
 from sqlassert.python_engine import Engine
-from sqlassert.reporting import Outcome, Report
+from sqlassert.reporting import AssertionReport, Outcome, Report
 from sqlassert.rules.domain import _domain
 from sqlassert.rules.value_typing import _binary_text, _comparison_type, _identity_comparison
 from sqlassert.rules.uniqueness import minimal_keys
@@ -330,9 +330,10 @@ class SuggestResult:
 @dataclass(frozen=True)
 class Statement:
     """One body of a model in the project's Program: a view named `name`
-    whose body reads the model's SQL as a FROM subquery, its tests as markers
-    after it. `first_line` and `first_offset` are where the body starts in the
-    Program; `placed` maps a Program line to the test whose marker it holds."""
+    whose body reads the model's SQL as a FROM subquery. `first_line` and
+    `first_offset` are where the body starts in the Program. Once the Program
+    is converted, each of `tests` is either the Assertion over the body's
+    Output Columns that `asserted` maps to it, or `unplaced`, with why."""
 
     model: Relation
     body: Body
@@ -340,8 +341,9 @@ class Statement:
     first_line: int
     first_offset: int
     last_line: int
-    placed: dict[int, Expectation]
-    unplaced: dict[str, TestResult]
+    tests: tuple[Expectation, ...]
+    asserted: dict[ir.Assertion, Expectation] = field(default_factory=dict)
+    unplaced: dict[str, TestResult] = field(default_factory=dict)
 
     @property
     def body_lines(self) -> int:
@@ -358,15 +360,6 @@ class Statement:
 
     def has_site(self, site: AttachmentSite) -> bool:
         return 0 <= site.offset - self.first_offset <= len(self.body.text) and self.local(site.line) is not None
-
-
-@dataclass(frozen=True)
-class _Text:
-    """A statement's text and where its parts land in it."""
-
-    text: str
-    placed: dict[int, Expectation]
-    unplaced: dict[str, TestResult]
 
 
 def _previous(relation_name: str, dialect: str) -> str:
@@ -435,8 +428,8 @@ class Builder:
     Every model a run analyzes, and every relation those read, enters one
     Program, parsed and lowered once: a model whose rows are its query (a
     view, a table rebuilt each run) as a view of its SQL, under its relation
-    name, with its tests as Assertion Markers; any other relation as a table,
-    with its columns when they are known completely. An incremental model is
+    name, with its tests bound as Assertions on it; any other relation as a
+    table, with its columns when they are known completely. An incremental model is
     a table to what reads it, and each of its `is_incremental()` branches a
     view of its own; so is an ephemeral model's body, which its readers have
     inlined. The passing tests and constraints that are facts become
@@ -472,6 +465,8 @@ class Builder:
     _ast: ParsedProgram | None = None
     _conversion: IrConversionResult | None = None
     _report: Report | None = None
+    # Each Assertion's report, once checked: the tests' are found by their Assertion.
+    _outcomes: dict[ir.Assertion, AssertionReport] = field(default_factory=dict)
     _read: set[str] = field(default_factory=set)
 
     def branches(self, model: Relation) -> Branches:
@@ -528,8 +523,7 @@ class Builder:
         # A body whose SQL alone does not parse stays out of the Program.
         for node, found in list(bodies.items()):
             for body, name in found:
-                text = self._text(self.relations[node], body, name, tests.get(node, []))
-                parsed = SqlParser(self.dialect).parse(text.text)
+                parsed = SqlParser(self.dialect).parse(self._text(self.relations[node], body, name))
                 if parsed.root_select is not None or len(parsed.create_statements) != 1 or any(
                     d.code in _UNPARSEABLE for d in parsed.diagnostics
                 ):
@@ -579,21 +573,11 @@ class Builder:
     def _holding(self, line: int) -> Statement | None:
         return next((statement for statement in self._all() if statement.holds(line)), None)
 
-    def _text(self, model: Relation, body: Body, name: str, tests: list[Expectation]) -> _Text:
-        """A body's statement, `placed` keyed by its own lines (the first is 1)."""
-        lines = [f"create view {name} as select * from (", body.text, f") as {_identifier(model.name, self.dialect)}"]
-        placed: dict[int, Expectation] = {}
-        unplaced: dict[str, TestResult] = {}
-        first = 2 + body.text.count("\n") + 1  # The `) as` line.
-        for expectation in tests:
-            marker = self._marker(expectation)
-            if marker is None:
-                unplaced[expectation.unique_id] = TestResult(False, "it references a relation with no name in the warehouse")
-                continue
-            lines.append(marker)
-            placed[first + len(placed) + 1] = expectation
-        lines.append(";")
-        return _Text("\n".join(lines), placed, unplaced)
+    def _text(self, model: Relation, body: Body, name: str) -> str:
+        """A body's statement; the body starts on its second line."""
+        return "\n".join((
+            f"create view {name} as select * from (", body.text, f") as {_identifier(model.name, self.dialect)};",
+        ))
 
     def _assemble(self, reached: Mapping[str, Relation], bodies: Mapping[str, list[tuple[Body, str]]], tests: Mapping[str, list[Expectation]]) -> None:
         parts: list[str] = []
@@ -615,32 +599,106 @@ class Builder:
         for node, found in bodies.items():
             model = self.relations[node]
             for body, name in found:
-                text = self._text(model, body, name, tests.get(node, []))
+                text = self._text(model, body, name)
                 self._statements.setdefault(node, []).append(Statement(
-                    model, body, name, line + 1, offset + text.text.index("\n") + 1,
-                    line + text.text.count("\n"), {line - 1 + local: e for local, e in text.placed.items()}, text.unplaced,
+                    model, body, name, line + 1, offset + text.index("\n") + 1, line + text.count("\n"), tuple(tests.get(node, ())),
                 ))
-                parts.append(text.text)
-                line += text.text.count("\n") + 1
-                offset += len(text.text) + 1
+                parts.append(text)
+                line += text.count("\n") + 1
+                offset += len(text) + 1
         self._sql = "\n".join(parts) + "\n"
         self._ast = SqlParser(self.dialect).parse(self._sql)
-        conversion = IrParser(self.dialect).parse(self._ast) if self.fetcher is None else self._hydrated(self._ast)
-        program = conversion.program
-        placed = {line for statement in self._all() for line in statement.placed}
-        assertions = tuple(
-            _coverage(assertion) if assertion.origin.line in placed and isinstance(assertion.property, ForeignKey) else assertion
-            for assertion in program.assertions
+        # Each relation a relationships test references, reached with the
+        # columns it names, as a reference in the SQL would reach it.
+        required = tuple(dict.fromkeys(
+            (_qualified(target.relation_name, self.dialect), e.referenced_columns)
+            for statement in self._all() for e in statement.tests
+            if e.asserted == "coverage" and (target := self._referenced(e)) is not None and target.relation_name is not None
+        ))
+        conversion = (
+            IrParser(self.dialect, required_relations=required).parse(self._ast) if self.fetcher is None
+            else self._hydrated(self._ast, required)
         )
+        program = conversion.program
+        named = _named(program)
+        self._statements = {node: [self._bind(statement, named) for statement in found] for node, found in self._statements.items()}
+        assertions = (*program.assertions, *(assertion for statement in self._all() for assertion in statement.asserted))
         declarations = (*program.declarations, *self._declarations(program, conversion.knowledge, reached))
         self._conversion = replace(conversion, program=replace(program, assertions=assertions, declarations=declarations))
 
-    def _hydrated(self, ast: ParsedProgram) -> IrConversionResult:
+    def _referenced(self, expectation: Expectation) -> Relation | None:
+        return self.relations.get(expectation.referenced or "")
+
+    def _bind(self, statement: Statement, named: Mapping[str, ir.NamedRelation]) -> Statement:
+        """`statement` with each of its tests an Assertion over its body's
+        Output Columns, or unplaced with why it is none."""
+        view = named.get(_canonical(statement.name, self.dialect))
+        root = view.body if view is not None else None
+        asserted: dict[ir.Assertion, Expectation] = {}
+        unplaced: dict[str, TestResult] = {}
+        for expectation in statement.tests:
+            property = self._tested(expectation, root, named)
+            if isinstance(property, str):
+                unplaced[expectation.unique_id] = TestResult(False, property)
+                continue
+            origin = Origin(_TEST_ORIGIN, f"{expectation.kind} {expectation.name}")
+            asserted[ir.Assertion(origin=origin, property=property)] = expectation
+        return replace(statement, asserted=asserted, unplaced=unplaced)
+
+    def _tested(
+        self, expectation: Expectation, root: ir.RelationExpr | None, named: Mapping[str, ir.NamedRelation],
+    ) -> Property | str:
+        """The Property a proof of `expectation` over `root` proves, or why
+        there is none. A column is named as a marker names it."""
+        target = self._referenced(expectation)
+        if expectation.asserted == "coverage" and (target is None or target.relation_name is None):
+            return "it references a relation with no name in the warehouse"
+        if root is None:
+            return "it was not analyzed"
+        columns, ambiguous, unknown = _resolved(root, expectation.columns)
+        if ambiguous:
+            return f"{diag.UNRESOLVED_ASSERTED_COLUMN}: output names {diag.quoted_all(ambiguous)} are ambiguous; use distinct aliases"
+        if unknown and root.is_schema_complete:
+            return f"{diag.UNKNOWN_ASSERTED_COLUMN}: it names {diag.quoted_all(unknown)}, which is not among the model's output columns"
+        if unknown:
+            # The column may exist in a source whose columns are unknown.
+            return (
+                f"{diag.UNRESOLVED_ASSERTED_COLUMN}: it names {diag.quoted_all(unknown)}, which cannot be resolved: "
+                "the model reads a relation whose columns are unknown"
+            )
+        match expectation.asserted:
+            case "unique":
+                return UniqueSet(columns=frozenset(columns))
+            case "key":
+                return NonNullUniqueSet(columns=frozenset(columns))
+            case "not_null":
+                return NonNullColumns(columns=frozenset(columns))
+            case "enum":
+                return EnumeratedDomain(column=columns[0], values=frozenset(expectation.values))
+            case "coverage":
+                # Coverage only: a relationships test never checks the
+                # referenced Unique Set a Foreign Key also requires.
+                assert target is not None and target.relation_name is not None
+                relation = named.get(_canonical(target.relation_name, self.dialect))
+                if relation is None:
+                    return f"it references {target.relation_name}, which the Program does not reach"
+                referenced, ambiguous, unknown = _resolved(relation, expectation.referenced_columns)
+                if ambiguous or unknown:
+                    return (
+                        f"{diag.UNKNOWN_REFERENCED_COLUMN}: it references {relation.name}"
+                        f"({diag.quoted_all(expectation.referenced_columns)}), but {relation.name} has no column "
+                        f"{diag.quoted_all(ambiguous or unknown)}"
+                    )
+                return ReferentialCoverage(columns=columns, referenced_columns=referenced)
+            case None:
+                raise AssertionError("a test with no asserted Property is not bound")
+
+    def _hydrated(self, ast: ParsedProgram, required: tuple[tuple[str, tuple[str, ...]], ...]) -> IrConversionResult:
         """The Program with every table it reads declared from the warehouse
         and its keys, NOT NULLs and foreign keys bound, as `analyze_database`
         does (`DatabaseKnowledgeFetcher.convert`)."""
         assert self.fetcher is not None
-        conversion, hydration = self.fetcher.convert(ast, dialect=self.dialect)
+        conversion, hydration = self.fetcher.convert(ast, dialect=self.dialect, required_relations=required)
         # A table by its columns, a view by its stored query.
         declared = set(hydration.tables) | {
             relation.name.lower() for relation in conversion.program.named_relations if relation.role is ir.RelationRole.VIEW
@@ -669,7 +727,7 @@ class Builder:
             *((d, False) for d in (*self._ast.diagnostics, *self._conversion.diagnostics)),
             *((d, True) for d in self._conversion.warnings),
         ]:
-            if _about(diagnostic, names):
+            if _about(diagnostic, names) or _of_test(diagnostic):
                 continue
             line = _line(diagnostic)
             if line is None or self._holding(line) is None:
@@ -704,6 +762,7 @@ class Builder:
         self._report = Engine().run(
             conversion.program, conversion.knowledge, self._ast.diagnostics + conversion.diagnostics, conversion.warnings,
         )
+        self._outcomes = dict(zip(conversion.program.assertions, self._report.assertions, strict=True))
 
     def analyze(self, model: Relation) -> list[tuple[Body, BranchResult]]:
         """Each of `model`'s bodies and what checking it found. `check` first."""
@@ -714,12 +773,20 @@ class Builder:
         found = []
         for statement in self._statements.get(model.unique_id, []):
             found.append((statement.body, BranchResult(
-                tests={**statement.unplaced, **_tests(report, statement.placed)},
+                tests={**statement.unplaced, **self._tests(statement)},
                 markers=_markers(report, statement),
                 problems=_problems(report.diagnostics, report.warnings, statement, self._names()),
                 additions=self._additions(statement),
             )))
         return found
+
+    def _tests(self, statement: Statement) -> dict[str, TestResult]:
+        results: dict[str, TestResult] = {}
+        for assertion, expectation in statement.asserted.items():
+            outcome = self._outcomes[assertion]
+            explanation = outcome.evidence.explain() if outcome.evidence is not None else ""
+            results[expectation.unique_id] = TestResult(outcome.outcome is Outcome.PROVED, explanation)
+        return results
 
     def suggester(self, models: Iterable[Relation]) -> Suggester:
         """A Suggester over the Program, for the bodies of `models` only."""
@@ -788,26 +855,6 @@ class Builder:
             ))
         return results
 
-    def _marker(self, expectation: Expectation) -> str | None:
-        columns = ", ".join(_identifier(column, self.dialect) for column in expectation.columns)
-        match expectation.asserted:
-            case "unique":
-                return f"/**ASSERT UNIQUE({columns})**/"
-            case "key":
-                return f"/**ASSERT NOT NULL UNIQUE({columns})**/"
-            case "not_null":
-                return f"/**ASSERT NOT NULL({columns})**/"
-            case "enum":
-                return f"/**ASSERT ENUM({columns} IN ({', '.join(value.sql() for value in expectation.values)}))**/"
-            case "coverage":
-                target = self.relations.get(expectation.referenced or "")
-                if target is None or target.relation_name is None:
-                    return None
-                referenced = ", ".join(_identifier(column, self.dialect) for column in expectation.referenced_columns)
-                return f"/**ASSERT FOREIGN KEY({columns}) REFERENCES {target.relation_name}({referenced})**/"
-            case None:
-                return None
-
     def _complete_columns(self, relation: Relation) -> list[str] | None:
         """Column definitions known to be all of a table's columns: an enforced
         contract's, typed, else the catalog's, typed where SQLGlot reads the
@@ -844,10 +891,7 @@ class Builder:
 
     def _declarations(self, program: ir.Program, knowledge: tuple[Property, ...], reached: Mapping[str, Relation]) -> list[Property]:
         """The fact tests and constraints of every relation, as Properties of its IR."""
-        named = {
-            relation.name.lower(): relation for relation in program.named_relations
-            if relation.role in {ir.RelationRole.TABLE, ir.RelationRole.VIEW}
-        }
+        named = _named(program)
         ctes: dict[str, list[ir.NamedRelation]] = {}
         for relation in program.named_relations:
             if relation.role is ir.RelationRole.CTE:
@@ -901,10 +945,7 @@ class Builder:
         """Unique Sets, Not Null columns and Enumerated Domains proved of a body."""
         assert self._conversion is not None
         program, knowledge = self._conversion.program, self._conversion.knowledge
-        view = next(
-            (relation for relation in program.named_relations if relation.name.lower() == _canonical(statement.name, self.dialect)),
-            None,
-        )
+        view = _named(program).get(_canonical(statement.name, self.dialect))
         root = view.body if view is not None else None
         if root is None:
             return ()
@@ -942,8 +983,18 @@ def _synthetic(model: Relation, index: int, dialect: str) -> str:
     return exp.to_identifier(f"{stem}__sqlassert_body_{index + 1}", quoted=True).sql(dialect=dialect)
 
 
+# The Origin kind of a test's Assertion: it names the test, at no line of the Program.
+_TEST_ORIGIN = "dbt-test"
+
+
 def _line(diagnostic: Diagnostic) -> int | None:
     return diagnostic.origin.line if diagnostic.origin is not None else None
+
+
+def _of_test(diagnostic: Diagnostic) -> bool:
+    """Whether `diagnostic` is about a test's Assertion (a Property holding
+    trivially, a construct it reaches): the test's result says what matters."""
+    return diagnostic.origin is not None and diagnostic.origin.kind == _TEST_ORIGIN
 
 
 def _about(diagnostic: Diagnostic, names: set[str]) -> bool:
@@ -983,7 +1034,7 @@ def _problems(
     found = []
     for diagnostic, warning in [*((d, False) for d in diagnostics), *((d, True) for d in warnings)]:
         line = _line(diagnostic)
-        if line is None or not statement.holds(line) or line in statement.placed or _about(diagnostic, names):
+        if line is None or not statement.holds(line) or _about(diagnostic, names):
             continue
         local = statement.local(line)
         if local is not None and body.in_injected(_line_offset(body, local)):
@@ -996,15 +1047,26 @@ def _identifier(name: str, dialect: str) -> str:
     return exp.to_identifier(name).sql(dialect=dialect)
 
 
-def _canonical(relation_name: str | None, dialect: str) -> str:
-    """How the IR names a relation written as `relation_name`."""
-    if relation_name is None:
-        return ""
+def _qualified(relation_name: str, dialect: str) -> str:
+    """`relation_name` as SQL's dotted name of it, unquoted."""
     try:
         table = exp.to_table(relation_name, dialect=dialect)
     except SqlglotError:
-        return relation_name.lower()
-    return ".".join(part for part in (table.catalog, table.db, table.name) if part).lower()
+        return relation_name
+    return ".".join(part for part in (table.catalog, table.db, table.name) if part)
+
+
+def _canonical(relation_name: str | None, dialect: str) -> str:
+    """How the IR names a relation written as `relation_name`, lowercase."""
+    return "" if relation_name is None else _qualified(relation_name, dialect).lower()
+
+
+def _named(program: ir.Program) -> dict[str, ir.NamedRelation]:
+    """The Program's tables and views, by lowercase name."""
+    return {
+        relation.name.lower(): relation for relation in program.named_relations
+        if relation.role in {ir.RelationRole.TABLE, ir.RelationRole.VIEW}
+    }
 
 
 def _columns(relation: ir.NamedRelation, names: tuple[str, ...]) -> tuple[ir.OutputColumn, ...] | None:
@@ -1017,30 +1079,12 @@ def _columns(relation: ir.NamedRelation, names: tuple[str, ...]) -> tuple[ir.Out
     return tuple(found)
 
 
-def _coverage(assertion: ir.Assertion) -> ir.Assertion:
-    """A relationships test checks Referential Coverage only, never the
-    referenced Unique Set a Foreign Key Assertion also requires."""
-    property = assertion.property
-    assert isinstance(property, ForeignKey)
-    coverage = ReferentialCoverage(columns=property.columns, referenced_columns=property.referenced_columns)
-    return ir.Assertion(origin=assertion.origin, property=coverage)
-
-
-def _tests(report: Report, tested: Mapping[int, Expectation]) -> dict[str, TestResult]:
-    results: dict[str, TestResult] = {}
-    for assertion in report.assertions:
-        expectation = tested.get(assertion.origin.line or 0)
-        if expectation is not None:
-            explanation = assertion.evidence.explain() if assertion.evidence is not None else ""
-            results[expectation.unique_id] = TestResult(assertion.outcome is Outcome.PROVED, explanation)
-    for diagnostic in (*report.diagnostics, *report.warnings):
-        line = diagnostic.origin.line if diagnostic.origin is not None else None
-        expectation = tested.get(line or 0)
-        if expectation is not None and expectation.unique_id not in results:
-            results[expectation.unique_id] = TestResult(False, f"{diagnostic.code}: {diagnostic.message}")
-    for line, expectation in tested.items():
-        results.setdefault(expectation.unique_id, TestResult(False, "it was not analyzed"))
-    return results
+def _resolved(relation: ir.RelationExpr, names: Iterable[str]) -> tuple[tuple[ir.OutputColumn, ...], list[str], list[str]]:
+    """The columns of `relation` that `names` name, as a marker names them
+    (`named_columns`); the names that are ambiguous, and those that name no column."""
+    names = tuple(names)
+    found, ambiguous, unknown = named_columns(relation.output_columns, names)
+    return tuple(found[name.lower()] for name in names if name.lower() in found), ambiguous, unknown
 
 
 def _holds_its_literals(column: ir.OutputColumn, values: Iterable[LiteralValue], dialect: str) -> bool:

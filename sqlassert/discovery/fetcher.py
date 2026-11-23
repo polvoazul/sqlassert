@@ -129,18 +129,25 @@ class DatabaseKnowledgeFetcher(ABC):
     # The SQL dialect the database writes column types in.
     type_dialect: str | None = None
 
-    def hydrate(self, ast: ParsedProgram, *, dialect: str, trust_unenforced_keys: bool = True) -> DatabaseHydration:
-        return _Hydration(self, ast, dialect, trust_unenforced_keys).run()
+    def hydrate(
+        self, ast: ParsedProgram, *, dialect: str, trust_unenforced_keys: bool = True,
+        required_relations: tuple[tuple[str, tuple[str, ...]], ...] = (),
+    ) -> DatabaseHydration:
+        return _Hydration(self, ast, dialect, trust_unenforced_keys, required_relations).run()
 
     def convert(
         self, ast: ParsedProgram, *, dialect: str, trust_unenforced_keys: bool = True,
+        required_relations: tuple[tuple[str, tuple[str, ...]], ...] = (),
     ) -> tuple[IrConversionResult, DatabaseHydration]:
         """`hydrate` and `bind` together: the conversion with the catalog's
         declarations, Knowledge and diagnostics merged in, and the hydration.
         Its warnings are the catalog facts' and the SQL's own
         (`diagnostics.SQL_WARNINGS`): a connection warning asks for what the
-        catalog has just answered."""
-        hydration = self.hydrate(ast, dialect=dialect, trust_unenforced_keys=trust_unenforced_keys)
+        catalog has just answered. `required_relations` are reached as
+        `IrParser`'s are."""
+        hydration = self.hydrate(
+            ast, dialect=dialect, trust_unenforced_keys=trust_unenforced_keys, required_relations=required_relations,
+        )
         conversion = hydration.conversion
         facts = self.bind(conversion.program, hydration)
         merged = replace(
@@ -251,11 +258,15 @@ def _incomplete_reference(foreign_key: DatabaseForeignKey, target: DatabaseRelat
 class _Hydration:
     """The state of hydrating one SQL Program: catalog answers are memoized for it alone."""
 
-    def __init__(self, fetcher: DatabaseKnowledgeFetcher, ast: ParsedProgram, dialect: str, trust_unenforced_keys: bool):
+    def __init__(
+        self, fetcher: DatabaseKnowledgeFetcher, ast: ParsedProgram, dialect: str, trust_unenforced_keys: bool,
+        required_relations: tuple[tuple[str, tuple[str, ...]], ...],
+    ):
         self.fetcher = fetcher
         self.ast = ast
         self.dialect = dialect
         self.trust_unenforced_keys = trust_unenforced_keys
+        self.required_relations = required_relations
         self.sql_declared = {_qualified_name(table).lower() for table in map(_created_table, ast.create_statements) if table is not None}
         self.resolved: dict[str, DatabaseRelationMetadata | None] = {}
         self.views: dict[str, exp.Create | None] = {}
@@ -267,7 +278,7 @@ class _Hydration:
     def run(self) -> DatabaseHydration:
         while True:
             program = ParsedProgram((*self.declarations.values(), *self.ast.create_statements), self.ast.root_select)
-            conversion = IrParser(self.dialect, self.trust_unenforced_keys).parse(program)
+            conversion = IrParser(self.dialect, self.trust_unenforced_keys, self.required_relations).parse(program)
             pending = tuple(dict.fromkeys(
                 relation.name for relation in conversion.program.named_relations if self._is_external(relation)
             ))

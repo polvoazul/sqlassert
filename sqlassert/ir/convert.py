@@ -18,7 +18,7 @@ from sqlglot import Expr, exp
 from sqlassert import diagnostics as diag
 from sqlassert import ir
 from sqlassert.dialects import DialectSemantics, semantics
-from sqlassert.ir.names import may_be_renamed, repeated_names
+from sqlassert.ir.names import may_be_renamed, named_columns, repeated_names
 from sqlassert.diagnostics import Diagnostic, quoted, quoted_all
 from sqlassert.properties import (
     EnumeratedDomain, ExactlyOneJoin, ExhaustiveCase, ForeignKey, FunctionalDependency, ManyToOneJoin, NonNullColumn, NonNullColumns, NonNullElements, NonNullUniqueSet,
@@ -113,6 +113,12 @@ class IrParser:
     dialect: str
     # Unenforced keys and foreign keys become Property Declarations, as `RELY` makes them.
     trust_unenforced_keys: bool = True
+    # Relations a caller binds Properties onto after conversion, by name as
+    # SQL writes it, with the columns it names (the dbt plugin's relationships
+    # tests): each is reached as a Foreign Key marker reaches its referenced
+    # relation, so a table with no CREATE has those columns, and a fetcher
+    # hydrates it.
+    required_relations: tuple[tuple[str, tuple[str, ...]], ...] = ()
     _global_symbols: dict[str, _Symbol] = field(default_factory=dict)
     _symbols: list[_Symbol] = field(default_factory=list)
     _query_scopes: dict[int, dict[str, _Symbol]] = field(default_factory=dict)
@@ -223,6 +229,8 @@ class IrParser:
                 self._discover_query(symbol.body, {})
         if ast.root_select is not None:
             self._discover_query(ast.root_select, {})
+        for name, columns in self.required_relations:
+            self._require_undeclared(self._symbol_for_name(name, {}, Origin(SQL, name)), columns)
         self._discover_constraint_references()
         self._propagate_required_columns()
 
@@ -2941,21 +2949,17 @@ class IrParser:
     # Assertions and diagnostics --------------------------------------------
 
     def _register_column_markers(self, relation: ir.RelationExpr, select: exp.Query) -> None:
-        by_name = {output.name.lower(): output for output in relation.output_columns}
-        # A name the output repeats (as a star over a derived table that does) is ambiguous.
-        repeated = repeated_names(output.name for output in relation.output_columns)
         for marker in column_markers(select):
             kind, columns, line = marker.kind, marker.columns, marker.span.line
             self._handled_column_markers.add(id(marker))
             origin = Origin.marked(select.sql(dialect=self.dialect), marker.span)
-            # So is a name an engine may give a repeat (`k_1` beside two `k`).
-            duplicates = [column for column in (*columns, *marker.dependent) if column.lower() in repeated or may_be_renamed(repeated, column)]
+            # A name the output repeats (as a star over a derived table that does), or one an engine may give a repeat, is ambiguous.
+            by_name, duplicates, unknown = named_columns(relation.output_columns, (*columns, *marker.dependent))
             if duplicates:
                 self._diagnostics.append(Diagnostic(
                     diag.UNRESOLVED_ASSERTED_COLUMN, f"output names {quoted_all(duplicates)} are ambiguous; use distinct aliases", origin,
                 ))
                 continue
-            unknown = [column for column in (*columns, *marker.dependent) if column.lower() not in by_name]
             if unknown and relation.is_schema_complete:
                 self._diagnostics.append(
                     Diagnostic(
@@ -3102,12 +3106,9 @@ class IrParser:
                 )
 
     def _columns_named(self, relation: ir.RelationExpr, names: Iterable[str]) -> tuple[ir.OutputColumn, ...] | None:
-        by_name = {column.name.lower(): column for column in relation.output_columns}
-        repeated = repeated_names(column.name for column in relation.output_columns)
-        # As a marker's: a repeated name, or one an engine may give a repeat, names no column.
-        columns = [None if name.lower() in repeated or may_be_renamed(repeated, name) else by_name.get(name.lower()) for name in names]
-        found = tuple(column for column in columns if column is not None)
-        return found if len(found) == len(columns) else None
+        names = tuple(names)
+        found, ambiguous, unknown = named_columns(relation.output_columns, names)  # As a marker names them.
+        return None if ambiguous or unknown else tuple(found[name.lower()] for name in names)
 
     def _report_cycle(self, symbol: _Symbol, table: exp.Table) -> None:
         if symbol in self._reported_cycles:
