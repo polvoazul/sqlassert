@@ -449,7 +449,7 @@ def render_html(repositories, rows):
       <dt>Why unknown (click UNKNOWN in Join cardinality)</dt>
       <dd>Marks say who can act: <sup>1</sup> nobody, no proof exists (listed last); <sup>2</sup> the project, by supplying a
         missing fact (a type, a key); <sup>3</sup> sqlassert, which loses or does not model something.
-        After a colon, the construct sqlassert does not support that is behind the reason.</dd>
+        After a colon, the construct sqlassert does not support that is behind the reason; for <code>untyped-key</code>, the function or operator that computes the key without a type (<code>untyped-key (computed: LPAD)</code>), so one pattern behind many joins shows as one row.</dd>
       <dd>Why a join has no proved cardinality, the first that applies:
         <code>unsupported</code> (a table function, UNNEST or LATERAL input, or a join inside a SELECT sqlassert reads as opaque),
         <code>unconstrained</code> (no ON equality between the inputs or to a constant: a cross or range join; no key can make it unique),
