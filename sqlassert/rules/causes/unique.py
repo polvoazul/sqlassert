@@ -37,7 +37,6 @@ from sqlassert.reporting import CauseTag, Step
 from sqlassert.rules.column_set import Attribute, Closure, RowIdentity
 from sqlassert.rules.equality import _constant_value, _typed_arms
 from sqlassert.rules.join_cardinality import Side, _unsupported_under, many_to_one_join, one_to_many_join, unproved_join
-from sqlassert.rules.nullability import Padding, _null_sources, non_null_column
 from sqlassert.rules.uniqueness import _closure, _definite, _distinct_tags, _functional_dependencies, _one_to_one, _padded_with
 
 # Who can act on each Unproved Join Reason. A cascade is no Cause of its own:
@@ -65,6 +64,12 @@ class _Place:
     origin: Origin | None = None
 
 
+def null_causes(columns: frozenset[ir.OutputColumn], place: _Place) -> tuple[Step, ...]:
+    from sqlassert.rules.causes.nulls import null_causes as causes  # The null walk names places as this module does.
+
+    return causes(columns, place)
+
+
 def explain_unique_set(columns: frozenset[ir.OutputColumn], non_null: bool) -> Step | None:
     """Why `columns` is not proved a Unique Set (a Non-Null one when
     `non_null`): a Step for the asserted relation over the relations the
@@ -78,17 +83,21 @@ def explain_unique_set(columns: frozenset[ir.OutputColumn], non_null: bool) -> S
     closure = _closure(relation, frozenset(columns), frozenset(columns))
     unique = RowIdentity(relation) in closure.value.columns
     steps = () if unique else walk_unique(closure, place)
-    nullable = tuple(_nullable(column) for column in relation.output_columns if column in columns and non_null and not non_null_column(column).value)
+    nullable = null_causes(columns, place) if non_null else ()
     named = names(column for column in relation.output_columns if column in columns)
     top = Step(f"{place.subject}: {'unique' if unique else 'not unique'} on {named}", unique, None, steps=(*steps, *nullable))
     return top if top.causes() else None
+
+
+def explain_dependency(determinant: frozenset[ir.OutputColumn], dependent: frozenset[ir.OutputColumn]) -> Step | None:
+    return None
 
 
 def asserted_place(relation: ir.RelationExpr) -> _Place:
     """The relation a marker asserts about, named by its Attachment Site."""
     program = current_arena().program
     label = next((site.label for site, node in program.attachment_sites if node is relation), None)
-    return _Place("the final SELECT" if label in (None, "Root Select") else label)
+    return _Place("the final SELECT" if label in (None, "Root Select") else label, relation.origin if relation.origin.span else None)
 
 
 def walk_unique(closure: Result[Closure], place: _Place) -> tuple[Step, ...]:
@@ -343,17 +352,6 @@ def relation_keys(relation: ir.RelationExpr) -> list[frozenset[ir.OutputColumn]]
         if dependency.dependent == identity and all(isinstance(member, ir.OutputColumn) for member in dependency.determinant)
     ]
     return [key for key in dict.fromkeys(keys) if not any(other < key for other in keys)]
-
-
-def _nullable(column: ir.OutputColumn) -> Step:
-    """Why an asserted column of a Non-Null Unique Set may be NULL."""
-    paddings = [source for source in _null_sources(column).value if isinstance(source, Padding)]
-    if paddings:
-        return Step(f"{quoted(column.name)} may be NULL", False, None, "sql", "nullable", tuple(
-            f"{brief(padding.join.origin.detail)} pads it" for padding in paddings
-        ))
-    return Step(f"{quoted(column.name)} may be NULL", False, None, "declare", "nullable",
-                ("its source column is nullable: declare it NOT NULL if it holds",))
 
 
 def _definiteness(closure: Result[Closure]) -> Callable[[Attribute], bool]:

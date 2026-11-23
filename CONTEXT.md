@@ -57,7 +57,7 @@ _Avoid_: Many-to-many join (for `unconstrained`), failure reason
 **Cause**:
 Where an UNKNOWN Unique Set assertion is lost, found by following its columns
 from the asserted relation through the relations they pass through
-(`rules/causes.py`): a join that is not many-to-one (with its Unproved Join
+(`rules/causes`): a join that is not many-to-one (with its Unproved Join
 Reason), a UNION no asserted column separates, or a relation whose keys the
 columns miss (with its closest minimal keys and what each lacks). Tagged with
 who can act: `sql` (the query lets rows repeat as written), `declare` (a key

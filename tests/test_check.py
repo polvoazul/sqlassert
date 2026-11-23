@@ -270,14 +270,14 @@ def test_a_malformed_configuration_is_a_usage_error(project, capsys, table, mess
 # Output formats ----------------------------------------------------------------
 
 
-def test_explain_prints_each_unknown_assertions_evidence(project, capsys):
+def test_explain_prints_each_unknown_assertions_causes_and_walk(project, capsys):
     (project / "q.sql").write_text(UNKNOWN)
 
     _, out, _ = run(capsys, "q.sql", "--explain")
 
     lines = out.splitlines()
-    assert lines[1].startswith("    #1 UNKNOWN: many_to_one_join")
-    assert any("No known unique set on this relation" in line for line in lines)
+    assert lines[1] == "    q.sql:4:28: JOIN users ON sessions.user_id = users.id is not many-to-one  [declare] no-unique-set (undeclared-key)"
+    assert "    JOIN users ON sessions.user_id = users.id: MANY TO ONE is not proved" in lines
 
 
 def test_json_lists_every_assertion_and_finding_with_its_span(project, capsys):
@@ -292,7 +292,8 @@ def test_json_lists_every_assertion_and_finding_with_its_span(project, capsys):
     unknown, warning = document["findings"]
     assert unknown["location"] == marker
     assert unknown["severity"] == "error"
-    assert unknown["evidence"].startswith("#1 UNKNOWN: many_to_one_join")
+    assert unknown["evidence"].startswith("JOIN users ON sessions.user_id = users.id: MANY TO ONE is not proved")
+    assert unknown["causes"][0]["code"] == "no-unique-set (undeclared-key)"
     assert (warning["path"], warning["severity"], warning["code"], warning["location"]) == (
         "w.sql", "warning", "undeclared-table", {"line": 1}
     )
@@ -342,11 +343,12 @@ def test_github_annotations_land_on_the_marker(project, capsys):
     code, out, _ = run(capsys, "q.sql", "w.sql", "--format", "github", "--explain")
 
     assert code == EXIT_FINDINGS
-    unknown, warning = out.splitlines()
+    unknown, notice, warning = out.splitlines()
     assert unknown.startswith(
         "::error file=q.sql,line=4,endLine=4,col=3,endColumn=27,title=sqlassert unproved-many-to-one-join::"
-        "/**ASSERT MANY TO ONE**/ is not proved (UNKNOWN)%0A#1 UNKNOWN: many_to_one_join"
+        "/**ASSERT MANY TO ONE**/ is not proved (UNKNOWN)%0Aq.sql:4:28: JOIN users ON sessions.user_id = users.id is not many-to-one"
     )
+    assert notice.startswith("::notice file=q.sql,line=4,col=28,title=sqlassert cause of unproved-many-to-one-join::")
     assert warning.startswith("::warning file=w.sql,line=1,title=sqlassert undeclared-table::table events has no CREATE TABLE")
 
 

@@ -3315,7 +3315,7 @@ class IrParser:
 
     def _placed(self, node: Expr) -> Origin:
         """`node`'s Origin with where it is written, for a relation an
-        explanation points at (`rules/causes.py`)."""
+        explanation points at (`rules/causes`)."""
         return _placed(self._origin(node), node)
 
     def _origin(self, node: Expr, line: int | None = None) -> Origin:

@@ -1,4 +1,4 @@
-"""Why a Unique Set assertion is UNKNOWN: its Causes (`rules/causes.py`)
+"""Why a Unique Set assertion is UNKNOWN: its Causes (`rules/causes`)
 and how `sqlassert check` shows them, causes first."""
 
 from __future__ import annotations
@@ -249,8 +249,7 @@ def test_a_non_null_unique_set_names_the_join_that_pads_its_column():
         "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER NOT NULL UNIQUE);\n"
         "SELECT a.id, b.id AS b_id FROM a\nLEFT JOIN b ON b.a_id = a.id\n/**ASSERT PRIMARY KEY(id, b_id)**/"
     )
-    assert causes(sql) == [(None, "sql", "nullable", "'b_id' may be NULL")]
-    assert details(sql) == ["LEFT JOIN b ON b.a_id = a.id pads it"]
+    assert causes(sql) == [(4, "sql", "padded", "LEFT JOIN b ON b.a_id = a.id pads 'b_id'")]
 
 
 # Output ----------------------------------------------------------------------
@@ -304,3 +303,73 @@ def test_github_adds_a_notice_where_each_cause_is_written(program, capsys):
     error, notice = run(capsys, program, "--format", "github").splitlines()
     assert error.startswith("::error ")
     assert notice.startswith("::notice file=q.sql,line=33,col=5,title=sqlassert cause of unproved-unique::")
+
+
+# Join markers ------------------------------------------------------------------
+
+USERS = (
+    "CREATE TABLE users (id INTEGER PRIMARY KEY, email VARCHAR, org_id INTEGER, status VARCHAR);\n"
+    "CREATE TABLE orgs (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL);\n"
+    "CREATE TABLE emails (user_id INTEGER, email VARCHAR);\n"
+)
+
+
+def test_many_to_one_follows_the_matched_input_to_its_missing_key():
+    sql = USERS + "WITH x AS (SELECT user_id, email FROM emails)\nSELECT u.id FROM users u\n/**ASSERT MANY TO ONE**/ LEFT JOIN x ON x.user_id = u.id"
+    assert causes(sql) == [(4, "declare", "no-unique-set", "emails: (user_id) is not a key")]
+
+
+def test_a_unique_join_says_why_each_direction_fails():
+    sql = USERS + "SELECT u.id FROM users u\n/**ASSERT UNIQUE**/ JOIN emails e ON e.email = u.email"
+    assert causes(sql) == [
+        (5, "declare", "no-unique-set (undeclared-key)", "JOIN emails AS e ON e.email = u.email is not many-to-one"),
+        (5, "declare", "no-unique-set (undeclared-key)", "JOIN emails AS e ON e.email = u.email is not one-to-many"),
+    ]
+
+
+def test_one_to_many_names_the_left_input_key():
+    sql = USERS + "SELECT u.id FROM emails e\n/**ASSERT ONE TO MANY**/ JOIN users u ON e.user_id = u.id"
+    assert causes(sql) == [(5, "declare", "no-unique-set (undeclared-key)", "JOIN users AS u ON e.user_id = u.id is not one-to-many")]
+    assert details(sql) == ["emails AS e: (user_id) is not a key", "it has no Unique Set: declare one if it holds"]
+
+
+# NOT NULL ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("label", "select", "expected"), [
+    (
+        "a padding join",
+        "WITH x AS (SELECT u.id, o.name FROM users u\nLEFT JOIN orgs o ON o.id = u.org_id)\nSELECT id, name FROM x /**ASSERT NOT NULL(name)**/",
+        [(5, "sql", "padded", "LEFT JOIN orgs AS o ON o.id = u.org_id pads 'name'")],
+    ),
+    (
+        "a nullable table column, where it is read",
+        "SELECT id, email FROM users\n/**ASSERT NOT NULL(email)**/",
+        [(4, "declare", "nullable-column", "users: 'email' is nullable")],
+    ),
+    (
+        "a CASE with no ELSE, and a NULL literal",
+        "SELECT CASE status WHEN 'a' THEN 1 END AS s, NULL AS z FROM users\n/**ASSERT NOT NULL(s, z)**/",
+        [
+            (4, "sql", "case-without-else", "'s': a CASE with no ELSE is NULL where no WHEN matches (CASE status WHEN 'a' THEN 1 END)"),
+            (4, "sql", "null-literal", "'z' is NULL where it takes a NULL literal"),
+        ],
+    ),
+    (
+        "a UNION input",
+        "SELECT id FROM users UNION ALL\nSELECT org_id FROM users\n/**ASSERT NOT NULL(id)**/",
+        [(5, "declare", "nullable-column", "users: 'org_id' is nullable")],
+    ),
+])
+def test_each_null_source_is_a_cause(label: str, select: str, expected: list):
+    assert causes(USERS + select) == expected, label
+
+
+def test_exactly_one_names_a_nullable_left_column():
+    sql = USERS + "SELECT u.id FROM users u\n/**ASSERT EXACTLY ONE**/ LEFT JOIN orgs o ON o.id = u.org_id"
+    assert (4, "declare", "nullable-column", "users AS u: 'org_id' is nullable") in causes(sql)
+
+
+def test_null_elements_name_the_column_to_declare():
+    sql = "CREATE TABLE events (id INTEGER, tags VARCHAR[]);\nSELECT id, tags FROM events\n/**ASSERT NOT NULL ELEMENTS(tags)**/"
+    assert causes(sql) == [(2, "declare", "nullable-elements", "events: 'tags' may hold a NULL element")]

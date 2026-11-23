@@ -337,14 +337,10 @@ class Engine:
 
 
 def _explanation(property: Property) -> Step | None:
-    """Why an UNKNOWN Unique Set assertion is UNKNOWN, down to its Causes
-    (`rules/causes.py`); None for other Properties."""
-    from sqlassert.properties import NonNullUniqueSet, UniqueSet
-    from sqlassert.rules.causes import explain_unique_set
+    """Why an UNKNOWN assertion is UNKNOWN, down to its Causes (`rules/causes`)."""
+    from sqlassert.rules.causes import explain
 
-    if isinstance(property, UniqueSet):
-        return explain_unique_set(property.columns, isinstance(property, NonNullUniqueSet))
-    return None
+    return explain(property)
 
 
 def _unsupported_reached(program: ir.Program, property: Property) -> str | None:
