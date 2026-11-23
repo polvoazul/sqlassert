@@ -180,7 +180,7 @@ UNIQUE(transaction_id, account_id, is_card, user_id) on the final SELECT is UNKN
   instead of "Any alternative suffices" / "All premises required".
 - [x] Print each relation once by name, not its whole `CREATE TABLE` on
   every line that cites it.
-- [ ] For `untyped-key`, name where the type is lost: the column, its
+- [x] For `untyped-key`, name where the type is lost: the column, its
   expression, the relation and line (`_type_loss` walks down to it, then
   keeps only the label). Seen on a real project: 23 joins said `computed`,
   and all came down to two causes: `x::varchar` on the key columns (a cast
@@ -195,7 +195,7 @@ UNIQUE(transaction_id, account_id, is_card, user_id) on the final SELECT is UNKN
   result type the dialect fixes, naming the function, so a gap in
   `_result_type` shows where it is written instead of as an unknown type
   further down.
-- [ ] The dbt audit report gives, for each unproved join, the cause the
+- [x] The dbt audit report gives, for each unproved join, the cause the
   explanation names, grouped by cause, so one pattern behind many joins
   shows at a glance.
 - [x] Keep this case as a test: the explanation names lines 33 and 35, and
@@ -247,3 +247,173 @@ needs (many-to-one).
 
 Left open: the type-loss items above, `unknown-function`, and the dbt audit
 grouping, which can now group on a Cause's `code`.
+
+## Plan: Causes for every marker
+
+A survey at a32d000: one UNKNOWN case per marker kind, and 22 edge cases of
+the Unique Set walk. Each marker other than UNIQUE and PRIMARY KEY still
+prints its proof tree; most of those trees repeat one reason down a chain
+of relations and never say where to act.
+
+| Marker | Explanation today | What it lacks |
+|---|---|---|
+| `UNIQUE`, `PRIMARY KEY` | Causes (a32d000) | the walk bugs in phase 1 |
+| `MANY TO ONE`, `ONE TO MANY`, `UNIQUE` (join), `ONE TO ONE` | "No known unique set on this relation — x" | descends nowhere: `x` is a CTE over `emails`, which has no key |
+| `EXACTLY ONE` | 17 lines, three premises | at most one, at least one, non-null left columns: each needs its own walk |
+| `NOT NULL` | "'name' is padded by the LEFT JOIN" | no location or tag; a nullable table column is not traced to where it is read |
+| `NOT NULL ELEMENTS` | a chain of `_column_elements` lines | the one fact (`tags` is nullable in `events`) at the end |
+| `FOREIGN KEY` | 29 lines, `referential_coverage` repeated per relation | where coverage is lost: the table with no Foreign Key, or the relation that breaks it |
+| `ENUM`, `EXHAUSTIVE` | 27 VALUE lines of "No finite domain is known" | the column with no domain, or the source that admits the value no arm lists |
+| `DETERMINES` | "'email' is not determined — x" | descends nowhere: the join to `emails` is not many-to-one |
+
+### Phase 1: fix the Unique Set walk
+
+1. **Join direction.** Today a join that is one-to-many is a PROVED line,
+   and the walk goes on into the input whose key is missing
+   (`users u LEFT JOIN emails e`, `PRIMARY KEY(id)` blames
+   `emails AS e` and calls the join "one-to-many"). The cardinality a join
+   needs depends on which input the asserted columns come from. If they
+   fix one input's rows, the join must match each of those rows at most
+   once; if they fix neither, follow the input the join's cardinality
+   keeps. A join that falls short is the Cause, with the other input's key
+   gap as its detail. Seen in `FROM emails JOIN users`, `RIGHT JOIN`, a
+   derived table, and a scalar subquery beside a join.
+2. **`unproved_join(join, direction)`.** It gives one reason for both
+   directions: `JOIN b ON lower(b.code) = a.code` reports
+   `no-unique-set (undeclared-key)`, a fact about `a`, while what loses
+   `b`'s key is the expression. Take the reason for the direction the walk
+   needs; the join cardinality report and the dbt audit get the same fix.
+3. **Locations for the rest.** Set operations, GROUP BY, DISTINCT (ON) and
+   QUALIFY have no span, so their Causes read "the final SELECT" with no
+   line. Record the clause span (the parser keeps offsets in `_SPAN`
+   already) and name the clause: "GROUP BY user_id, ts".
+4. **Internal names leak.** A GROUP BY or PARTITION BY on a column not
+   selected shows as ` grouping2`, ` partition2`. Name the expression
+   (`ts`).
+5. **EXCEPT ALL, INTERSECT ALL.** "It has no Unique Set: declare one" on a
+   set operation is wrong. EXCEPT keeps the left input's rows: follow it.
+   INTERSECT ALL keeps either input's: follow both.
+6. **A computed asserted column.** `lower(email) AS e`: the Cause is the
+   projection, "`e` = LOWER(email) may give two rows one value" [sql], not
+   "users: none of its columns is fixed". A window column is [sqlassert]
+   at the select item.
+7. **Unsupported inputs.** UNNEST shows "subquery t: its rows are not
+   modelled" with no location or construct; give both (the construct is
+   in `program.unsupported`).
+8. **A table with no CREATE.** Say so ("ghosts has no CREATE TABLE: its
+   keys are unknown") and point at the `undeclared-table` warning, rather
+   than "declare a Unique Set".
+9. **"declare one if it holds"** only for a table or view; a derived
+   relation gets its own reason.
+10. **Union inputs that are not CTEs** read "the first input": name them by
+    their SELECT's location.
+
+### Phase 2: join cardinality assertions
+
+`MANY TO ONE` asks whether the bound columns of the right input are a
+Unique Set of it: the Phase 1 walk, started at the right input. Headline
+Cause: the join with its direction's Unproved Join Reason; then the walk
+into the input (`x` → `emails: (user_id) is not a key` [declare]). `ONE TO
+MANY` mirrors it; `UNIQUE` and `ONE TO ONE` give both directions' Causes.
+`EXACTLY ONE` lists its three premises, each with its own Causes: at most
+one match (this walk), at least one (Phase 4), non-null left columns
+(Phase 3).
+
+### Phase 3: NOT NULL (and the nullable part of PRIMARY KEY, EXACTLY ONE)
+
+A walk over `_null_sources`. A padding is a Cause [sql] at the join's span:
+"LEFT JOIN orgs AS o pads `name`" (a WHERE or ON condition that rejects
+NULL removes it). An organic source from a table is a Cause [declare] at
+the FROM item that reads it: "`org_id` is nullable in users". One from an
+expression is [sql] at the select item (NULLIF, CASE without ELSE), or
+[sqlassert] when the expression is not modelled. A set operation is walked
+per input. `NOT NULL ELEMENTS` is the same over `_column_elements`.
+
+### Phase 4: FOREIGN KEY, and EXACTLY ONE's "at least one"
+
+Follow the referencing columns down through the relations that keep each
+row's values (projections, filters, joins that do not change them) to the
+table with no Foreign Key: a Cause [declare] at the FROM item, "users.org_id
+has no Foreign Key to orgs(id)". A relation that breaks coverage on the way
+(a computed column, an opaque input, a set operation input that lacks it)
+is a Cause of its own. The referenced side: a set that is not a Unique Set
+gets the Phase 1 walk; a filter on the referenced table that drops rows is
+[sql].
+
+### Phase 5: ENUM and EXHAUSTIVE
+
+Follow the column through `_domain` to where it stops being enumerated or
+admits a value the marker does not list. A source column with no domain is
+a Cause [declare] at the FROM item ("users.status is not enumerated: a CHECK
+(status IN ...) or DECLARE ENUM states it"). An expression whose values are
+not enumerated is [sql] or [sqlassert] at the select item. A value that
+escapes is a Cause at the source that admits it: "'refunded' comes from the
+DECLARE ENUM on line 4", from `_domain`'s members, union inputs and
+COALESCE or CASE arms.
+
+### Phase 6: DETERMINES
+
+The Phase 1 walk with the dependent column as the target in place of the
+Row Identity: "`email` is not determined: LEFT JOIN emails AS e is not
+many-to-one". It is one closure question, like a Unique Set.
+
+### Phase 7: what still prints a proof tree
+
+Fold an analysis's own line (`non_null_column — name`, `_domain — x`) into
+the premise it wraps, and a chain of VALUE lines with one reason into one
+line. This is for whatever has no walk yet, and for `suggest --explain`.
+
+### Phase 8: consumers
+
+- `sqlassert-dbt`: its unproved-marker and unproved-test reports print
+  `evidence.explain()` (`program.py`); print the Causes.
+- The dbt audit groups unproved joins by Cause code (the to-do above).
+- The type-loss items become Cause details: `untyped-key (computed)` names
+  the expression that has no type, and the column and line where it is
+  computed.
+
+### Shared shape and tests
+
+- One Cause shape (`reporting.Step`) for every marker; `rules/causes.py`
+  becomes a package with one walk per question (unique, null, coverage,
+  domain), on shared helpers (places, spans, key gaps).
+- A walk only reads the analyses the proof ran, so outcomes cannot change.
+  A test over every `.sqltest` case asserts it: each UNKNOWN marker of a
+  kind with a walk has at least one Cause, and no PROVED marker has one. The
+  count without a Cause is the coverage still missing.
+- Per phase, cases in `tests/test_causes.py`, including each edge case
+  above.
+
+Order: 1 (with 2), then 2, 3, 6, 4, 5, 7, 8. Phase 1 fixes what already
+ships. Phases 2, 3 and 6 reuse its machinery. Phases 4 and 5 need walks of
+their own.
+
+## Plan done
+
+All eight phases, on branch `causes-everywhere`:
+
+- Phase 1: joins are direction-aware (`unproved_join(join, matched)`); a
+  many-to-one join sends the walk into its left input; GROUP BY, DISTINCT,
+  QUALIFY, set operations, selects, table functions, WHERE and CASE carry
+  their span; hidden keys show as their expression; EXCEPT ALL and INTERSECT
+  ALL follow their left input; a computed or window column is a Cause at the
+  select; UNNEST repeats its left rows; a table with no CREATE says so.
+- Phase 2: MANY TO ONE, ONE TO MANY, UNIQUE, ONE TO ONE start the walk at the
+  matched input; EXACTLY ONE lists its three halves.
+- Phase 3: NOT NULL and NOT NULL ELEMENTS read the Null Source evidence to its
+  leaves.
+- Phase 4: FOREIGN KEY reads the coverage evidence to its leaves; the
+  referenced side gets the Unique Set walk.
+- Phase 5: ENUM and EXHAUSTIVE name the column with no domain, or the values
+  not listed and where each comes from.
+- Phase 6: DETERMINES is the walk with the dependent column as its target.
+- Phase 7: the proof tree folds an analysis's line into its result.
+- Phase 8: dbt explanations lead with Causes on model lines; an untyped key
+  names where its type is lost; the audit groups untyped keys by shape.
+
+The `.sqltest` harness now fails an UNKNOWN assertion with no Cause, or a
+PROVED one with any: all 858 UNKNOWN assertions in the corpus have one.
+
+Still open: a set operation's location is its first input's first token,
+not the operator; the `scalar_typing` reason and `unknown-function` items
+above.

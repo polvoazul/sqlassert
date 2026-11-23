@@ -34,7 +34,7 @@ type CauseTag = Literal["sql", "declare", "sqlassert"]
 @dataclass(frozen=True)
 class Step:
     """One relation on the way from an UNKNOWN assertion to what it lacks
-    (`rules/causes.py`): `text` says what is proved of it there, `steps` the
+    (`rules/causes`): `text` says what is proved of it there, `steps` the
     relations under it that the explanation follows. A Step with a `tag` is a
     Cause: where the Property is lost, and who can act on it; `code` names the
     kind (`no-unique-set (partial-key)`), `details` the columns and key it misses."""

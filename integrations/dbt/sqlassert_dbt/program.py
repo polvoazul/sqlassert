@@ -39,6 +39,7 @@ from sqlassert.rewrites import Rewrite, SuggestType
 from sqlassert.ir.convert import IrConversionResult, IrParser
 from sqlassert.ir.model import LiteralValue
 from sqlassert.ir.names import named_columns
+from sqlassert.check import causes_lines, step_lines
 from sqlassert.provenance import AttachmentSite, Origin
 from sqlassert.properties import (
     EnumeratedDomain, NonNullColumn, NonNullColumns, NonNullUniqueSet, Property, ReferentialCoverage,
@@ -784,8 +785,7 @@ class Builder:
         results: dict[str, TestResult] = {}
         for assertion, expectation in statement.asserted.items():
             outcome = self._outcomes[assertion]
-            explanation = outcome.evidence.explain() if outcome.evidence is not None else ""
-            results[expectation.unique_id] = TestResult(outcome.outcome is Outcome.PROVED, explanation)
+            results[expectation.unique_id] = TestResult(outcome.outcome is Outcome.PROVED, _explained(outcome, None))
         return results
 
     def suggester(self, models: Iterable[Relation]) -> Suggester:
@@ -1019,10 +1019,27 @@ def _markers(report: Report, statement: Statement) -> tuple[MarkerResult, ...]:
         on_line = [m.start() for m in _marker_shapes(body.text) if start <= m.start() < end]
         found.append(MarkerResult(
             line, raw_line_of(body, line, offset), on_line.index(offset) if offset in on_line else 0,
-            _marker_at(body, offset), assertion.outcome,
-            assertion.evidence.explain() if assertion.evidence is not None else "",
+            _marker_at(body, offset), assertion.outcome, _explained(assertion, statement),
         ))
     return tuple(found)
+
+
+def _explained(assertion: AssertionReport, statement: Statement | None) -> str:
+    """An assertion's Causes, then the walk to them; its Evidence when it has
+    no Cause (a PROVED one). A Cause in `statement` is placed by the model
+    file's line it was rendered from; one elsewhere is named only."""
+    explanation = assertion.explanation
+    if explanation is None:
+        return assertion.evidence.explain() if assertion.evidence is not None else ""
+
+    def place(origin: Origin) -> str | None:
+        # The model file's line: rendering may move columns, so none is given.
+        if statement is None or origin.span is None or (local := statement.local(origin.span.line)) is None:
+            return None
+        raw = raw_line_of(statement.body, local, _line_start(statement.body, local) + origin.span.column - 1)
+        return f"line {raw}" if raw is not None else None
+
+    return "\n".join((*causes_lines(explanation.causes(), place), *step_lines(explanation, place)))
 
 
 def _problems(

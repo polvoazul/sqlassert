@@ -1,4 +1,4 @@
-"""Why a Unique Set assertion is UNKNOWN: its Causes (`rules/causes.py`)
+"""Why a Unique Set assertion is UNKNOWN: its Causes (`rules/causes`)
 and how `sqlassert check` shows them, causes first."""
 
 from __future__ import annotations
@@ -148,7 +148,7 @@ def test_the_walk_passes_proved_relations_in_one_line_each():
         "a union no column separates",
         "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE b (id INTEGER PRIMARY KEY);\n"
         "SELECT id FROM a UNION ALL SELECT id FROM b\n/**ASSERT UNIQUE(id)**/",
-        [(None, "sql", "inputs-not-separated", "UNION ALL: no asserted column separates its inputs")],
+        [(3, "sql", "inputs-not-separated", "UNION ALL: no asserted column separates its inputs")],
     ),
     (
         "a table with no key",
@@ -156,10 +156,73 @@ def test_the_walk_passes_proved_relations_in_one_line_each():
         [(2, "declare", "no-unique-set", "events: (id) is not a key")],
     ),
     (
+        "a table with no CREATE",
+        "SELECT id FROM ghosts\n/**ASSERT UNIQUE(id)**/",
+        [(1, "declare", "undeclared-table", "ghosts: no CREATE TABLE declares it, so its keys are unknown")],
+    ),
+    (
+        "a GROUP BY key not selected, named by its expression",
+        "CREATE TABLE events (id INTEGER, kind VARCHAR, day DATE);\n"
+        "SELECT kind, count(*) AS n FROM events GROUP BY kind, day\n/**ASSERT UNIQUE(kind)**/",
+        [(2, "sql", "missing-key-columns", "GROUP BY kind, day: (kind) is not a key")],
+    ),
+    (
+        "a QUALIFY that keeps one row per partition",
+        "CREATE TABLE events (id INTEGER, kind VARCHAR, day DATE);\n"
+        "SELECT id, kind FROM events\nQUALIFY row_number() OVER (PARTITION BY kind, day) = 1\n/**ASSERT UNIQUE(kind)**/",
+        [(3, "sql", "missing-key-columns", "one row per (kind, day): (kind) is not a key")],
+    ),
+    (
+        "an EXCEPT ALL keeps its left input's rows",
+        "CREATE TABLE a (k INTEGER);\nCREATE TABLE b (k INTEGER PRIMARY KEY);\n"
+        "SELECT k FROM a EXCEPT ALL SELECT k FROM b\n/**ASSERT UNIQUE(k)**/",
+        [(3, "declare", "no-unique-set", "a: (k) is not a key")],
+    ),
+    (
+        "a computed column",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, email VARCHAR);\nSELECT lower(email) AS e FROM users\n/**ASSERT UNIQUE(e)**/",
+        [(2, "sql", "computed-column", "'e' = LOWER(email) may give two rows one value")],
+    ),
+    (
+        "a window column",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY);\nSELECT sum(id) OVER (ORDER BY id) AS s FROM users\n/**ASSERT UNIQUE(s)**/",
+        [(2, "sqlassert", "opaque-column", "'s' = SUM(id) OVER (ORDER BY id): sqlassert does not model its values")],
+    ),
+    (
+        "a join that repeats the rows the asserted columns fix",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY);\nCREATE TABLE emails (user_id INTEGER, email VARCHAR);\n"
+        "SELECT u.id, e.email FROM users AS u\nLEFT JOIN emails AS e ON e.user_id = u.id\n/**ASSERT UNIQUE(id)**/",
+        [(4, "declare", "no-unique-set (undeclared-key)", "LEFT JOIN emails AS e ON e.user_id = u.id is not many-to-one")],
+    ),
+    (
+        "the same join written from the other input: a many-to-one join repeats no left row",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY);\nCREATE TABLE emails (user_id INTEGER, email VARCHAR);\n"
+        "SELECT u.id FROM emails AS e\nJOIN users AS u ON e.user_id = u.id\n/**ASSERT UNIQUE(id)**/",
+        [(3, "declare", "no-unique-set", "emails AS e: (user_id) is not a key")],
+    ),
+    (
+        "a join whose right input the asserted columns fix, and whose left rows it repeats",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, org_id INTEGER);\nCREATE TABLE orgs (id INTEGER PRIMARY KEY);\n"
+        "SELECT o.id FROM orgs AS o\nJOIN users AS u ON u.org_id = o.id\n/**ASSERT UNIQUE(id)**/",
+        [(4, "declare", "no-unique-set (undeclared-key)", "JOIN users AS u ON u.org_id = o.id is not many-to-one")],
+    ),
+    (
+        "a join below a scalar subquery: the join is the Cause",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY);\nCREATE TABLE emails (user_id INTEGER, email VARCHAR);\n"
+        "SELECT u.id, (SELECT max(e.email) FROM emails AS e WHERE e.user_id = u.id) AS m FROM users AS u\n"
+        "JOIN emails AS x ON x.user_id = u.id\n/**ASSERT UNIQUE(id)**/",
+        [(4, "declare", "no-unique-set (undeclared-key)", "JOIN emails AS x ON x.user_id = u.id is not many-to-one")],
+    ),
+    (
+        "UNNEST repeats its left input's rows",
+        "CREATE TABLE events (id INTEGER PRIMARY KEY, tags VARCHAR[]);\nSELECT e.id, t.tag FROM events AS e,\nUNNEST(e.tags) AS t(tag)\n/**ASSERT UNIQUE(id)**/",
+        [(3, "sql", "table-function", "JOIN UNNEST(e.tags) AS t(tag) ON TRUE repeats each row of its left input once per row it returns")],
+    ),
+    (
         "a GROUP BY the asserted columns miss",
         "CREATE TABLE events (id INTEGER, kind VARCHAR, day DATE);\n"
         "SELECT kind, day, count(*) AS n FROM events GROUP BY kind, day\n/**ASSERT UNIQUE(kind)**/",
-        [(None, "sql", "missing-key-columns", "the final SELECT: (kind) is not a key")],
+        [(2, "sql", "missing-key-columns", "GROUP BY kind, day: (kind) is not a key")],
     ),
     (
         "a join on a key whose type sqlassert does not know",
@@ -186,8 +249,7 @@ def test_a_non_null_unique_set_names_the_join_that_pads_its_column():
         "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER NOT NULL UNIQUE);\n"
         "SELECT a.id, b.id AS b_id FROM a\nLEFT JOIN b ON b.a_id = a.id\n/**ASSERT PRIMARY KEY(id, b_id)**/"
     )
-    assert causes(sql) == [(None, "sql", "nullable", "'b_id' may be NULL")]
-    assert details(sql) == ["LEFT JOIN b ON b.a_id = a.id pads it"]
+    assert causes(sql) == [(4, "sql", "padded", "LEFT JOIN b ON b.a_id = a.id pads 'b_id'")]
 
 
 # Output ----------------------------------------------------------------------
@@ -241,3 +303,187 @@ def test_github_adds_a_notice_where_each_cause_is_written(program, capsys):
     error, notice = run(capsys, program, "--format", "github").splitlines()
     assert error.startswith("::error ")
     assert notice.startswith("::notice file=q.sql,line=33,col=5,title=sqlassert cause of unproved-unique::")
+
+
+# Join markers ------------------------------------------------------------------
+
+USERS = (
+    "CREATE TABLE users (id INTEGER PRIMARY KEY, email VARCHAR, org_id INTEGER, status VARCHAR);\n"
+    "CREATE TABLE orgs (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL);\n"
+    "CREATE TABLE emails (user_id INTEGER, email VARCHAR);\n"
+)
+
+
+def test_many_to_one_follows_the_matched_input_to_its_missing_key():
+    sql = USERS + "WITH x AS (SELECT user_id, email FROM emails)\nSELECT u.id FROM users u\n/**ASSERT MANY TO ONE**/ LEFT JOIN x ON x.user_id = u.id"
+    assert causes(sql) == [(4, "declare", "no-unique-set", "emails: (user_id) is not a key")]
+
+
+def test_a_unique_join_says_why_each_direction_fails():
+    sql = USERS + "SELECT u.id FROM users u\n/**ASSERT UNIQUE**/ JOIN emails e ON e.email = u.email"
+    assert causes(sql) == [
+        (5, "declare", "no-unique-set (undeclared-key)", "JOIN emails AS e ON e.email = u.email is not many-to-one"),
+        (5, "declare", "no-unique-set (undeclared-key)", "JOIN emails AS e ON e.email = u.email is not one-to-many"),
+    ]
+
+
+def test_one_to_many_names_the_left_input_key():
+    sql = USERS + "SELECT u.id FROM emails e\n/**ASSERT ONE TO MANY**/ JOIN users u ON e.user_id = u.id"
+    assert causes(sql) == [(5, "declare", "no-unique-set (undeclared-key)", "JOIN users AS u ON e.user_id = u.id is not one-to-many")]
+    assert details(sql) == ["emails AS e: (user_id) is not a key", "it has no Unique Set: declare one if it holds"]
+
+
+# NOT NULL ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("label", "select", "expected"), [
+    (
+        "a padding join",
+        "WITH x AS (SELECT u.id, o.name FROM users u\nLEFT JOIN orgs o ON o.id = u.org_id)\nSELECT id, name FROM x /**ASSERT NOT NULL(name)**/",
+        [(5, "sql", "padded", "LEFT JOIN orgs AS o ON o.id = u.org_id pads 'name'")],
+    ),
+    (
+        "a nullable table column, where it is read",
+        "SELECT id, email FROM users\n/**ASSERT NOT NULL(email)**/",
+        [(4, "declare", "nullable-column", "users: 'email' is nullable")],
+    ),
+    (
+        "a CASE with no ELSE, and a NULL literal",
+        "SELECT CASE status WHEN 'a' THEN 1 END AS s, NULL AS z FROM users\n/**ASSERT NOT NULL(s, z)**/",
+        [
+            (4, "sql", "case-without-else", "'s': a CASE with no ELSE is NULL where no WHEN matches (CASE status WHEN 'a' THEN 1 END)"),
+            (4, "sql", "null-literal", "'z' is NULL where it takes a NULL literal"),
+        ],
+    ),
+    (
+        "a UNION input",
+        "SELECT id FROM users UNION ALL\nSELECT org_id FROM users\n/**ASSERT NOT NULL(id)**/",
+        [(5, "declare", "nullable-column", "users: 'org_id' is nullable")],
+    ),
+])
+def test_each_null_source_is_a_cause(label: str, select: str, expected: list):
+    assert causes(USERS + select) == expected, label
+
+
+def test_exactly_one_names_a_nullable_left_column():
+    sql = USERS + "SELECT u.id FROM users u\n/**ASSERT EXACTLY ONE**/ LEFT JOIN orgs o ON o.id = u.org_id"
+    assert (4, "declare", "nullable-column", "users AS u: 'org_id' is nullable") in causes(sql)
+
+
+def test_null_elements_name_the_column_to_declare():
+    sql = "CREATE TABLE events (id INTEGER, tags VARCHAR[]);\nSELECT id, tags FROM events\n/**ASSERT NOT NULL ELEMENTS(tags)**/"
+    assert causes(sql) == [(2, "declare", "nullable-elements", "events: 'tags' may hold a NULL element")]
+
+
+# DETERMINES --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("label", "select", "expected"), [
+    (
+        "through a join that is not many-to-one",
+        "WITH x AS (SELECT u.id, e.email FROM users u\nJOIN emails e ON e.user_id = u.id)\nSELECT * FROM x /**ASSERT DETERMINES(id -> email)**/",
+        [(5, "declare", "no-unique-set (undeclared-key)", "JOIN emails AS e ON e.user_id = u.id is not many-to-one")],
+    ),
+    (
+        "a table column the determinant is no key of",
+        "SELECT status, email FROM users\n/**ASSERT DETERMINES(status -> email)**/",
+        [(4, "sql", "missing-key-columns", "users: (status) is not a key")],
+    ),
+    (
+        "an aggregate over groups the determinant does not fix",
+        "SELECT org_id, count(*) AS n FROM users\nGROUP BY org_id, status /**ASSERT DETERMINES(org_id -> n)**/",
+        [(5, "sql", "missing-key-columns", "GROUP BY org_id, status: (org_id) is not a key")],
+    ),
+])
+def test_determines_walks_to_where_the_value_is_lost(label: str, select: str, expected: list):
+    assert causes(USERS + select) == expected, label
+
+
+# FOREIGN KEY -------------------------------------------------------------------
+
+KEYED_USERS = (
+    "CREATE TABLE orgs (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, region VARCHAR);\n"
+    "CREATE TABLE users (id INTEGER PRIMARY KEY, org_id INTEGER REFERENCES orgs(id), status VARCHAR);\n"
+)
+
+
+@pytest.mark.parametrize(("label", "select", "expected"), [
+    (
+        "a table with no Foreign Key, where it is read",
+        "CREATE TABLE plain (id INTEGER, org_id INTEGER);\nSELECT p.id, p.org_id FROM plain p\n/**ASSERT FOREIGN KEY(org_id) REFERENCES orgs(id)**/",
+        [(4, "declare", "no-foreign-key", "plain AS p: no known Foreign Key from plain('org_id') to orgs('id')")],
+    ),
+    (
+        "a referenced relation that drops rows",
+        "WITH o AS (SELECT * FROM orgs\nWHERE region = 'eu')\nSELECT u.id, u.org_id FROM users u /**ASSERT FOREIGN KEY(org_id) REFERENCES o(id)**/",
+        [
+            (5, "declare", "no-foreign-key", "users AS u: no known Foreign Key from users('org_id') to o('id'); these columns reference orgs('id')"),
+            (4, "sql", "narrowed-reference", "WHERE region = 'eu' may drop referenced rows"),
+        ],
+    ),
+    (
+        "a computed referencing column",
+        "SELECT u.id, u.org_id + 0 AS k FROM users u\n/**ASSERT FOREIGN KEY(k) REFERENCES orgs(id)**/",
+        [(3, "sql", "not-passed-through", "'k' = u.org_id + 0 is computed, so no Foreign Key carries over to it")],
+    ),
+    (
+        "a referenced set that is not a Unique Set",
+        "SELECT u.id, u.org_id FROM users u\n/**ASSERT FOREIGN KEY(org_id) REFERENCES orgs(name)**/",
+        [
+            (3, "declare", "no-foreign-key", "users AS u: no known Foreign Key from users('org_id') to orgs('name'); these columns reference orgs('id')"),
+            (None, "sql", "missing-key-columns", "orgs: (name) is not a key"),
+        ],
+    ),
+])
+def test_foreign_key_causes(label: str, select: str, expected: list):
+    assert causes(KEYED_USERS + select) == expected, label
+
+
+def test_exactly_one_names_the_missing_foreign_key():
+    sql = USERS + "SELECT u.id FROM users u\n/**ASSERT EXACTLY ONE**/ LEFT JOIN orgs o ON o.id = u.org_id"
+    assert (4, "declare", "no-foreign-key", "users AS u: no known Foreign Key from users('org_id') to o('id') or orgs('id')") in causes(sql)
+
+
+# ENUM and EXHAUSTIVE -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(("label", "sql", "expected"), [
+    (
+        "a table column with no domain, where it is read",
+        USERS + "WITH x AS (SELECT id, status FROM users)\nSELECT id, status FROM x /**ASSERT ENUM(status IN ('a', 'b'))**/",
+        [(4, "declare", "not-enumerated", "users: 'status' is not enumerated")],
+    ),
+    (
+        "a computed value",
+        "CREATE TABLE t (id INTEGER, s VARCHAR);\nSELECT id, lower(s) AS k FROM t\n/**ASSERT ENUM(k IN ('a', 'b'))**/",
+        [(2, "sql", "computed-value", "LOWER(s): its values are not enumerated")],
+    ),
+    (
+        "values a CHECK and a literal admit",
+        "CREATE TABLE t (id INTEGER, s VARCHAR CHECK (s IN ('a', 'b', 'c')));\nSELECT id, coalesce(s, 'z') AS k FROM t\n/**ASSERT ENUM(k IN ('a', 'b'))**/",
+        [(2, "sql", "unlisted-value", "'k' may be 'c', 'z', which the ENUM does not list")],
+    ),
+    (
+        "a value a DECLARE ENUM admits that no WHEN lists",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, status VARCHAR);\nWITH o AS (SELECT * FROM orders\n"
+        "/**DECLARE ENUM(status IN ('new', 'paid', 'refunded'))**/)\nSELECT id,\n"
+        "/**ASSERT EXHAUSTIVE**/ CASE status WHEN 'new' THEN 1 WHEN 'paid' THEN 2 END AS s FROM o",
+        [(5, "sql", "unlisted-value", "status may be 'refunded', which no WHEN arm lists")],
+    ),
+])
+def test_domain_causes(label: str, sql: str, expected: list):
+    assert causes(sql) == expected, label
+
+
+def test_an_unlisted_value_names_where_it_comes_from():
+    sql = "CREATE TABLE t (id INTEGER, s VARCHAR CHECK (s IN ('a', 'b', 'c')));\nSELECT id, coalesce(s, 'z') AS k FROM t\n/**ASSERT ENUM(k IN ('a', 'b'))**/"
+    assert details(sql)[:2] == ["'c' comes from the CHECK on 's' in t", "'z' comes from the literal 'z'"]
+
+
+def test_an_untyped_key_names_where_its_type_is_lost():
+    sql = (
+        "CREATE TABLE a (id INTEGER PRIMARY KEY, doc JSON);\nCREATE TABLE b (code VARCHAR PRIMARY KEY);\n"
+        "SELECT s.id FROM (SELECT id, json_extract(doc, '$.c') AS code FROM a) AS s\nJOIN b ON b.code = s.code\n/**ASSERT UNIQUE(id)**/"
+    )
+    assert causes(sql) == [(4, "sqlassert", "untyped-key (computed)", "JOIN b ON b.code = s.code is not many-to-one")]
+    assert details(sql) == ["'code' = doc -> '$.c' (line 3) has no type sqlassert knows"]

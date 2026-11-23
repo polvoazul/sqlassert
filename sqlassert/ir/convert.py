@@ -642,7 +642,7 @@ class IrParser:
                 output_columns = _pass_output_columns(left.output_columns, origin)
             self._set_outputs.update(output_columns)
             relation = ir.SetOperation(
-                origin=self._origin(query), output_columns=output_columns, is_schema_complete=left.is_schema_complete and right.is_schema_complete,
+                origin=self._placed(query), output_columns=output_columns, is_schema_complete=left.is_schema_complete and right.is_schema_complete,
                 operator=_SET_OPERATORS[type(query)], left=left, right=right, distinct=bool(query.args.get("distinct")),
                 unpaired=unpaired, recursive=self._is_recursion(query),
             )
@@ -872,7 +872,7 @@ class IrParser:
         repeats it onto, is lost. The alias's column list names the leading
         columns; an alias alone names the one column of a function the dialect
         says it names (`DialectSemantics.alias_named_table_functions`)."""
-        origin = self._origin(source)
+        origin = self._placed(source)
         name = _table_function_name(source, self.dialect)
         assert name is not None
         names = _column_aliases(source) or ((source.alias,) if name in self.semantics.alias_named_table_functions and source.alias else ())
@@ -1508,7 +1508,7 @@ class IrParser:
                 unexpanded = None
             else:
                 lowered, _ = self._join_scalar_subqueries(lowered, items)
-                relation = self._project(lowered, items, self._origin(select))
+                relation = self._project(lowered, items, self._placed(select))
         if relation is None:
             opaque = self._opaque_relation(select, _selected_output_names(select))
             self._unsupported.append((opaque, _unsupported_grouping(select) or _unsupported_select(select, items, unexpanded)))
@@ -1598,7 +1598,7 @@ class IrParser:
             return lowered
         before = lowered.relation.output_columns
         lowered, carried = self._join_scalar_subqueries(lowered, remaining)
-        origin = self._origin(where)
+        origin = self._placed(where)
         output_columns = _pass_output_columns(lowered.relation.output_columns, origin)
         remapped = {source: output for source, output in zip(lowered.relation.output_columns, output_columns)}
         complete = lowered.relation.is_schema_complete
@@ -2012,7 +2012,7 @@ class IrParser:
             for call in written_calls
         )
         aggregate = ir.Aggregate(
-            origin=self._origin(select), output_columns=output_columns, is_schema_complete=True, input=lowered.relation,
+            origin=_placed(self._origin(select), select.args.get("group")), output_columns=output_columns, is_schema_complete=True, input=lowered.relation,
             grouping_outputs=tuple(grouping_outputs), calls=calls,
         )
         relation: ir.RelationExpr = aggregate if having is None else self._lower_having(aggregate, items, having)
@@ -2035,7 +2035,7 @@ class IrParser:
             finally:
                 for key in values:
                     del self._grouped_values[key]
-            selected.append(ir.OutputColumn(origin=self._origin(item), name=item.alias_or_name, scalar_expr=value))
+            selected.append(ir.OutputColumn(origin=self._placed(item), name=item.alias_or_name, scalar_expr=value))
         return ir.Project(origin=origin, output_columns=tuple(selected), is_schema_complete=True, input=relation)
 
     def _lower_having(self, aggregate: ir.Aggregate, items: list[Expr], having: exp.Having) -> ir.Filter:
@@ -2104,7 +2104,7 @@ class IrParser:
         if select.args.get("where") is not None:
             lowered = self._filter(lowered, select.args["where"])
         return ir.Distinct(
-            origin=self._origin(select), output_columns=self._selected_output_columns(items, lowered),
+            origin=self._placed(select), output_columns=self._selected_output_columns(items, lowered),
             is_schema_complete=True, input=lowered.relation,
         )
 
@@ -2144,7 +2144,7 @@ class IrParser:
             window, others = found
             plan = self._partition_plan(window.args.get("partition_by") or (), items, grouped=True)
             if plan is not None and all(isinstance(key, int) for key in plan) and len(relation.output_columns) == len(items):
-                origin = self._origin(qualify)
+                origin = self._placed(qualify)
                 output_columns = _pass_output_columns(relation.output_columns, origin)
                 kept = ir.QualifyByPartition(
                     origin=origin, output_columns=output_columns, is_schema_complete=True, input=relation,
@@ -2206,7 +2206,7 @@ class IrParser:
         predicate on the windowed rows): an opaque Filter follows."""
         if select.args.get("where") is not None:
             lowered = self._filter(lowered, select.args["where"])
-        origin = self._origin(select)
+        origin = _placed(self._origin(select), clause)
         plan = None if partitions is None else self._partition_plan(partitions, items)
         if plan is None:
             lowered, _ = self._join_scalar_subqueries(lowered, items)
@@ -2300,7 +2300,7 @@ class IrParser:
         whether it is a projected item or a grouping key. Only the declared
         SQL type of a CAST, window or fixed-result call is recorded, for the
         hazards that compare declared types (`_declared_type`)."""
-        column = ir.OutputColumn(origin=self._origin(item), name=item.alias_or_name, scalar_expr=value)
+        column = ir.OutputColumn(origin=self._placed(item), name=item.alias_or_name, scalar_expr=value)
         while isinstance(expression, exp.Paren):
             expression = expression.this
         kind: exp.DataType | None = None
@@ -2441,7 +2441,7 @@ class IrParser:
                 # A grouping key is typed like a projected item: `_output_column`.
                 output_columns.append(self._output_column(item, expression, lowered))
             else:
-                output_columns.append(ir.OutputColumn(origin=self._origin(item), name=item.alias_or_name, scalar_expr=lowered))
+                output_columns.append(ir.OutputColumn(origin=self._placed(item), name=item.alias_or_name, scalar_expr=lowered))
         return tuple(output_columns)
 
     def _lower_grouped(
@@ -2935,12 +2935,14 @@ class IrParser:
 
         arms = case.args.get("ifs") or ()
         default = case.args.get("default")
+        origin = self._placed(case)
         lowered = ir.SimpleCase(
-            origin=self._origin(case),
+            origin=origin,
             operand=lower(case.this),
             whens=tuple(lower(arm.this) for arm in arms),
             thens=tuple(lower(arm.args["true"]) for arm in arms),
-            default=lower(default) if default is not None else ir.NullLiteral(origin=self._origin(case)),
+            # A missing ELSE shares the CASE's origin, which marks it missing.
+            default=lower(default) if default is not None else ir.NullLiteral(origin=origin),
         )
         if id(case) not in self._sited_cases:
             self._sited_cases.add(id(case))
@@ -3355,7 +3357,7 @@ class IrParser:
 
     def _placed(self, node: Expr) -> Origin:
         """`node`'s Origin with where it is written, for a relation an
-        explanation points at (`rules/causes.py`)."""
+        explanation points at (`rules/causes`)."""
         return _placed(self._origin(node), node)
 
     def _origin(self, node: Expr, line: int | None = None) -> Origin:

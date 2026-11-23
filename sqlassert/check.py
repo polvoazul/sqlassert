@@ -128,39 +128,47 @@ def _evidence(path: str, assertion: AssertionReport) -> str | None:
     """The explanation of an UNKNOWN assertion: the walk to its Causes when
     there is one, else its Evidence."""
     if assertion.explanation is not None:
-        return "\n".join(_tree(path, assertion.explanation))
+        return "\n".join(step_lines(assertion.explanation, _in_file(path)))
     return assertion.evidence.explain() if assertion.evidence is not None else None
 
 
-def _tree(path: str, step: Step, depth: int = 0) -> list[str]:
+# Where an Origin is written, as a reader finds it (`path:line:column`), or None.
+type Placing = Callable[[Origin], str | None]
+
+
+def _in_file(path: str) -> Placing:
+    return lambda origin: f"{path}:{origin.span.line}:{origin.span.column}" if origin.span is not None else None
+
+
+def step_lines(step: Step, place: Placing, depth: int = 0) -> list[str]:
+    """A Step and the Steps under it, one per line, details indented below each."""
     indent = "  " * depth
-    lines = [indent + _step_line(path, step)]
+    lines = [indent + _step_line(step, place)]
     lines.extend(f"{indent}    {detail}" for detail in step.details)
     for inner in step.steps:
-        lines.extend(_tree(path, inner, depth + 1))
+        lines.extend(step_lines(inner, place, depth + 1))
     return lines
 
 
-def _step_line(path: str, step: Step) -> str:
-    """`path:line:column: text`, and `[tag] code` for a Cause."""
-    place = _step_place(path, step.origin)
+def causes_lines(causes: Iterable[Step], place: Placing) -> list[str]:
+    """Each Cause and its details, one per line."""
+    lines = []
+    for cause in causes:
+        lines.append(_step_line(cause, place))
+        lines.extend(f"    {detail}" for detail in cause.details)
+    return lines
+
+
+def _step_line(step: Step, place: Placing) -> str:
+    """`where: text`, and `[tag] code` for a Cause."""
+    where = place(step.origin) if step.origin is not None else None
     tagged = f"  [{step.tag}] {step.code}" if step.tag is not None else ""
-    return f"{place}: {step.text}{tagged}" if place else f"{step.text}{tagged}"
-
-
-def _step_place(path: str, origin: Origin | None) -> str | None:
-    if origin is None or origin.span is None:
-        return None
-    return f"{path}:{origin.span.line}:{origin.span.column}"
+    return f"{where}: {step.text}{tagged}" if where else f"{step.text}{tagged}"
 
 
 def cause_lines(finding: Finding) -> list[str]:
     """Each Cause of a Finding and its details, one per line."""
-    lines = []
-    for cause in finding.causes:
-        lines.append(_step_line(finding.path, cause))
-        lines.extend(f"    {detail}" for detail in cause.details)
-    return lines
+    return causes_lines(finding.causes, _in_file(finding.path))
 
 
 def check(path: str, sql: str, *, dialect: str = DEFAULT_DIALECT, ignore: Iterable[str] = ()) -> Checked:

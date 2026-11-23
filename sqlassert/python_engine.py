@@ -48,6 +48,7 @@ class Result[T]:
 
         def visit(result: Result, depth: int) -> None:
             indent = "  " * depth
+            result, names = _folded(result)
             if result in seen:
                 lines.append(f"{indent}see #{seen[result]}")
                 return
@@ -71,7 +72,7 @@ class Result[T]:
                 for origin in dict.fromkeys(locations)
             )
             suffix = f" — {sources}" if sources else ""
-            lines.append(f"{indent}#{seen[result]} {state}: {result.reason}{suffix}")
+            lines.append(f"{indent}#{seen[result]} {state}: {': '.join((*names, result.reason))}{suffix}")
             if folded and result.value is True:
                 return
             for premise in result.premises:
@@ -79,6 +80,24 @@ class Result[T]:
 
         visit(self, 0)
         return "\n".join(lines)
+
+
+def _folded(result: Result) -> tuple[Result, tuple[str, ...]]:
+    """The line a result is shown as: an analysis's own line (`claim`), or
+    "one of"/"each of" over a single premise, folds into that premise, and a
+    result into its one premise when that says the same thing about a
+    relation further down."""
+    names: list[str] = []
+    while len(result.premises) == 1:
+        premise = result.premises[0]
+        generic = result.reason in {"Each of these is needed", "One of these suffices"}
+        if result.kind == "claim" or generic or (premise.reason == result.reason and premise.value == result.value):
+            if result.kind == "claim" and result.reason not in names:
+                names.append(result.reason)  # The analysis's name stays on the line it folds into.
+            result = premise
+        else:
+            break
+    return result, tuple(names)
 
 
 def _cited(detail: str) -> str:
@@ -340,14 +359,10 @@ class Engine:
 
 
 def _explanation(property: Property) -> Step | None:
-    """Why an UNKNOWN Unique Set assertion is UNKNOWN, down to its Causes
-    (`rules/causes.py`); None for other Properties."""
-    from sqlassert.properties import NonNullUniqueSet, UniqueSet
-    from sqlassert.rules.causes import explain_unique_set
+    """Why an UNKNOWN assertion is UNKNOWN, down to its Causes (`rules/causes`)."""
+    from sqlassert.rules.causes import explain
 
-    if isinstance(property, UniqueSet):
-        return explain_unique_set(property.columns, isinstance(property, NonNullUniqueSet))
-    return None
+    return explain(property)
 
 
 def _unsupported_reached(program: ir.Program, property: Property) -> str | None:

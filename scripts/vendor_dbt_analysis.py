@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import asdict, replace
 from hashlib import sha256
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -32,6 +33,16 @@ OFFLINE_PROFILES = {
     "snowflake": {"type": "snowflake", "account": "offline", "user": "offline", "password": "offline",
                   "database": "offline", "warehouse": "offline", "schema": "offline"},
 }
+
+
+def _untyped_shape(column):
+    """The function or form of the expression an untyped join key is computed by."""
+    expression = column.scalar_expr.closed
+    if isinstance(expression, ir.Call):
+        return expression.function.name.upper()
+    text = getattr(expression, "description", None) or column.origin.detail
+    found = re.match(r"\s*([A-Za-z_][\w.]*)\s*\(", text) or re.search(r"(->>|->|::|\|\|)", text)
+    return found.group(1).upper() if found else type(expression).__name__
 
 
 def run_dbt(project, output, env, step, *options):
@@ -116,6 +127,9 @@ def join_statistics(models, dialect, analysis, ignored=frozenset(), *, intermedi
                                 site_entry["detail"] = unproved.detail
                             if unproved.construct is not None:
                                 site_entry["construct"] = unproved.construct
+                            elif unproved.untyped is not None:
+                                # The expression that loses the key's type: one shape is often behind many joins.
+                                site_entry["construct"] = _untyped_shape(unproved.untyped)
                         else:
                             site_entry["cardinality"] = {
                                 (True, True): "ONE_TO_ONE", (True, False): "MANY_TO_ONE", (False, True): "ONE_TO_MANY",

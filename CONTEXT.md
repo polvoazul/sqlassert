@@ -55,15 +55,20 @@ about the data: an `unconstrained` join is not shown to be many to many.
 _Avoid_: Many-to-many join (for `unconstrained`), failure reason
 
 **Cause**:
-Where an UNKNOWN Unique Set assertion is lost, found by following its columns
+Where an UNKNOWN assertion's Property is lost, found by following its columns
 from the asserted relation through the relations they pass through
-(`rules/causes.py`): a join that is not many-to-one (with its Unproved Join
-Reason), a UNION no asserted column separates, or a relation whose keys the
-columns miss (with its closest minimal keys and what each lacks). Tagged with
-who can act: `sql` (the query lets rows repeat as written), `declare` (a key
-the tables do not declare), `sqlassert` (a construct or comparison sqlassert
-does not see through). Read from the analyses the proof ran: never a Disproof,
-and it never changes an outcome.
+(`rules/causes`, one walk per question). For a Unique Set, a Functional
+Dependency or a Join Cardinality: a join that is not many-to-one in the
+direction needed (with its Unproved Join Reason), a UNION no asserted column
+separates, a computed column, or a relation whose keys the columns miss (with
+its closest minimal keys and what each lacks). For non-null columns: a Null
+Source. For Referential Coverage: the table with no Foreign Key, or the
+relation that breaks it. For an Enumerated Domain: the column with no domain,
+or the source that admits a value not listed. Tagged with who can act: `sql`
+(the query as written loses it), `declare` (a key, NOT NULL, Foreign Key or
+domain the tables do not declare), `sqlassert` (a construct or comparison
+sqlassert does not see through). Read from the analyses the proof ran: never
+a Disproof, and it never changes an outcome. Every UNKNOWN assertion has one.
 _Avoid_: Blame, root cause, error
 
 **Fan Trap**, **Chasm Trap**:
