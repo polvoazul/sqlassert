@@ -442,3 +442,39 @@ def test_foreign_key_causes(label: str, select: str, expected: list):
 def test_exactly_one_names_the_missing_foreign_key():
     sql = USERS + "SELECT u.id FROM users u\n/**ASSERT EXACTLY ONE**/ LEFT JOIN orgs o ON o.id = u.org_id"
     assert (4, "declare", "no-foreign-key", "users AS u: no known Foreign Key from users('org_id') to o('id') or orgs('id')") in causes(sql)
+
+
+# ENUM and EXHAUSTIVE -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(("label", "sql", "expected"), [
+    (
+        "a table column with no domain, where it is read",
+        USERS + "WITH x AS (SELECT id, status FROM users)\nSELECT id, status FROM x /**ASSERT ENUM(status IN ('a', 'b'))**/",
+        [(4, "declare", "not-enumerated", "users: 'status' is not enumerated")],
+    ),
+    (
+        "a computed value",
+        "CREATE TABLE t (id INTEGER, s VARCHAR);\nSELECT id, lower(s) AS k FROM t\n/**ASSERT ENUM(k IN ('a', 'b'))**/",
+        [(2, "sql", "computed-value", "LOWER(s): its values are not enumerated")],
+    ),
+    (
+        "values a CHECK and a literal admit",
+        "CREATE TABLE t (id INTEGER, s VARCHAR CHECK (s IN ('a', 'b', 'c')));\nSELECT id, coalesce(s, 'z') AS k FROM t\n/**ASSERT ENUM(k IN ('a', 'b'))**/",
+        [(2, "sql", "unlisted-value", "'k' may be 'c', 'z', which the ENUM does not list")],
+    ),
+    (
+        "a value a DECLARE ENUM admits that no WHEN lists",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, status VARCHAR);\nWITH o AS (SELECT * FROM orders\n"
+        "/**DECLARE ENUM(status IN ('new', 'paid', 'refunded'))**/)\nSELECT id,\n"
+        "/**ASSERT EXHAUSTIVE**/ CASE status WHEN 'new' THEN 1 WHEN 'paid' THEN 2 END AS s FROM o",
+        [(5, "sql", "unlisted-value", "status may be 'refunded', which no WHEN arm lists")],
+    ),
+])
+def test_domain_causes(label: str, sql: str, expected: list):
+    assert causes(sql) == expected, label
+
+
+def test_an_unlisted_value_names_where_it_comes_from():
+    sql = "CREATE TABLE t (id INTEGER, s VARCHAR CHECK (s IN ('a', 'b', 'c')));\nSELECT id, coalesce(s, 'z') AS k FROM t\n/**ASSERT ENUM(k IN ('a', 'b'))**/"
+    assert details(sql)[:2] == ["'c' comes from the CHECK on 's' in t", "'z' comes from the literal 'z'"]

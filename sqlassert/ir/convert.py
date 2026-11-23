@@ -2912,12 +2912,14 @@ class IrParser:
 
         arms = case.args.get("ifs") or ()
         default = case.args.get("default")
+        origin = self._placed(case)
         lowered = ir.SimpleCase(
-            origin=self._origin(case),
+            origin=origin,
             operand=lower(case.this),
             whens=tuple(lower(arm.this) for arm in arms),
             thens=tuple(lower(arm.args["true"]) for arm in arms),
-            default=lower(default) if default is not None else ir.NullLiteral(origin=self._origin(case)),
+            # A missing ELSE shares the CASE's origin, which marks it missing.
+            default=lower(default) if default is not None else ir.NullLiteral(origin=origin),
         )
         if id(case) not in self._sited_cases:
             self._sited_cases.add(id(case))
