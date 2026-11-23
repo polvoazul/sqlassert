@@ -527,9 +527,16 @@ A path is a file, a directory (every `*.sql` under it), or a glob (`**` crosses 
 Options:
 
 - `--format text|json|sarif|github`: `text` (default) is `path:line:column: severity code: message` plus a summary; `json` lists every assertion's outcome and every Finding with its span; `sarif` is a SARIF 2.1.0 log for GitHub code scanning; `github` prints `::error`/`::warning` workflow commands, which GitHub Actions shows as annotations on the marker.
-- `--explain`: print each `UNKNOWN` assertion's explanation (in `json` and `sarif` too). For a `UNIQUE` or `PRIMARY KEY`, it is the relations the columns pass through, each one line, down to the Causes; for any other marker, its evidence, a proved premise in one line.
+- `--explain`: print each `UNKNOWN` assertion's explanation (in `json` and `sarif` too): the relations its columns pass through, one line each, down to the Causes.
 
-An `UNKNOWN` `UNIQUE` or `PRIMARY KEY` lists its Causes under the finding, with or without `--explain`: each relation where the Unique Set is lost, at `path:line:column`, tagged with who can act (`[sql]`: the query lets rows repeat as written; `[declare]`: a key the tables do not declare; `[sqlassert]`: something sqlassert does not see through), with the columns it fixes there and the closest minimal keys they miss:
+Every `UNKNOWN` assertion lists its Causes under the finding, with or without `--explain`: where the Property is lost, at `path:line:column`, tagged with who can act (`[sql]`: the query as written loses it; `[declare]`: a key, `NOT NULL`, Foreign Key or domain the tables do not declare; `[sqlassert]`: something sqlassert does not see through). By marker:
+
+- `UNIQUE`, `PRIMARY KEY`, `DETERMINES`, and the join markers: a join that repeats rows (with why it is not many-to-one in that direction, or where its key's type is lost), a UNION no asserted column separates, a computed column, or a table, `GROUP BY` or `DISTINCT` whose keys the columns miss, with the closest minimal keys and what each lacks.
+- `NOT NULL` (and the `NULL` half of `PRIMARY KEY` and `EXACTLY ONE`): the join that pads the column, the nullable table column where it is read, a `CASE` with no `ELSE`, a `NULL` literal.
+- `FOREIGN KEY` (and `EXACTLY ONE`'s match): the table with no Foreign Key, where it is read; a relation that drops referenced rows; a computed referencing column.
+- `ENUM`, `EXHAUSTIVE`: the column with no domain, where it is read; or the values not listed, each with the literal, `CHECK` or `DECLARE ENUM` it comes from.
+
+A `UNIQUE` that a join and an undeclared key lose:
 
 ```console
 q.sql:61:1: error unproved-unique: /**ASSERT UNIQUE(transaction_id, account_id, is_card, user_id)**/ is not proved (UNKNOWN)

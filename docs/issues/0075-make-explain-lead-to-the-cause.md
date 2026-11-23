@@ -180,7 +180,7 @@ UNIQUE(transaction_id, account_id, is_card, user_id) on the final SELECT is UNKN
   instead of "Any alternative suffices" / "All premises required".
 - [x] Print each relation once by name, not its whole `CREATE TABLE` on
   every line that cites it.
-- [ ] For `untyped-key`, name where the type is lost: the column, its
+- [x] For `untyped-key`, name where the type is lost: the column, its
   expression, the relation and line (`_type_loss` walks down to it, then
   keeps only the label). Seen on a real project: 23 joins said `computed`,
   and all came down to two causes: `x::varchar` on the key columns (a cast
@@ -195,7 +195,7 @@ UNIQUE(transaction_id, account_id, is_card, user_id) on the final SELECT is UNKN
   result type the dialect fixes, naming the function, so a gap in
   `_result_type` shows where it is written instead of as an unknown type
   further down.
-- [ ] The dbt audit report gives, for each unproved join, the cause the
+- [x] The dbt audit report gives, for each unproved join, the cause the
   explanation names, grouped by cause, so one pattern behind many joins
   shows at a glance.
 - [x] Keep this case as a test: the explanation names lines 33 and 35, and
@@ -387,3 +387,33 @@ line. This is for whatever has no walk yet, and for `suggest --explain`.
 Order: 1 (with 2), then 2, 3, 6, 4, 5, 7, 8. Phase 1 fixes what already
 ships. Phases 2, 3 and 6 reuse its machinery. Phases 4 and 5 need walks of
 their own.
+
+## Plan done
+
+All eight phases, on branch `causes-everywhere`:
+
+- Phase 1: joins are direction-aware (`unproved_join(join, matched)`); a
+  many-to-one join sends the walk into its left input; GROUP BY, DISTINCT,
+  QUALIFY, set operations, selects, table functions, WHERE and CASE carry
+  their span; hidden keys show as their expression; EXCEPT ALL and INTERSECT
+  ALL follow their left input; a computed or window column is a Cause at the
+  select; UNNEST repeats its left rows; a table with no CREATE says so.
+- Phase 2: MANY TO ONE, ONE TO MANY, UNIQUE, ONE TO ONE start the walk at the
+  matched input; EXACTLY ONE lists its three halves.
+- Phase 3: NOT NULL and NOT NULL ELEMENTS read the Null Source evidence to its
+  leaves.
+- Phase 4: FOREIGN KEY reads the coverage evidence to its leaves; the
+  referenced side gets the Unique Set walk.
+- Phase 5: ENUM and EXHAUSTIVE name the column with no domain, or the values
+  not listed and where each comes from.
+- Phase 6: DETERMINES is the walk with the dependent column as its target.
+- Phase 7: the proof tree folds an analysis's line into its result.
+- Phase 8: dbt explanations lead with Causes on model lines; an untyped key
+  names where its type is lost; the audit groups untyped keys by shape.
+
+The `.sqltest` harness now fails an UNKNOWN assertion with no Cause, or a
+PROVED one with any: all 858 UNKNOWN assertions in the corpus have one.
+
+Still open: a set operation's location is its first input's first token,
+not the operator; the `scalar_typing` reason and `unknown-function` items
+above.
