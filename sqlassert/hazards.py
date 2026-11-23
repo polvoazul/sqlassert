@@ -83,8 +83,8 @@ from sqlglot import exp
 
 from sqlassert.diagnostics import quoted, quoted_all
 from sqlassert import ir
-from sqlassert.ir.convert import HIDDEN_GROUPING, _aggregates, _constant_partition_keys, _projection_star
-from sqlassert.rewrites import SuggestType, _syntax_at_sites
+from sqlassert.ir.convert import HIDDEN_GROUPING, IrConversionResult, _aggregates, _constant_partition_keys, _projection_star
+from sqlassert.rewrites import SuggestType
 from sqlassert.provenance import AttachmentSite
 from sqlassert.python_engine import Arena, Result
 from sqlassert.rules.value_typing import _identity_comparison, exact_comparison, scalar_typing
@@ -92,7 +92,7 @@ from sqlassert.rules.join_cardinality import _at_most_one_match, many_to_one_joi
 from sqlassert.properties import NonNullColumn, NonNullColumns, ReferentialCoverage
 from sqlassert.rules.exactly_one import _cross_equalities
 from sqlassert.rules.uniqueness import _closure, _reaches_row_identity, minimal_keys
-from sqlassert.sql_parse import ParsedProgram, assertion_span
+from sqlassert.sql_parse import assertion_span
 
 
 class Concern(Enum):
@@ -123,17 +123,15 @@ class Hazard:
 
 
 def hazards(
-    ast: ParsedProgram, program: ir.Program, arena: Arena,
-    wanted: Callable[[AttachmentSite], bool] = lambda site: True,
+    conversion: IrConversionResult, arena: Arena, wanted: Callable[[AttachmentSite], bool] = lambda site: True,
 ) -> list[Hazard]:
-    """Every Hazard in `program` at a site `wanted` accepts, in source order. `arena` must be active."""
-    syntax = _syntax_at_sites(ast)
+    """Every Hazard in `conversion`'s Program at a site `wanted` accepts, in source order. `arena` must be active."""
+    program, syntax = conversion.program, conversion.syntax
     compared: set[ir.ScalarExpr] = set()  # Comparisons already checked for a lossy comparison.
     reachable = set(program.nodes())
     found: list[Hazard] = []
     join_labels = {relation: site.label for site, relation in program.attachment_sites if isinstance(relation, ir.Join)}
     deduplicated = _deduplicated_joins(program)
-    sort_keys = dict(program.sort_keys)
 
     def select_hazards(site: AttachmentSite, relation: ir.RelationExpr | ir.SimpleCase, node: exp.Join | exp.Select | None) -> list[Hazard]:
         """The Hazards of the Select `node`, whose relation is `relation` and whose site is `site`."""
@@ -156,30 +154,30 @@ def hazards(
     for site, relation in program.attachment_sites:
         if not wanted(site):
             continue
-        node = syntax.get((site.offset, site.trailing))
+        node = syntax.get(site)
         aggregate = relation.input if isinstance(relation, ir.Limit) else relation
         if isinstance(relation, ir.Limit) and relation in reachable and isinstance(node, exp.Select):
-            found.extend(_arbitrary_limit(site, relation, sort_keys.get(site)))
+            found.extend(_arbitrary_limit(site, relation, conversion.sort_keys.get(site)))
         if isinstance(relation, ir.Join) and relation in reachable and not site.trailing:
             found.extend(_lossy_comparisons(site, relation.conjuncts, compared))
             if isinstance(node, exp.Join) and assertion_span(node) is None and relation not in deduplicated:
                 found.extend(_many_to_many(site, relation))
         if not isinstance(aggregate, ir.SetOperation):  # The Select at a set operation's end is its last operand: below.
             found.extend(select_hazards(site, relation, node))
-    for site, operand, operator in program.last_operands:
+    for site, operand, operator in conversion.last_operands:
         if wanted(site):
             found.extend(
                 replace(hazard, message=f"in the last operand of {operator}: {hazard.message}")
-                for hazard in select_hazards(site, operand, syntax.get((site.offset, True)))
+                for hazard in select_hazards(site, operand, syntax.get(site))
             )
-    for site, operation in program.set_operations:
+    for site, operation in conversion.set_operations:
         if operation in reachable and wanted(site) and operation.operator == "except":
             found.extend(_empty_except(site, operation, arena))
-    for site, mixed in program.mixed_cases:
+    for site, mixed in conversion.mixed_cases:
         if wanted(site):
             message = f"{mixed}: the engine casts the results to a common type, which may lose what told values apart; cast each result explicitly"
             found.append(Hazard(site, Concern.MIXED_CASE, message, Result(False, "The results of a CASE have different types")))
-    for site, join in program.scalar_subqueries:
+    for site, join in conversion.scalar_subqueries:
         if join in reachable and wanted(site):
             found.extend(_scalar_subquery(site, join))
     return sorted(found, key=lambda item: item.site.offset)

@@ -180,8 +180,8 @@ class Suggester:
         self._arena = self._session.__enter__()
         try:
             if not self.blocked:
-                self._rewrites = rewrites(self.ast, self.program, self._arena, self.dialect, wanted=self.sites)
-                self._hazards = hazards(self.ast, self.program, self._arena, wanted=self.sites)
+                self._rewrites = rewrites(self.ast, self.conversion, self._arena, self.dialect, wanted=self.sites)
+                self._hazards = hazards(self.conversion, self._arena, wanted=self.sites)
         except BaseException as error:
             self.__exit__(type(error), error, error.__traceback__)
             raise

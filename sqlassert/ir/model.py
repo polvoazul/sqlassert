@@ -777,30 +777,10 @@ class Program:
     # Every JOIN, Select Expression, and simple CASE a marker can attach to, with
     # the Join, the relation the Select produces, or the lowered CASE.
     attachment_sites: tuple[tuple[AttachmentSite, RelationExpr | SimpleCase], ...] = ()
-    # Each scalar subquery lowered as a join, with where its Select is written.
-    scalar_subqueries: tuple[tuple[AttachmentSite, Join], ...] = ()
-    # Each Select Expression's ORDER BY keys, at its trailing site, as columns
-    # of the stage it sorts: the input of a Project, else the Select's own
-    # relation. Empty with no ORDER BY; None when a key is an expression or a
-    # name that does not resolve to one column, and for DISTINCT ON, whose
-    # ORDER BY picks the rows it keeps.
-    sort_keys: tuple[tuple[AttachmentSite, tuple[OutputColumn, ...] | None], ...] = ()
-    # Each INTERSECT and EXCEPT, sited where its keyword follows its left
-    # input's last Select (no marker attaches there).
-    set_operations: tuple[tuple[AttachmentSite, SetOperation], ...] = ()
-    # Each unparenthesised last operand of a set operation, with the site of
-    # the whole query it ends (the operand has none of its own, so no marker
-    # reaches it) and the operator it is the last operand of (`UNION ALL`).
-    # Its select-level Hazards are reported there.
-    last_operands: tuple[tuple[AttachmentSite, RelationExpr, str], ...] = ()
     # Each node standing for a construct sqlassert does not support yet (an
     # opaque relation or value), with what it is: an assertion whose proof
     # reaches one says so when it stays UNKNOWN.
     unsupported: tuple[tuple[Node, str], ...] = ()
-    # Each CASE (or IF) whose results have different declared types, which
-    # the engine casts to a common type, sited on its Select Expression, with
-    # what it mixes (a Hazard).
-    mixed_cases: tuple[tuple[AttachmentSite, str], ...] = ()
     column_to_parent_relation_index: dict[OutputColumn, RelationExpr] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:

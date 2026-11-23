@@ -50,6 +50,7 @@ from sqlassert.diagnostics import quoted, quoted_all
 from sqlassert.edits import Edit, Source, apply_edits, unified_diff
 from sqlassert import ir
 from sqlassert.dialects import semantics
+from sqlassert.ir.convert import IrConversionResult
 from sqlassert.properties import ExactlyOneJoin, ManyToOneJoin, NonNullColumn, NonNullColumns, NonNullUniqueSet
 from sqlassert.rules.domain import _domain
 from sqlassert.rules.equality import _same_set_types
@@ -126,12 +127,12 @@ class Rewrite:
 
 
 def rewrites(
-    ast: ParsedProgram, program: ir.Program, arena: Arena, dialect: str,
+    ast: ParsedProgram, conversion: IrConversionResult, arena: Arena, dialect: str,
     wanted: Callable[[AttachmentSite], bool] = lambda site: True,
 ) -> list[Rewrite]:
-    """Every Rewrite for `program` at a site `wanted` accepts, in source
-    order. `arena` must be active."""
-    syntax = _syntax_at_sites(ast)
+    """Every Rewrite for `conversion`'s Program, lowered from `ast`, at a
+    site `wanted` accepts, in source order. `arena` must be active."""
+    program = conversion.program
     source = Source(ast.sql, ast.tokens)
     parents: dict[ir.RelationExpr, list[ir.RelationExpr]] = {}
     for relation in program.relations():
@@ -139,7 +140,6 @@ def rewrites(
             if isinstance(child, ir.RelationExpr):
                 parents.setdefault(child, []).append(relation)
     found: list[Rewrite] = []
-    sort_keys = dict(program.sort_keys)
     for site, relation in program.attachment_sites:
         if isinstance(relation, ir.SimpleCase) or not wanted(site):
             continue  # A CASE has nothing to rewrite yet.
@@ -147,7 +147,7 @@ def rewrites(
             # Unreachable: lowered inside a Select that is opaque as a whole.
             # (Every reachable relation but the root is some relation's input.)
             continue
-        node = syntax.get((site.offset, site.trailing))
+        node = conversion.syntax.get(site)
         limit = relation if isinstance(relation, ir.Limit) else None
         if isinstance(relation, ir.Limit):
             relation = relation.input
@@ -156,7 +156,7 @@ def rewrites(
             found.extend(_implied_where(arena, site, relation, program, node, source, dialect))
         if site.trailing and isinstance(node, exp.Select):
             one_row = _one_row_tail(site, relation, limit, node, source)
-            found.extend(one_row or _redundant_sort_keys(site, relation, node, sort_keys.get(site), dialect, source))
+            found.extend(one_row or _redundant_sort_keys(site, relation, node, conversion.sort_keys.get(site), dialect, source))
         match relation:
             case ir.Join() if isinstance(node, exp.Join):
                 same = _self_join(arena, site, relation, node, program, dialect, source)
@@ -175,7 +175,7 @@ def rewrites(
     found.extend(item for item in _unused_ctes(ast, source) if wanted(item.site))
     if semantics(dialect).set_operations_all:
         found.extend(
-            item for site, operation in program.set_operations
+            item for site, operation in conversion.set_operations
             if wanted(site) and (item := _set_operation_all(site, operation, source)) is not None
         )
     return sorted(found, key=lambda item: item.site.offset)
@@ -291,16 +291,6 @@ def _deleted_conjunct(
         return source.deletions([(first, following)])
     preceding = next(token for token in range(first - 1, conjuncts[index - 1][2], -1) if source.is_(token, TokenType.AND))
     return source.deletions([(preceding, last)])
-
-
-def _syntax_at_sites(ast: ParsedProgram) -> dict[tuple[int, bool], exp.Join | exp.Select]:
-    """Each Join and Select by its Attachment Site's (offset, trailing)."""
-    index: dict[tuple[int, bool], exp.Join | exp.Select] = {}
-    for node in _nodes(ast, exp.Join, exp.Select):
-        position = marker_position(node)
-        if position is not None:
-            index[(position[0], isinstance(node, exp.Select))] = node
-    return index
 
 
 def _join_start(node: exp.Join, source: Source) -> int | None:

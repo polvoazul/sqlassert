@@ -8,7 +8,7 @@ a fresh Alias, while all occurrences share one memoized NamedRelation.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Sequence, Set
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from functools import cache
 from typing import Literal, TypeGuard, assert_never
@@ -39,6 +39,32 @@ class IrConversionResult:
     knowledge: tuple[Property, ...]
     diagnostics: tuple[Diagnostic, ...] = ()
     warnings: tuple[Diagnostic, ...] = ()
+    # Below: what Hazards and Rewrites read to place their findings in the
+    # SQL, which the engine never needs.
+    # The Join or Select written at each Attachment Site of a JOIN or Select
+    # Expression; at a set operation's, the Select of its unparenthesised last
+    # operand, which ends there too (none for any other last operand).
+    syntax: Mapping[AttachmentSite, exp.Join | exp.Select] = field(default_factory=dict)
+    # Each scalar subquery lowered as a join, with where its Select is written.
+    scalar_subqueries: tuple[tuple[AttachmentSite, ir.Join], ...] = ()
+    # Each Select Expression's ORDER BY keys, by its trailing site, as columns
+    # of the stage it sorts: the input of a Project, else the Select's own
+    # relation. Empty with no ORDER BY; None when a key is an expression or a
+    # name that does not resolve to one column, and for DISTINCT ON, whose
+    # ORDER BY picks the rows it keeps. A set operation's sorts its whole result.
+    sort_keys: Mapping[AttachmentSite, tuple[ir.OutputColumn, ...] | None] = field(default_factory=dict)
+    # Each INTERSECT and EXCEPT, sited where its keyword follows its left
+    # input's last Select (no marker attaches there).
+    set_operations: tuple[tuple[AttachmentSite, ir.SetOperation], ...] = ()
+    # Each unparenthesised last operand of a set operation, with the site of
+    # the whole query it ends (the operand has none of its own, so no marker
+    # reaches it) and the operator it is the last operand of (`UNION ALL`).
+    # Its select-level Hazards are reported there.
+    last_operands: tuple[tuple[AttachmentSite, ir.RelationExpr, str], ...] = ()
+    # Each CASE (or IF) whose results have different declared types, which
+    # the engine casts to a common type, sited on its Select Expression, with
+    # what it mixes (a Hazard).
+    mixed_cases: tuple[tuple[AttachmentSite, str], ...] = ()
 
 
 @dataclass(eq=False)
@@ -142,6 +168,11 @@ class IrParser:
     _handled_cases: set[int] = field(default_factory=set)
     _reported_cycles: set[_Symbol] = field(default_factory=set)
     _attachment_sites: list[tuple[AttachmentSite, ir.RelationExpr | ir.SimpleCase]] = field(default_factory=list)
+    _syntax: dict[AttachmentSite, exp.Join | exp.Select] = field(default_factory=dict)
+    # A query that is the last operand of a set operation and ends where it
+    # does, by that offset, with its relation and the Select written there:
+    # it has no site of its own, and the set operation takes it once lowered.
+    _ending: dict[int, tuple[ir.RelationExpr, exp.Select | None]] = field(default_factory=dict)
     _sited_cases: set[int] = field(default_factory=set)
     _mixed_checked: set[int] = field(default_factory=set)
     _mixed_cases: list[tuple[AttachmentSite, str]] = field(default_factory=list)
@@ -156,7 +187,7 @@ class IrParser:
     _set_returning_values: dict[int, str] = field(default_factory=dict)
     _scalar_subqueries: list[tuple[AttachmentSite, ir.Join]] = field(default_factory=list)
     _sort_keys: dict[int, tuple[ir.OutputColumn, ...] | None] = field(default_factory=dict)
-    _site_sort_keys: list[tuple[AttachmentSite, tuple[ir.OutputColumn, ...] | None]] = field(default_factory=list)
+    _site_sort_keys: dict[AttachmentSite, tuple[ir.OutputColumn, ...] | None] = field(default_factory=dict)
     _set_operations: list[tuple[AttachmentSite, ir.SetOperation]] = field(default_factory=list)
     _last_operands: list[tuple[AttachmentSite, ir.RelationExpr, str]] = field(default_factory=list)
     _unsupported: list[tuple[ir.Node, str]] = field(default_factory=list)
@@ -251,16 +282,18 @@ class IrParser:
         warnings = [*self._undeclared_table_warnings(), *self._warnings, *self._composite_warnings()]
         program = ir.Program(
             named_relations=named_relations, root=root, assertions=tuple(self._assertions), declarations=tuple(self._declarations), attachment_sites=tuple(self._attachment_sites),
-            scalar_subqueries=tuple(self._scalar_subqueries), sort_keys=tuple(self._site_sort_keys),
-            set_operations=tuple(self._set_operations), last_operands=tuple(self._last_operands), unsupported=tuple(self._unsupported),
-            mixed_cases=tuple(self._mixed_cases),
+            unsupported=tuple(self._unsupported),
         )
         if self._orphan_joins:
             # A join inside a Named Relation first lowered under an opaque SELECT is still in the program.
             reachable = frozenset(program.nodes())
             orphans = tuple((join, construct) for join, construct in self._orphan_joins if join not in reachable)
             program = replace(program, unsupported=(*program.unsupported, *orphans))
-        return IrConversionResult(program, tuple(self._knowledge), tuple(self._diagnostics), tuple(dict.fromkeys(warnings)))
+        return IrConversionResult(
+            program, tuple(self._knowledge), tuple(self._diagnostics), tuple(dict.fromkeys(warnings)),
+            syntax=self._syntax, scalar_subqueries=tuple(self._scalar_subqueries), sort_keys=self._site_sort_keys,
+            set_operations=tuple(self._set_operations), last_operands=tuple(self._last_operands), mixed_cases=tuple(self._mixed_cases),
+        )
 
     def _undeclared_table_warnings(self) -> list[Diagnostic]:
         return [
@@ -620,38 +653,24 @@ class IrParser:
             if relation.operator != "union" and position is not None:
                 self._set_operations.append((AttachmentSite(relation.operator.upper(), position[1], position[0], True), relation))
             limited = self._lower_limit(relation, query)
-            # A marker after the last token of the query marks the whole of it,
-            # so the last operand, which ends there too, has no site of its own.
             self._register_column_markers(limited, query)
+            # The query ending here, if any, is the last operand (`_add_query_site`):
+            # its Hazards are reported at the site of the outermost query ending here.
             end = marker_position(query)
-            if end is not None:
-                ending = [other for site, other in self._attachment_sites if self._ends_at(site, end[0])]
-                self._attachment_sites = [(site, other) for site, other in self._attachment_sites if not self._ends_at(site, end[0])]
-                # The last operand's Hazards are reported at the site its
-                # query's end now belongs to: an operand already waiting at
-                # this end (the last of a nested right operand) moves with it.
-                whole = AttachmentSite(_select_label(query), end[1], end[0], True)
-                last, owner = right, relation  # Through INTERSECT, which binds first: `a UNION b INTERSECT c` ends with c.
-                while isinstance(last, ir.SetOperation):
-                    last, owner = last.right, last
+            operand, written = self._ending.pop(end[0], (None, None)) if end is not None else (None, None)
+            last, owner = right, relation  # Through INTERSECT, which binds first: `a UNION b INTERSECT c` ends with c.
+            while isinstance(last, ir.SetOperation):
+                last, owner = last.right, last
+            if end is not None and operand is last:
                 operator = owner.operator.upper() + ("" if owner.distinct else " ALL")
-                self._last_operands = [(whole if self._ends_at(site, end[0]) else site, operand, named) for site, operand, named in self._last_operands]
-                self._last_operands.extend((whole, other, operator) for other in ending if other is last)
-            self._add_attachment_site(query, _select_label(query), limited, trailing=True)
-            if end is not None:
-                # The ORDER BY after the last operand sorts the whole result:
-                # the last operand's own (none) must not stand for it.
-                self._site_sort_keys = [(site, keys) for site, keys in self._site_sort_keys if not self._ends_at(site, end[0])]
-                site = AttachmentSite(_select_label(query), end[1], end[0], True)
-                self._site_sort_keys.append((site, _set_operation_order(query, relation)))
+                whole = _ended_set_operation(query, end[0]) or query
+                self._last_operands.append((AttachmentSite(_select_label(whole), end[1], end[0], True), last, operator))
+            # The ORDER BY after the last operand sorts the whole result.
+            self._add_query_site(query, limited, written, _set_operation_order(query, relation))
             return limited
         if not isinstance(query, exp.Select):
             return None
         return self._lower_select(query)
-
-    @staticmethod
-    def _ends_at(site: AttachmentSite, offset: int) -> bool:
-        return site.trailing and site.offset == offset
 
     def _note_recursion_base(self, query: exp.SetOperation, base: ir.RelationExpr) -> None:
         """`query` is the body of a CTE or view being resolved: its left input,
@@ -775,11 +794,7 @@ class IrParser:
     def _finish_select(self, relation: ir.RelationExpr, select: exp.Select) -> ir.RelationExpr:
         relation = self._lower_limit(relation, select)
         self._register_column_markers(relation, select)
-        self._add_attachment_site(select, _select_label(select), relation, trailing=True)
-        position = marker_position(select)
-        if position is not None:
-            offset, line = position
-            self._site_sort_keys.append((AttachmentSite(_select_label(select), line, offset, True), self._sort_keys.get(id(select))))
+        self._add_query_site(select, relation, select, self._sort_keys.get(id(select)))
         return relation
 
     def _lower_limit(self, relation: ir.RelationExpr, query: exp.Query) -> ir.RelationExpr:
@@ -1231,7 +1246,7 @@ class IrParser:
             filtered = self._filtering_join(kept, other.relation, kind, predicate, origin)
             assert isinstance(filtered.relation, ir.Join)
             self._join_marker(join, filtered.relation)
-            self._add_attachment_site(join, _join_label(join, self.dialect), filtered.relation, trailing=False)
+            self._add_attachment_site(join, _join_label(join, self.dialect), filtered.relation)
             return filtered
         if _is_positional(join):
             # A FULL JOIN on row position: an opaque condition, as no column holds it.
@@ -1255,7 +1270,7 @@ class IrParser:
             for binding in left.bindings + right.bindings
         )
         self._join_marker(join, relation)
-        self._add_attachment_site(join, _join_label(join, self.dialect), relation, trailing=False)
+        self._add_attachment_site(join, _join_label(join, self.dialect), relation)
         lowered = _Lowered(relation, bindings)
         return self._merge_using(lowered, join, kind, len(left.bindings), origin) if join.args.get("using") else lowered
 
@@ -1507,7 +1522,7 @@ class IrParser:
         self, select: exp.Select, projections: list[Expr], bindings: tuple[_Binding, ...], relation: ir.RelationExpr
     ) -> tuple[ir.OutputColumn, ...] | None:
         """Each ORDER BY key as a column of the stage it sorts (see
-        `Program.sort_keys`): a selected column by its name or position, else
+        `IrConversionResult.sort_keys`): a selected column by its name or position, else
         the column a name binds, qualifier and schema included."""
         order = select.args.get("order")
         if order is None:
@@ -2929,7 +2944,7 @@ class IrParser:
         )
         if id(case) not in self._sited_cases:
             self._sited_cases.add(id(case))
-            self._add_attachment_site(case, f"CASE {case.this.sql(dialect=self.dialect)}", lowered, trailing=False)
+            self._add_attachment_site(case, f"CASE {case.this.sql(dialect=self.dialect)}", lowered)
         span = exhaustive_span(case)
         if span is not None and id(case) not in self._handled_cases:
             self._handled_cases.add(id(case))
@@ -3025,13 +3040,37 @@ class IrParser:
                 case _:
                     assert_never(kind)
 
-    def _add_attachment_site(
-        self, node: exp.Join | exp.Query | exp.Case, label: str, relation: ir.RelationExpr | ir.SimpleCase, *, trailing: bool
-    ) -> None:
+    def _add_attachment_site(self, node: exp.Join | exp.Case, label: str, relation: ir.Join | ir.SimpleCase) -> None:
+        """The site before a JOIN or simple CASE."""
         position = marker_position(node)
         if position is not None:
             offset, line = position
-            self._attachment_sites.append((AttachmentSite(label, line, offset, trailing), relation))
+            site = AttachmentSite(label, line, offset, False)
+            self._attachment_sites.append((site, relation))
+            if isinstance(node, exp.Join):
+                self._syntax[site] = node
+
+    def _add_query_site(
+        self, query: exp.Select | exp.SetOperation, relation: ir.RelationExpr, written: exp.Select | None,
+        sort_keys: tuple[ir.OutputColumn, ...] | None,
+    ) -> None:
+        """The site after the last token of `query`, with the Select written
+        there and its ORDER BY keys. A marker there marks the whole of the
+        set operation `query` is the last operand of, if it ends there too:
+        then `query` has no site of its own, and waits in `_ending` for the
+        set operation to take it."""
+        position = marker_position(query)
+        if position is None:
+            return
+        offset, line = position
+        if _ended_set_operation(query, offset) is not None:
+            self._ending[offset] = (relation, written)
+            return
+        site = AttachmentSite(_select_label(query), line, offset, True)
+        self._attachment_sites.append((site, relation))
+        if written is not None:
+            self._syntax[site] = written
+        self._site_sort_keys[site] = sort_keys
 
     def _link_marker_references(self) -> None:
         """Lower each Foreign Key marker's referenced relation, then state the
@@ -4332,6 +4371,20 @@ def _row_number_window(expression: Expr) -> exp.Window | None:
     while isinstance(expression, exp.Paren):
         expression = expression.this
     return expression if isinstance(expression, exp.Window) and isinstance(expression.this, exp.RowNumber) else None
+
+
+def _ended_set_operation(query: exp.Query, offset: int) -> exp.SetOperation | None:
+    """The outermost set operation that `query`, ending at `offset`, is the
+    last operand of (or the last operand of its last operand, ...) and that
+    ends there too. Parentheses cannot end there: they are only passed
+    through where INTERSECT, binding first, is regrouped in them."""
+    found, node = None, query
+    while isinstance(node.parent, exp.SetOperation | exp.Subquery):
+        node = node.parent
+        position = marker_position(node)
+        if isinstance(node, exp.SetOperation) and position is not None and position[0] == offset:
+            found = node
+    return found
 
 
 def _last_select(query: Expr) -> exp.Select | None:
