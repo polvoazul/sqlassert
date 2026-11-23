@@ -373,3 +373,27 @@ def test_exactly_one_names_a_nullable_left_column():
 def test_null_elements_name_the_column_to_declare():
     sql = "CREATE TABLE events (id INTEGER, tags VARCHAR[]);\nSELECT id, tags FROM events\n/**ASSERT NOT NULL ELEMENTS(tags)**/"
     assert causes(sql) == [(2, "declare", "nullable-elements", "events: 'tags' may hold a NULL element")]
+
+
+# DETERMINES --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("label", "select", "expected"), [
+    (
+        "through a join that is not many-to-one",
+        "WITH x AS (SELECT u.id, e.email FROM users u\nJOIN emails e ON e.user_id = u.id)\nSELECT * FROM x /**ASSERT DETERMINES(id -> email)**/",
+        [(5, "declare", "no-unique-set (undeclared-key)", "JOIN emails AS e ON e.user_id = u.id is not many-to-one")],
+    ),
+    (
+        "a table column the determinant is no key of",
+        "SELECT status, email FROM users\n/**ASSERT DETERMINES(status -> email)**/",
+        [(4, "sql", "missing-key-columns", "users: (status) is not a key")],
+    ),
+    (
+        "an aggregate over groups the determinant does not fix",
+        "SELECT org_id, count(*) AS n FROM users\nGROUP BY org_id, status /**ASSERT DETERMINES(org_id -> n)**/",
+        [(5, "sql", "missing-key-columns", "GROUP BY org_id, status: (org_id) is not a key")],
+    ),
+])
+def test_determines_walks_to_where_the_value_is_lost(label: str, select: str, expected: list):
+    assert causes(USERS + select) == expected, label

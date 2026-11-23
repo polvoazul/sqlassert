@@ -90,7 +90,81 @@ def explain_unique_set(columns: frozenset[ir.OutputColumn], non_null: bool) -> S
 
 
 def explain_dependency(determinant: frozenset[ir.OutputColumn], dependent: frozenset[ir.OutputColumn]) -> Step | None:
+    """Why `determinant` is not proved to determine `dependent`: for each
+    dependent column the closure misses, the walk down to where its value is
+    no longer fixed by the determinant's."""
+    program = current_arena().program
+    relation = program.relation_of(determinant | dependent)
+    if relation is None:
+        return None
+    place = asserted_place(relation)
+    closure = _closure(relation, frozenset(determinant), frozenset(determinant))
+    missed = [column for column in relation.output_columns if column in dependent and column not in closure.value.columns]
+    steps = tuple(step for column in missed for step in walk_dependent(closure, column, place))
+    top = Step(f"{place.subject}: {names(column for column in relation.output_columns if column in determinant)} does not determine "
+               f"{names(missed)}", False, None, steps=steps)
+    return top if top.causes() else None
+
+
+def walk_dependent(closure: Result[Closure], target: ir.OutputColumn, place: _Place) -> tuple[Step, ...]:
+    """Why the closure does not reach `target`, a column of its relation: the
+    walk follows the input columns its value comes from, to the relation
+    whose rows the determinant does not fix (where the Unique Set walk takes
+    over) or the expression that loses it."""
+    relation = closure.value.relation.closed
+    place = own_place(relation, place)
+    if target in closure.value.columns:
+        return ()
+    match relation:
+        case ir.Alias(source=source) | ir.NamedRelation(body=ir.RelationExpr() as source) | ir.Filter(input=source) | ir.Limit(input=source) | ir.Join(kind="semi" | "anti", left=source):
+            return _follow_value(closure, target, source, place)
+        case ir.Project(input=source):
+            if target not in _one_to_one(relation, source) and not isinstance(target.scalar_expr, ir.ColumnRef):
+                read = ir.determinants(target.scalar_expr)
+                if read is None:
+                    return (computed_column(target, _Place(place.subject, _spanned(relation.origin, place))),)
+            return _follow_value(closure, target, source, place)
+        case ir.Join():
+            side = join_side(relation, target)
+            if side is None:
+                return (_keys(closure, relation, place),)
+            matched, source = side
+            inner = _input(closure, source)
+            if inner is None or RowIdentity(source) in closure.value.columns:
+                return _follow_value(closure, target, source, place)
+            reads = _upstream(target, source)
+            below = tuple(step for column in reads for step in walk_dependent(inner, column, side_place(source, relation)))
+            if matched == "right" and not many_to_one_join(relation).value:
+                return (join_cause(relation, "right", below),)
+            return below
+        case _:
+            # A table, a GROUP BY, a DISTINCT, a set operation: the row decides the value.
+            return walk_unique(closure, place)
+
+
+def join_side(join: ir.Join, column: ir.OutputColumn) -> tuple[Side, ir.RelationExpr] | None:
+    """The input a join's output column comes from."""
+    if not isinstance(column.scalar_expr, ir.ColumnRef):
+        return None
+    source = column.scalar_expr.column
+    if source in join.left.output_columns:
+        return "left", join.left
+    if source in join.right.output_columns:
+        return "right", join.right
     return None
+
+
+def _follow_value(closure: Result[Closure], target: ir.OutputColumn, source: ir.RelationExpr, place: _Place) -> tuple[Step, ...]:
+    inner = _input(closure, source)
+    if inner is None:
+        return (Step(f"{place.subject}: sqlassert does not follow {quoted(target.name)} into it", False, place.origin, "sqlassert", "not-followed"),)
+    return tuple(step for column in _upstream(target, source) for step in walk_dependent(inner, column, place))
+
+
+def _upstream(target: ir.OutputColumn, source: ir.RelationExpr) -> tuple[ir.OutputColumn, ...]:
+    """The columns of `source` that `target`'s value is computed from."""
+    read = ir.determinants(target.scalar_expr) or ()
+    return tuple(column for column in read if column in source.output_columns)
 
 
 def asserted_place(relation: ir.RelationExpr) -> _Place:
