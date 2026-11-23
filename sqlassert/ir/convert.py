@@ -624,6 +624,7 @@ class IrParser:
             left = self._lower_arm(query.this)
             self._note_recursion_base(query, left)
             right = self._lower_arm(query.expression)
+            arm = right  # As lowered: BY NAME may read it through a reordering projection.
             origin = self._origin(query)
             unpaired, construct = False, None
             if query.args.get("by_name"):
@@ -658,7 +659,7 @@ class IrParser:
             # its Hazards are reported at the site of the outermost query ending here.
             end = marker_position(query)
             operand, written = self._ending.pop(end[0], (None, None)) if end is not None else (None, None)
-            last, owner = right, relation  # Through INTERSECT, which binds first: `a UNION b INTERSECT c` ends with c.
+            last, owner = arm, relation  # Through INTERSECT, which binds first: `a UNION b INTERSECT c` ends with c.
             while isinstance(last, ir.SetOperation):
                 last, owner = last.right, last
             if end is not None and operand is last:

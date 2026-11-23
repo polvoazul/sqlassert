@@ -791,6 +791,20 @@ def test_the_last_operand_hazard_names_the_operator_and_keeps_the_hazards_own_me
     assert hazard.site.trailing
 
 
+@pytest.mark.parametrize("operand", [
+    "SELECT id, w, v FROM t WHERE id IS NULL",
+    # Columns in another order: BY NAME reads the operand through a reordering projection.
+    "SELECT v, id, w FROM t WHERE id IS NULL",
+    # A column the left lacks: the left is read with it NULL, the operand as is.
+    "SELECT id, w, v, d FROM t WHERE id IS NULL",
+])
+@pytest.mark.parametrize("operator", ["UNION", "UNION ALL"])
+def test_a_by_name_last_operand_reports_its_hazards_whatever_its_column_order(operand: str, operator: str):
+    found = last_operand_hazards(f"{LEFT} {operator} BY NAME {operand}", operator)
+
+    assert Concern.ALWAYS_EMPTY in [hazard.concern for hazard in found]
+
+
 def test_an_intersect_all_operand_says_all():
     assert last_operand_hazards(f"{LEFT} INTERSECT ALL {EMPTY}", "INTERSECT ALL")
 
