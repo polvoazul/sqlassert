@@ -1575,7 +1575,7 @@ class IrParser:
             return lowered
         before = lowered.relation.output_columns
         lowered, carried = self._join_scalar_subqueries(lowered, remaining)
-        origin = self._origin(where)
+        origin = self._placed(where)
         output_columns = _pass_output_columns(lowered.relation.output_columns, origin)
         remapped = {source: output for source, output in zip(lowered.relation.output_columns, output_columns)}
         complete = lowered.relation.is_schema_complete

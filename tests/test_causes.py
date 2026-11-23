@@ -397,3 +397,48 @@ def test_null_elements_name_the_column_to_declare():
 ])
 def test_determines_walks_to_where_the_value_is_lost(label: str, select: str, expected: list):
     assert causes(USERS + select) == expected, label
+
+
+# FOREIGN KEY -------------------------------------------------------------------
+
+KEYED_USERS = (
+    "CREATE TABLE orgs (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, region VARCHAR);\n"
+    "CREATE TABLE users (id INTEGER PRIMARY KEY, org_id INTEGER REFERENCES orgs(id), status VARCHAR);\n"
+)
+
+
+@pytest.mark.parametrize(("label", "select", "expected"), [
+    (
+        "a table with no Foreign Key, where it is read",
+        "CREATE TABLE plain (id INTEGER, org_id INTEGER);\nSELECT p.id, p.org_id FROM plain p\n/**ASSERT FOREIGN KEY(org_id) REFERENCES orgs(id)**/",
+        [(4, "declare", "no-foreign-key", "plain AS p: no known Foreign Key from plain('org_id') to orgs('id')")],
+    ),
+    (
+        "a referenced relation that drops rows",
+        "WITH o AS (SELECT * FROM orgs\nWHERE region = 'eu')\nSELECT u.id, u.org_id FROM users u /**ASSERT FOREIGN KEY(org_id) REFERENCES o(id)**/",
+        [
+            (5, "declare", "no-foreign-key", "users AS u: no known Foreign Key from users('org_id') to o('id'); these columns reference orgs('id')"),
+            (4, "sql", "narrowed-reference", "WHERE region = 'eu' may drop referenced rows"),
+        ],
+    ),
+    (
+        "a computed referencing column",
+        "SELECT u.id, u.org_id + 0 AS k FROM users u\n/**ASSERT FOREIGN KEY(k) REFERENCES orgs(id)**/",
+        [(3, "sql", "not-passed-through", "'k' = u.org_id + 0 is computed, so no Foreign Key carries over to it")],
+    ),
+    (
+        "a referenced set that is not a Unique Set",
+        "SELECT u.id, u.org_id FROM users u\n/**ASSERT FOREIGN KEY(org_id) REFERENCES orgs(name)**/",
+        [
+            (3, "declare", "no-foreign-key", "users AS u: no known Foreign Key from users('org_id') to orgs('name'); these columns reference orgs('id')"),
+            (None, "sql", "missing-key-columns", "orgs: (name) is not a key"),
+        ],
+    ),
+])
+def test_foreign_key_causes(label: str, select: str, expected: list):
+    assert causes(KEYED_USERS + select) == expected, label
+
+
+def test_exactly_one_names_the_missing_foreign_key():
+    sql = USERS + "SELECT u.id FROM users u\n/**ASSERT EXACTLY ONE**/ LEFT JOIN orgs o ON o.id = u.org_id"
+    assert (4, "declare", "no-foreign-key", "users AS u: no known Foreign Key from users('org_id') to o('id') or orgs('id')") in causes(sql)

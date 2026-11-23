@@ -171,6 +171,8 @@ def asserted_place(relation: ir.RelationExpr) -> _Place:
     """The relation a marker asserts about, named by its Attachment Site."""
     program = current_arena().program
     label = next((site.label for site, node in program.attachment_sites if node is relation), None)
+    if label is None and isinstance(relation, ir.NamedRelation | ir.Alias):
+        return own_place(relation, _Place(relation.name))
     return _Place("the final SELECT" if label in (None, "Root Select") else label, relation.origin if relation.origin.span else None)
 
 
