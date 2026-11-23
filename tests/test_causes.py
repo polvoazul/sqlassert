@@ -478,3 +478,12 @@ def test_domain_causes(label: str, sql: str, expected: list):
 def test_an_unlisted_value_names_where_it_comes_from():
     sql = "CREATE TABLE t (id INTEGER, s VARCHAR CHECK (s IN ('a', 'b', 'c')));\nSELECT id, coalesce(s, 'z') AS k FROM t\n/**ASSERT ENUM(k IN ('a', 'b'))**/"
     assert details(sql)[:2] == ["'c' comes from the CHECK on 's' in t", "'z' comes from the literal 'z'"]
+
+
+def test_an_untyped_key_names_where_its_type_is_lost():
+    sql = (
+        "CREATE TABLE a (id INTEGER PRIMARY KEY, doc JSON);\nCREATE TABLE b (code VARCHAR PRIMARY KEY);\n"
+        "SELECT s.id FROM (SELECT id, json_extract(doc, '$.c') AS code FROM a) AS s\nJOIN b ON b.code = s.code\n/**ASSERT UNIQUE(id)**/"
+    )
+    assert causes(sql) == [(4, "sqlassert", "untyped-key (computed)", "JOIN b ON b.code = s.code is not many-to-one")]
+    assert details(sql) == ["'code' = doc -> '$.c' (line 3) has no type sqlassert knows"]

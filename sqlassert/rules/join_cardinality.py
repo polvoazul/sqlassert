@@ -186,6 +186,8 @@ class UnprovedJoin:
     reason: UnprovedReason
     detail: TypeLoss | NoUniqueSet | None = None
     construct: str | None = None
+    # For `untyped-key`, the column where the type is lost.
+    untyped: ir.OutputColumn | None = field(default=None, compare=False)
 
 
 def unproved_join(join: ir.Join, matched: Side | None = None) -> UnprovedJoin | None:
@@ -224,7 +226,8 @@ def unproved_join(join: ir.Join, matched: Side | None = None) -> UnprovedJoin | 
         if isinstance(first, ir.ColumnRef) and isinstance(second, ir.ColumnRef) and not fixes(first, second).value:
             for column in (first.column, second.column):
                 if (loss := _type_loss(column)) is not None:
-                    return UnprovedJoin("untyped-key", loss[0], _unsupported_under(loss[1]) if loss[0] == "opaque-relation" else None)
+                    construct = _unsupported_under(loss[1]) if loss[0] == "opaque-relation" else None
+                    return UnprovedJoin("untyped-key", loss[0], construct, loss[2])
             return UnprovedJoin("untyped-key", "type-mismatch")
     if all(not isinstance(first, ir.ColumnRef | ir.Constant) or not isinstance(second, ir.ColumnRef | ir.Constant) for first, second, _ in pairs) and not any(
         _bound_columns(join, side).value.columns for side in directions
@@ -322,7 +325,7 @@ def _operand(join: ir.Join, expression: ir.ScalarExpr) -> _Operand:
             return "both"
 
 
-def _type_loss(column: ir.OutputColumn) -> tuple[TypeLoss, ir.RelationExpr] | None:
+def _type_loss(column: ir.OutputColumn) -> tuple[TypeLoss, ir.RelationExpr, ir.OutputColumn] | None:
     """Where `column` loses the type equality needs to bind it, following
     plain column references (and set operation arms, only the base case's for a
     recursive CTE, and a recursive reference's base case) down to the first column that is not one: `table` for a table column with no declared
@@ -333,7 +336,7 @@ def _type_loss(column: ir.OutputColumn) -> tuple[TypeLoss, ir.RelationExpr] | No
     if isinstance(relation, ir.SetOperation):
         arms = relation.arms(column)
         if arms is None:
-            return "set-operation", relation
+            return "set-operation", relation, column
         return _type_loss(arms[0]) if relation.recursive else _type_loss(arms[0]) or _type_loss(arms[1])
     if isinstance(relation, ir.RecursiveRelation) and relation.typed_by and (base := relation.typed_by[relation.output_columns.index(column)]):
         return _type_loss(base)
@@ -343,11 +346,11 @@ def _type_loss(column: ir.OutputColumn) -> tuple[TypeLoss, ir.RelationExpr] | No
     typed = _comparison_type(column).value is not None
     if isinstance(relation, ir.NamedRelation) and relation.role is ir.RelationRole.TABLE:
         # A declared type that does not compare by identity is the type, not a loss.
-        return None if typed else ("table", relation)
+        return None if typed else ("table", relation, column)
     if typed and _identity_comparison(column).value:
         return None
     if isinstance(relation, ir.ValuesList):
-        return "values", relation
+        return "values", relation, column
     if isinstance(relation, ir.OpaqueRelation) or isinstance(column.scalar_expr, ir.OpaqueExpression):
-        return "opaque-relation", relation
-    return "computed", relation
+        return "opaque-relation", relation, column
+    return "computed", relation, column

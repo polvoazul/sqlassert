@@ -694,3 +694,9 @@ def test_build_and_test_analyze_the_forwarded_target_path(copy_project, monkeypa
     assert main([command, str(project), "--", "--target-path", "alternate"]) == 1
     assert "UNKNOWN /**ASSERT NOT NULL(first_name)**/" in capsys.readouterr().out
     assert [call[0] for call in calls] == ["compile", command]
+
+
+def test_an_unknown_markers_explanation_leads_with_its_causes_on_model_lines(report):
+    marker = next(m for m in report.markers if m.model == "customers" and "MANY TO ONE" in m.marker)
+    first = marker.explanation.splitlines()[0]
+    assert first.startswith("line 11: LEFT JOIN orders ON orders.customer_id = customers.customer_id is not many-to-one"), first

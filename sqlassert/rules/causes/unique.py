@@ -44,6 +44,8 @@ from sqlassert.rules.uniqueness import _closure, _definite, _distinct_tags, _fun
 _JOIN_TAGS: dict[str, CauseTag] = {
     "unsupported": "sqlassert", "unresolved-key": "sqlassert", "untyped-key": "sqlassert", "expression-key": "sqlassert",
     "unconstrained": "sql", "partial-key": "sql", "undeclared-key": "declare",
+    # An untyped key from a table with no declared type: declaring the table fixes it.
+    "table": "declare",
 }
 
 # Codes of a relation's own key gap: folded into the join that matches it.
@@ -344,19 +346,43 @@ def join_cause(join: ir.Join, matched: Side, side: tuple[Step, ...]) -> Step:
         return Step(f"{subject}: its padded rows cannot be told apart", False, join.origin, "sqlassert", "padded-rows", steps=side)
     details: list[str] = []
     nested: list[Step] = []
-    for step in side:
+    # An ON that binds no column of the input: its keys are beside the point.
+    binds = reason.reason not in {"unsupported", "unconstrained", "unresolved-key", "untyped-key", "expression-key"}
+    for step in side if binds else ():
         if step.tag is not None and not step.steps and step.code in _KEY_GAPS:
             details.extend((step.text, *step.details))
         elif not step.proved:
             nested.append(step)
     if reason.construct is not None:
         details.append(f"{reason.construct} is not supported by sqlassert yet")
+    if reason.untyped is not None:
+        details.append(_type_lost(reason.untyped, reason.detail))
     code = reason.reason if reason.detail is None else f"{reason.reason} ({reason.detail})"
     # A key the matched input lacks because of something below it: that is the Cause.
     deferred = reason.reason == "no-unique-set" and any(step.causes() for step in nested)
     tag = None if deferred else _JOIN_TAGS.get(reason.detail or "", _JOIN_TAGS.get(reason.reason, "sql"))
     verb = "is not many-to-one" if matched == "right" else "is not one-to-many"
     return Step(f"{subject} {verb}", False, join.origin, tag, code if tag is not None else None, tuple(details), tuple(nested))
+
+
+def _type_lost(column: ir.OutputColumn, loss: str | None) -> str:
+    """Where a join key's type is lost, for an `untyped-key` join."""
+    owner = current_arena().program.column_to_parent_relation_index.get(column)
+    where = f" (line {column.origin.line})" if column.origin.line else ""
+    match loss:
+        case "table":
+            name = owner.name if isinstance(owner, ir.NamedRelation) else "its table"
+            return f"{quoted(column.name)} has no type: {name} is not declared with CREATE TABLE, or not in the catalog"
+        case "computed":
+            return f"{quoted(column.name)} = {brief(column.origin.detail.rsplit(' AS ', 1)[0])}{where} has no type sqlassert knows"
+        case "values":
+            return f"{quoted(column.name)} of a VALUES list{where} has no type that compares by identity"
+        case "set-operation":
+            return f"{quoted(column.name)} of a set operation{where} pairs inputs whose types are not known to agree"
+        case "opaque-relation":
+            return f"{quoted(column.name)} comes from a relation sqlassert does not model"
+        case _:
+            return f"{quoted(column.name)} does not compare with the other key without a lossy coercion"
 
 
 def side_place(side: ir.RelationExpr, join: ir.Join) -> _Place:

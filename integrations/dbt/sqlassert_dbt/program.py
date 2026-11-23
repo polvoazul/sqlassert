@@ -39,13 +39,14 @@ from sqlassert.edits import unified_diff
 from sqlassert.rewrites import Rewrite, SuggestType
 from sqlassert.ir.convert import IrConversionResult, IrParser
 from sqlassert.ir.model import LiteralValue
-from sqlassert.provenance import AttachmentSite
+from sqlassert.check import causes_lines, step_lines
+from sqlassert.provenance import AttachmentSite, Origin
 from sqlassert.properties import (
     EnumeratedDomain, ForeignKey, NonNullColumn, NonNullColumns, NonNullUniqueSet, Property, ReferentialCoverage,
     UniqueSet,
 )
 from sqlassert.python_engine import Engine
-from sqlassert.reporting import Outcome, Report
+from sqlassert.reporting import AssertionReport, Outcome, Report
 from sqlassert.rules.domain import _domain
 from sqlassert.rules.value_typing import _binary_text, _comparison_type, _identity_comparison
 from sqlassert.rules.uniqueness import minimal_keys
@@ -968,10 +969,27 @@ def _markers(report: Report, statement: Statement) -> tuple[MarkerResult, ...]:
         on_line = [m.start() for m in _marker_shapes(body.text) if start <= m.start() < end]
         found.append(MarkerResult(
             line, raw_line_of(body, line, offset), on_line.index(offset) if offset in on_line else 0,
-            _marker_at(body, offset), assertion.outcome,
-            assertion.evidence.explain() if assertion.evidence is not None else "",
+            _marker_at(body, offset), assertion.outcome, _explained(assertion, statement),
         ))
     return tuple(found)
+
+
+def _explained(assertion: AssertionReport, statement: Statement | None) -> str:
+    """An assertion's Causes, then the walk to them; its Evidence when it has
+    no Cause (a PROVED one). A Cause in `statement` is placed by the model
+    file's line it was rendered from; one elsewhere is named only."""
+    explanation = assertion.explanation
+    if explanation is None:
+        return assertion.evidence.explain() if assertion.evidence is not None else ""
+
+    def place(origin: Origin) -> str | None:
+        # The model file's line: rendering may move columns, so none is given.
+        if statement is None or origin.span is None or (local := statement.local(origin.span.line)) is None:
+            return None
+        raw = raw_line_of(statement.body, local, _line_start(statement.body, local) + origin.span.column - 1)
+        return f"line {raw}" if raw is not None else None
+
+    return "\n".join((*causes_lines(explanation.causes(), place), *step_lines(explanation, place)))
 
 
 def _problems(
@@ -1031,8 +1049,7 @@ def _tests(report: Report, tested: Mapping[int, Expectation]) -> dict[str, TestR
     for assertion in report.assertions:
         expectation = tested.get(assertion.origin.line or 0)
         if expectation is not None:
-            explanation = assertion.evidence.explain() if assertion.evidence is not None else ""
-            results[expectation.unique_id] = TestResult(assertion.outcome is Outcome.PROVED, explanation)
+            results[expectation.unique_id] = TestResult(assertion.outcome is Outcome.PROVED, _explained(assertion, None))
     for diagnostic in (*report.diagnostics, *report.warnings):
         line = diagnostic.origin.line if diagnostic.origin is not None else None
         expectation = tested.get(line or 0)

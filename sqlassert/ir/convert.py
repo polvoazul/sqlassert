@@ -2012,7 +2012,7 @@ class IrParser:
             finally:
                 for key in values:
                     del self._grouped_values[key]
-            selected.append(ir.OutputColumn(origin=self._origin(item), name=item.alias_or_name, scalar_expr=value))
+            selected.append(ir.OutputColumn(origin=self._placed(item), name=item.alias_or_name, scalar_expr=value))
         return ir.Project(origin=origin, output_columns=tuple(selected), is_schema_complete=True, input=relation)
 
     def _lower_having(self, aggregate: ir.Aggregate, items: list[Expr], having: exp.Having) -> ir.Filter:
@@ -2277,7 +2277,7 @@ class IrParser:
         whether it is a projected item or a grouping key. Only the declared
         SQL type of a CAST, window or fixed-result call is recorded, for the
         hazards that compare declared types (`_declared_type`)."""
-        column = ir.OutputColumn(origin=self._origin(item), name=item.alias_or_name, scalar_expr=value)
+        column = ir.OutputColumn(origin=self._placed(item), name=item.alias_or_name, scalar_expr=value)
         while isinstance(expression, exp.Paren):
             expression = expression.this
         kind: exp.DataType | None = None
@@ -2418,7 +2418,7 @@ class IrParser:
                 # A grouping key is typed like a projected item: `_output_column`.
                 output_columns.append(self._output_column(item, expression, lowered))
             else:
-                output_columns.append(ir.OutputColumn(origin=self._origin(item), name=item.alias_or_name, scalar_expr=lowered))
+                output_columns.append(ir.OutputColumn(origin=self._placed(item), name=item.alias_or_name, scalar_expr=lowered))
         return tuple(output_columns)
 
     def _lower_grouped(
