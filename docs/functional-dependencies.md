@@ -615,12 +615,12 @@ about one relation's rows at a time.
   Unique Set: rows with a NULL determinant are exempt, and dependents compare
   NULL as equal to NULL. A strict (null-equal) form would need its own name
   and marker.
-- **`RelationFacts` reports minimal keys only.** `suggest` already reports
-  minimal sets, and a superset of a reported key is unique anyway
-  (`is_unique` answers for it). Keys are enumerated smallest first up to three
-  columns; when none is that small, one minimal key found by shrinking all the
-  columns is reported, so a relation whose only keys are wider than three
-  columns lists one of them.
+- **Key enumeration lists minimal keys only** (`minimal_keys`, behind the
+  dbt plugin's added tests and the join Hazards): a superset of a listed key
+  is unique anyway. Keys are enumerated smallest first up to three columns;
+  when none is that small, one minimal key found by shrinking all the columns
+  is listed, so a relation whose only keys are wider than three columns lists
+  one of them.
 - **Assertions from optimizer preconditions** (literature-notes.md): redundant
   `DISTINCT`, redundant `GROUP BY` columns, join elimination, single-valued
   scalar subquery. Each is one closure query.

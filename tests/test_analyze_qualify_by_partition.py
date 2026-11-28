@@ -177,17 +177,16 @@ def test_a_where_clause_before_qualify_does_not_block_the_proof(orders_and_custo
     assert report.proved
 
 
-def test_a_qualify_by_partition_view_reports_its_own_unique_set():
+def test_a_qualify_by_partition_view_has_its_own_unique_set():
     report = analyze(
         """
         CREATE TABLE orders (customer_id INTEGER, order_id INTEGER, amount INTEGER);
         CREATE VIEW latest_order AS
             SELECT customer_id, order_id, amount
             FROM orders
-            QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_id DESC) = 1;
-
-        SELECT * FROM latest_order
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_id DESC) = 1
+            /**ASSERT UNIQUE(customer_id)**/;
         """
     )
 
-    assert report.facts.unique_sets("latest_order") == (("customer_id",),)
+    assert report.proved

@@ -613,10 +613,6 @@ class NamedRelation(RelationExpr):
     role: RelationRole
     body: RelationExpr | None = None
 
-    @property
-    def report_name(self) -> str:
-        return f"CTE_{self.name}" if self.role is RelationRole.CTE else self.name
-
 
 class Alias(RelationExpr):
     """One occurrence of a relation expression in a query scope."""

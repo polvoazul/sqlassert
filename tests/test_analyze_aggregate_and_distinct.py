@@ -249,19 +249,18 @@ def test_a_distinct_on_subquery_joined_on_part_of_a_composite_on_key_is_unknown(
     assert [assertion.outcome for assertion in report.assertions] == [Outcome.UNKNOWN]
 
 
-def test_a_distinct_on_view_reports_its_on_key_as_its_unique_set():
+def test_a_distinct_on_view_has_its_on_key_as_a_unique_set():
     report = analyze(
         """
         CREATE TABLE orders (customer_id INTEGER, region VARCHAR, amount INTEGER);
         CREATE VIEW first_per_customer_region AS
-            SELECT DISTINCT ON (region, customer_id) customer_id AS cid, region, amount FROM orders WHERE amount > 0;
-
-        SELECT * FROM first_per_customer_region
+            SELECT DISTINCT ON (region, customer_id) customer_id AS cid, region, amount FROM orders WHERE amount > 0
+            /**ASSERT UNIQUE(cid, region)**/ /**ASSERT UNIQUE(cid)**/;
         """,
         dialect="postgres",
     )
 
-    assert report.facts.unique_sets("first_per_customer_region") == (("cid", "region"),)
+    assert [assertion.outcome for assertion in report.assertions] == [Outcome.PROVED, Outcome.UNKNOWN]
 
 
 def test_a_distinct_on_key_absent_from_the_select_list_is_unknown(orders_and_customers):
@@ -290,24 +289,19 @@ def test_an_aggregate_nested_inside_a_distinct_still_earns_its_own_unique_set():
     `ir.aggregates`/`ir.distincts` originally stopped at a plan of the
     *other* kind instead of recursing into its `.input`, so an Aggregate
     reachable only through a wrapping Distinct silently lost its own Unique
-    Set fact. Naming both layers as views (rather than CTEs) makes the inner
-    one directly inspectable through `report.facts`, independent of whatever
-    the outer Distinct's own Unique Set happens to require.
+    Set fact. Asserting on the outer view only keeps the inner Aggregate's
+    Unique Set from being earned through an assertion of its own.
     """
     report = analyze(
         """
         CREATE TABLE orders (customer_id INTEGER, amount INTEGER);
         CREATE VIEW per_customer AS SELECT customer_id, COUNT(*) AS n FROM orders GROUP BY customer_id;
-        CREATE VIEW distinct_wrap AS SELECT DISTINCT customer_id, n FROM per_customer;
-
-        SELECT * FROM distinct_wrap
+        -- `customer_id` determines `n` in `per_customer`, so it alone is unique.
+        CREATE VIEW distinct_wrap AS SELECT DISTINCT customer_id, n FROM per_customer /**ASSERT UNIQUE(customer_id)**/;
         """
     )
 
-    assert report.facts.unique_sets("per_customer") == (("customer_id",),)
-    # `customer_id` determines `n` in `per_customer`, so it alone is the minimal key.
-    assert report.facts.unique_sets("distinct_wrap") == (("customer_id",),)
-    assert report.facts.is_unique("distinct_wrap", ["customer_id", "n"])
+    assert report.proved
 
 
 # Scalar aggregates --------------------------------------------------------

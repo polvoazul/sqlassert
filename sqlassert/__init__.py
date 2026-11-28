@@ -5,7 +5,7 @@ from sqlassert.properties import (
     OneToOneJoin, Property, UniqueJoin, UniqueSet,
 )
 from sqlassert.provenance import AttachmentSite, Origin
-from sqlassert.reporting import AssertionReport, Outcome, RelationFacts, Report
+from sqlassert.reporting import AssertionReport, Outcome, Report
 from sqlassert.suggest import Suggestion, SuggestionReport, suggest
 
 __all__ = [
@@ -26,7 +26,6 @@ __all__ = [
     "Origin",
     "Outcome",
     "Property",
-    "RelationFacts",
     "Report",
     "Suggestion",
     "SuggestionReport",

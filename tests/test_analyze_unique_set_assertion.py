@@ -47,16 +47,3 @@ def test_a_non_null_unique_assertion_on_a_nullable_column_is_unknown(spelling):
 
     assert not report.proved
     assert [a.outcome for a in report.assertions] == [Outcome.UNKNOWN]
-
-
-def test_report_facts_includes_unique_sets_earned_through_a_proved_assertion():
-    report = analyze(
-        """
-        CREATE TABLE raw (id INTEGER, region INTEGER);
-        CREATE VIEW dedup AS SELECT id FROM raw GROUP BY id /**ASSERT UNIQUE(id)**/;
-
-        SELECT * FROM dedup
-        """
-    )
-
-    assert report.facts.is_unique("dedup", ["id"])

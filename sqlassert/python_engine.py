@@ -13,7 +13,7 @@ from inspect import signature
 from sqlassert import ir
 from sqlassert.diagnostics import ALWAYS_NULL_COLUMN, DUPLICATE_DECLARATION, UNSUPPORTED_CONSTRUCT, Diagnostic, quoted
 from sqlassert.properties import Property
-from sqlassert.reporting import ASSERTED_KINDS, AssertionReport, Outcome, RelationFacts, Report, Step
+from sqlassert.reporting import ASSERTED_KINDS, AssertionReport, Outcome, Report, Step
 
 
 @dataclass(eq=False)
@@ -320,7 +320,6 @@ class Engine:
         warnings: tuple[Diagnostic, ...] = (),
     ) -> Report:
         from sqlassert.rules.domain import always_null_columns
-        from sqlassert.rules.uniqueness import minimal_keys
 
         with self.session(program, knowledge) as arena:
             assertions = []
@@ -350,12 +349,7 @@ class Engine:
                         UNSUPPORTED_CONSTRUCT, f"{unsupported} is not supported by sqlassert yet, which may be why this assertion is UNKNOWN",
                         assertion.origin,
                     ))
-            facts = {}
-            for relation in program.named_relations:
-                facts[relation.report_name.lower()] = tuple(
-                    tuple(column.name for column in key) for key in minimal_keys(relation)
-                )
-            return Report(tuple(assertions), tuple(diagnostics), RelationFacts(facts), tuple(warnings))
+            return Report(tuple(assertions), tuple(diagnostics), tuple(warnings))
 
 
 def _explanation(property: Property) -> Step | None:

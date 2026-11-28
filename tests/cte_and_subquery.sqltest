@@ -23,3 +23,12 @@ FROM orders
 CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR);
 
 SELECT id FROM (SELECT id, name FROM users) /**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- case: a_cte_shadowing_a_table_never_borrows_its_keys
+-- The query reads the CTE, not the same-named table, and `other.x` has no
+-- Unique Set.
+CREATE TABLE active_users (id INTEGER PRIMARY KEY, plan VARCHAR);
+CREATE TABLE other (x INTEGER);
+
+WITH active_users AS (SELECT x AS id FROM other)
+SELECT id FROM active_users /**ASSERT UNIQUE(id)**/  --~ UNKNOWN
