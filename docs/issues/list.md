@@ -27,6 +27,7 @@ One line per issue; how to work on them is in [README.md](README.md). Issues 11 
 - [70. Hidden Join Fanout: decide whether many-to-many joins should be a Hazard by default](0070-decide-whether-to-warn-on-hidden-join-fanout-by-default.md) — open (P2, blocked by M11)
 - [68. Name suggestion types by what they mean to the user](0068-name-suggestion-types-by-severity.md) — not planned (P4: a hazard reads softer than it is)
 - [79. Profile and optimize analysis time](0079-profile-and-optimize-analysis-time.md) — open (P2: time grows about quadratically with view and CTE chain depth; lowering still recurses past the limit at 400 views)
+- [80. Builtin properties as functions of their arguments, one cast table per dialect](0080-builtin-properties-as-functions-and-one-cast-table.md) — open (P2: keys lost through every cast; star modifiers outside DuckDB; ADR 0011)
 - [76. ASOF JOIN](0076-asof-join.md) — not planned (P4: at most one match per left row; one join in a client audit)
 - [77. Range joins against small constant tables](0077-range-joins-against-constant-tables.md) — not planned (P4: needs row-count and non-overlap facts; 12 joins in a client audit)
 - [78. Read casts that keep a literal's value in CHECK constraints](0078-read-casts-that-keep-a-literals-value-in-check-constraints.md) — not planned (P4: `'2020-01-01'::date` in a catalog CHECK loses its ENUM; accept casts generally)
@@ -41,7 +42,8 @@ Priorities:
 
 - **P1:** none open. #41 and #38 are done.
 - **P2:** #79 (profile and optimize analysis time: quadratic in chain depth;
-  lowering recursion).
+  lowering recursion); #80 (Builtin properties as functions of their
+  arguments, one cast table, star modifiers in every dialect).
 - **P3, needs downloaded corpora:** #69 (DuckDB logic tests, TPC-H/TPC-DS,
   public dbt projects, VeriEQL's LeetCode pairs, run through the oracle
   unchanged), which unblocks #11

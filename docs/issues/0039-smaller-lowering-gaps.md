@@ -12,8 +12,8 @@ proofs; none is unsound.
 - [ ] More builtins in the registry (`convert._builtins`): most built-in
   functions are strict, and each entry moves one from `ir.OpaquePureFunction`
   to `ir.Call`, which rejects NULL and is non-null when its total arguments are.
-- [ ] Injectivity of lossless casts (`CAST(id AS BIGINT)`) and of
-  multiplication by a non-zero constant, so keys carry through them.
+- Injectivity of lossless casts and of multiplication by a non-zero
+  constant moved to [80](0080-builtin-properties-as-functions-and-one-cast-table.md).
 - [ ] Subquery forms not lowered as semi or anti joins: `NOT IN` (NULL
   semantics), tuple `IN`, an EXISTS body with `GROUP BY`, `HAVING`,
   `DISTINCT`, `LIMIT` or `WITH`, and `ANY`/`ALL` comparisons.
