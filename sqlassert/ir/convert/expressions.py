@@ -20,7 +20,7 @@ from sqlassert.sql_parse import exhaustive_span, literal_value, marker_position,
 from sqlassert.ir.convert.builtins import dialect_builtins
 from sqlassert.ir.convert.shared import (
     _Binding, _source_line, _conjuncts, _TEXT_TYPES, _USING_QUALIFIER, _SCALAR_QUALIFIER, _schema_path, _Carried, _renamed, _row_number_window,
-    _NOT_A_FUNCTION_OF_ITS_COLUMNS, _select_label,
+    _NOT_A_FUNCTION_OF_ITS_COLUMNS, _select_label, _placed,
 )
 
 if TYPE_CHECKING:
@@ -223,10 +223,12 @@ class _Expressions:
                 call = ir.Call(origin=origin, function=function, arguments=arguments, description=description)
                 if type(expression) is exp.Cast:
                     return replace(call, typing=self._cast_typing(expression))
-                return replace(call, typing=self._fixed_typing(expression), typed_by=self._argument_typing(expression, values))
+                return self._typed_call(expression, replace(call, typing=self._fixed_typing(expression), typed_by=self._argument_typing(expression, values)))
         if isinstance(expression, _NOT_A_FUNCTION_OF_ITS_COLUMNS):
             # A function SQLGlot does not know has the type the dialect gives it, if any.
             opaque = ir.OpaqueExpression(origin=origin, description=description, typing=self._fixed_typing(expression) if isinstance(expression, exp.Anonymous) else None)
+            if isinstance(expression, exp.Anonymous):
+                self._typed_call(expression, opaque)
             if isinstance(expression, exp.Window):
                 if _row_number_window(expression) is not None:
                     # An integer type in every engine, whichever (docs/dialects.md).
@@ -244,7 +246,29 @@ class _Expressions:
         opaque_call = ir.OpaquePureFunction(origin=origin, arguments=tuple(lower(child) for child in children), description=description)
         if isinstance(expression, exp.Cast):
             return replace(opaque_call, typing=self._cast_typing(expression))  # TRY_CAST.
-        return replace(opaque_call, typing=self._fixed_typing(expression), typed_by=self._argument_typing(expression, children))
+        return self._typed_call(expression, replace(opaque_call, typing=self._fixed_typing(expression), typed_by=self._argument_typing(expression, children)))
+
+    def _typed_call[T: ir.Call | ir.OpaquePureFunction | ir.OpaqueExpression](self: IrParser, expression: Expr, call: T) -> T:
+        """`call`, warning `unknown-function` once when it is a function call
+        whose result type sqlassert does not know for the dialect: neither one
+        the dialect fixes (`_result_type`) nor one that follows an argument's
+        (`_argument_typing`). Its value then has no known type, so an equality
+        over it binds nothing; the warning names the gap where it is written,
+        not as an unknown type further down. Operators, CASE, NULLIF and
+        arithmetic are typed by their operands (`rules/value_typing.py`) and
+        are not function calls here."""
+        untyped = call.typing is None and getattr(call, "typed_by", None) is None
+        if not untyped or not isinstance(expression, exp.Func) or isinstance(expression, _OPERAND_TYPED) or id(expression) in self._untyped_calls:
+            return call
+        self._untyped_calls.add(id(expression))
+        name = expression.name if isinstance(expression, exp.Anonymous) else expression.sql_name()
+        self._warnings.append(Diagnostic(
+            diag.UNKNOWN_FUNCTION,
+            f"{name.lower()}() has no result type sqlassert knows in {self.dialect}, so its value has no known type and "
+            "an equality on it proves nothing; CAST it to the type it returns",
+            _placed(call.origin, expression),
+        ))
+        return call
 
     def _checked_comparison(self: IrParser, comparison: exp.Binary, lower: Callable[[Expr], ir.ScalarExpr]) -> bool:
         """Whether `comparison` compares its operands' values as they are:
@@ -542,3 +566,7 @@ _PLAIN_INTEGER = re.compile(r"0|[1-9][0-9]{0,18}")
 # Nodes whose value is not a function of the columns an expression reads.
 # Builtins modelled only when the call sets no argument but their own.
 _ONE_ARGUMENT_BUILTINS = (exp.Lower, exp.Upper, exp.Length, exp.Trim, exp.Abs, exp.Floor, exp.Ceil)
+
+# Functions whose type follows their operands' (`rules/value_typing.py`), or that
+# are not calls of a named function: no `unknown-function` warning.
+_OPERAND_TYPED = (exp.Case, exp.If, exp.Nullif, exp.Coalesce, exp.Binary, exp.Unary, exp.Predicate, exp.Cast, exp.AggFunc, exp.Window)

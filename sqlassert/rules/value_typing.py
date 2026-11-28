@@ -50,8 +50,28 @@ _DECIMAL_EXPRESSION = ir.ValueTyping("DECIMAL EXPRESSION", False, True, True)
 _ARITHMETIC = {"+", "-", "*", "unary -"}
 
 
-def _unknown(expression: object, why: str = "No type is known") -> Result[ir.ValueTyping | None]:
-    return Result(None, why, (expression,))
+def _unknown(expression: object, why: str = "No type is known", premises: Sequence[Result] = ()) -> Result[ir.ValueTyping | None]:
+    return Result(None, why, (expression,), list(premises))
+
+
+def untyped_source(expression: ir.ScalarExpr) -> Result[ir.ValueTyping | None] | None:
+    """Where `expression`'s unknown type comes from: the evidence of the
+    deepest expression in it with no known type (`scalar_typing`, followed
+    through each premise that is unknown too). None when its type is known."""
+    result = scalar_typing(expression)
+    if result.value is not None:
+        return None
+    while (unknown := next((premise for premise in result.premises if premise.value is None), None)) is not None:
+        result = unknown
+    return result
+
+
+def _untyped_call(expression: ir.Call | ir.OpaquePureFunction | ir.OpaqueExpression) -> Result[ir.ValueTyping | None]:
+    """A call with no known type: sqlassert knows no result type for it (the
+    Diagnostic `unknown-function` says where), or does not model it."""
+    if isinstance(expression, ir.OpaqueExpression):
+        return _unknown(expression, "sqlassert does not model it, so its type is not known")
+    return _unknown(expression, "sqlassert knows no result type for the function in this dialect")
 
 
 @analysis(Stratum.COMPARISON)
@@ -74,16 +94,24 @@ def scalar_typing(expression: ir.ScalarExpr) -> Result[ir.ValueTyping | None]:
             return _argument_typing(expression, by, arguments[by.argument])
         case ir.Call(function=ir.Builtin(name="nullif"), arguments=arguments):
             return _common_typing(expression, arguments)
-        case ir.Call():
+        case ir.Call(function=function) if function.name in _ARITHMETIC:
             return _arithmetic_typing(expression)
+        case ir.Call():
+            return _untyped_call(expression)
         case ir.OpaquePureFunction(arguments=arguments, results=tuple() as results):
             return _common_typing(expression, [arguments[position] for position in results])
+        case ir.OpaquePureFunction() | ir.OpaqueExpression():
+            return _untyped_call(expression)
+        case ir.Constant():
+            return _unknown(expression, "sqlassert claims no type for the literal in this dialect")
+        case ir.NullLiteral():
+            return _unknown(expression, "NULL has no type of its own")
         case ir.Coalesce(arguments=arguments):
             return _common_typing(expression, arguments)
         case ir.SimpleCase(thens=thens, default=default):
             return _common_typing(expression, [*thens, default])
         case (
-            ir.Constant() | ir.NullLiteral() | ir.OpaquePureFunction() | ir.OpaqueExpression() | ir.Accumulation() | ir.Elements()
+            ir.Accumulation() | ir.Elements()
             | ir.Equality() | ir.NullSafeEquality() | ir.InList() | ir.IsNull() | ir.IsNotNull() | ir.And() | ir.Or()
         ):
             return _unknown(expression)
@@ -97,7 +125,7 @@ def _argument_typing(expression: ir.ScalarExpr, by: ir.ArgumentTyping, argument:
     where it keeps it; unknown for any other type."""
     typed = scalar_typing(argument)
     if typed.value is None:
-        return _unknown(expression, "The argument its type follows has no known type")
+        return _unknown(expression, "The argument its type follows has no known type", [typed])
     result = dict(by.results).get(typed.value.comparison_type)
     if result is not None:
         return Result(result, "The type the dialect gives for its argument's type", (expression,), [typed])
@@ -137,6 +165,7 @@ def _column_typing(column: ir.OutputColumn) -> Result[ir.ValueTyping | None]:
                     first.text and second.text, first.temporal and second.temporal, first.casts_to & second.casts_to,
                 )
                 return Result(shared, "Both inputs of the set operation share the type", (column,), [left, right])
+            return _unknown(column, "The inputs of the set operation do not share a type", [left, right])
         return _unknown(column, "The inputs of the set operation do not share a type")
     if column.typing is not None:
         return Result(column.typing, "Declared type", (column,))
@@ -155,7 +184,7 @@ def _common_typing(expression: ir.ScalarExpr, results: Sequence[ir.ScalarExpr]) 
     typed = [scalar_typing(value) for value in values if not any(value is literal for literal in literals)]
     typings = [result.value for result in typed]
     if None in typings:
-        return _unknown(expression, "A result has no known type")
+        return _unknown(expression, "A result has no known type", typed)
     known = [typing for typing in typings if typing is not None]
     if not known:
         # Only NULLs and string literals: the literals' type.
@@ -187,12 +216,10 @@ def _arithmetic_typing(call: ir.Call) -> Result[ir.ValueTyping | None]:
     Provenance: DuckDB 2.0.0 `typeof` (`-x` is `x`'s type; `x + 1`, `x * 2` of an
     integer type keep it; `DECIMAL(10,2) + 1` is `DECIMAL(13,2)`); other engines
     from memory (docs/dialects.md, "Types of computed expressions")."""
-    if call.function.name not in _ARITHMETIC:
-        return _unknown(call)
     operands = [scalar_typing(argument) for argument in call.arguments]
     typings = [operand.value for operand in operands]
     if any(typing is None for typing in typings):
-        return _unknown(call, "An operand has no known type")
+        return _unknown(call, "An operand has no known type", operands)
     known = [typing for typing in typings if typing is not None]
     floats = [typing for typing in known if typing.floating]
     if floats:

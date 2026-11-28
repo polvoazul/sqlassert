@@ -141,6 +141,7 @@ class IrParser(_Schema, _Scopes, _Queries, _Sources, _ValueTypes, _Joins, _Selec
     _set_outputs: set[ir.OutputColumn] = field(default_factory=set)
     # The comparisons already checked for a zoned timestamp's text, by id.
     _zone_checked: set[int] = field(default_factory=set)
+    _untyped_calls: set[int] = field(default_factory=set)
     # Each composite column or CAST a comparison reads, by id, with the
     # comparison: a warning unless its elements are declared non-null.
     _composite_comparisons: dict[int, tuple[Origin, str, str, ir.ScalarExpr]] = field(default_factory=dict)

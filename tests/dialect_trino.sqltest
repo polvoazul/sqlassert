@@ -143,7 +143,7 @@ SELECT CAST(r AS ARRAY(VARCHAR)) <> CAST(s AS ARRAY(VARCHAR)) AS v FROM t /**ASS
 SELECT n, sum(n) AS s, avg(n) AS a FROM t GROUP BY n /**ASSERT NOT NULL(s, a)**/  --~ PROVED
 
 -- case: greatest_rejects_a_null_argument
-SELECT m FROM t WHERE greatest(m, 1) > 0 AND least(m, n) < 9 /**ASSERT NOT NULL(m)**/  --~ PROVED
+SELECT m FROM t WHERE greatest(m, 1) > 0 AND least(m, n) < 9 /**ASSERT NOT NULL(m)**/  --~ PROVED, unknown-function "greatest()", unknown-function "least()"
 
 -- case: a_subscript_is_null_for_a_null_array
 CREATE TABLE a (id INTEGER NOT NULL, xs ARRAY(INTEGER));

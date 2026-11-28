@@ -1,9 +1,6 @@
 # 75. Make `--explain` lead to the cause
 
-- **State:** open
-- **Priority:** P3 (open): An UNKNOWN assertion's explanation names the
-  last relation where the proof stopped, not what is missing upstream, so
-  finding the cause means rebuilding the query piece by piece.
+- **State:** done 2026-11-28
 - **Theme:** integrations
 - **Created:** 2026-11-18
 
@@ -188,10 +185,11 @@ UNIQUE(transaction_id, account_id, is_card, user_id) on the final SELECT is UNKN
   type (`lpad`, `regexp_replace`, `date_trunc`, and a CASE over them).
   Finding that took a monkeypatched analysis; the explanation should say
   it.
-- [ ] When a premise needs a column's type and it is unknown, say why, from
-  the reason `scalar_typing` already returns (for example "a cast of text
-  keeps the operand's collation").
-- [ ] Warn `unknown-function` (a Diagnostic) when a call lowers with no
+- [x] When a premise needs a column's type and it is unknown, say why, from
+  the reason `scalar_typing` already returns. (The example once given, a
+  cast of text keeping the operand's collation, no longer applies: a CAST
+  to text has the type it names.)
+- [x] Warn `unknown-function` (a Diagnostic) when a call lowers with no
   result type the dialect fixes, naming the function, so a gap in
   `_result_type` shows where it is written instead of as an unknown type
   further down.
@@ -414,6 +412,19 @@ All eight phases, on branch `causes-everywhere`:
 The `.sqltest` harness now fails an UNKNOWN assertion with no Cause, or a
 PROVED one with any: all 858 UNKNOWN assertions in the corpus have one.
 
-Still open: a set operation's location is its first input's first token,
-not the operator; the `scalar_typing` reason and `unknown-function` items
-above.
+The last two items, done after the merge:
+
+- An untyped key says why its type is unknown. `scalar_typing` keeps the
+  unknown premises in its evidence, and `untyped_source` follows them to the
+  deepest expression with no known type: a call with no result type, a
+  function sqlassert does not model, or a literal with no type claimed,
+  named when it is nested in the key (`CONCAT(doc, 'a') has no result type
+  sqlassert knows`, inside a CASE).
+- `unknown-function` warns, where the call is written, of a function call
+  whose result type sqlassert does not know for the dialect (neither fixed
+  nor following an argument's). It is a SQL warning: `analyze_database`
+  keeps it. Operators, CASE, NULLIF, COALESCE, CAST, aggregates and windows
+  are typed by their operands, or not by the call, and never warn.
+
+Left as it is: a set operation's location is its first input's first token,
+not the operator.
