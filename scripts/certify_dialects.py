@@ -122,7 +122,7 @@ def facts(dialect: str, meaning: DialectSemantics | None = None) -> tuple[Fact, 
     found = [
         *_builtin_facts(dialect, meaning), *_flag_facts(dialect, meaning), *_result_type_facts(dialect, meaning),
         *_values_type_facts(dialect, meaning), *_literal_type_facts(dialect, meaning), *_table_function_facts(dialect, meaning),
-        *_injective_cast_facts(dialect, meaning),
+        *_cast_facts(dialect, meaning),
     ]
     return tuple(sorted(found, key=lambda fact: fact.name))
 
@@ -682,32 +682,79 @@ def _literal_type_check(dialect: str, literal: str, expected: str) -> Check:
     return Check(f"SELECT {matches(_LITERAL_TYPE_OF[dialect].format(literal))}", "true")
 
 
-# A value of each source type of `DialectSemantics.injective_casts`, as a
-# string the engine casts to it and to the target type: (the value, the
-# target's equal value, a target value a cast down to the source would match).
-_INJECTIVE_CAST_SAMPLES = {"DATE": ("2024-01-01", "2024-01-01 00:00:00", "2024-01-01 10:00:00")}
+# The type each family is probed as (`DialectSemantics.casts`), as the
+# dialect spells it: SQLGlot's spelling of a generic type, but where a
+# dialect's differs (Spark's TIMESTAMP is an instant, MySQL casts text only to
+# CHAR, Oracle's VARCHAR2 takes a length).
+_FAMILY_TYPES: dict[str, str] = {
+    "integer": "BIGINT", "decimal": "DECIMAL(10, 2)", "text": "VARCHAR", "sized text": "VARCHAR(2)", "boolean": "BOOLEAN",
+    "uuid": "UUID", "date": "DATE", "time": "TIME", "timestamp": "TIMESTAMP", "timestamptz": "TIMESTAMPTZ",
+}
+_DIALECT_FAMILY_TYPES: dict[str, dict[str, str]] = {
+    "duckdb": {"sized text": "VARCHAR(2)"},
+    "spark": {"timestamp": "TIMESTAMP_NTZ"},
+    "databricks": {"timestamp": "TIMESTAMP_NTZ"},
+    "mysql": {"text": "CHAR", "sized text": "CHAR(2)", "integer": "SIGNED"},
+    "oracle": {"text": "VARCHAR2(4000)", "integer": "NUMBER(19)"},
+    "clickhouse": {"integer": "Int64", "decimal": "Decimal(10, 2)", "text": "String", "boolean": "Bool", "date": "Date", "timestamp": "DateTime"},
+}
+# Values of each source family chosen to break a cast that is claimed to keep
+# them apart: integers past 32 bits and negative ones; decimals equal at their
+# scale but written differently (0.1, 0.10), which must stay one value; text
+# that a truncation to two characters merges; times and timestamps a
+# millisecond and a microsecond apart, and a year a century off.
+_CAST_SAMPLES: dict[str, tuple[str, ...]] = {
+    "integer": ("0", "1", "-1", "10", "100", "2147483648", "-2147483649"),
+    "decimal": ("0", "0.1", "0.10", "1.5", "-1.5", "10", "1.05", "100.5"),
+    "text": ("a", "ab", "abc", "abd", "abcd"),
+    "boolean": ("true", "false"),
+    "uuid": ("00000000-0000-0000-0000-000000000001", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+    "date": ("2024-01-01", "2024-01-02", "1924-01-01", "2024-10-01", "2024-01-10"),
+    "time": ("10:00:00", "10:00:00.001", "10:00:00.000001", "22:00:00"),
+    "timestamp": ("2024-01-01 10:00:00", "2024-01-01 10:00:00.001", "2024-01-01 10:00:00.000001", "1924-01-01 10:00:00", "2024-01-01 22:00:00"),
+}
+# What a SELECT of no table needs.
+_FROM_NOTHING = {"oracle": " FROM DUAL"}
 
 
-def _injective_cast_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
-    """Each claimed injective cast `(T, U)`: a T is equal to the U it casts to
-    (a date to its midnight), and not to a different U that a cast of the U
-    down to T would match (a later time that day)."""
-    for source, target in meaning.injective_casts:
-        name = f"injective_cast({source}->{target})"
-        remedy = f"drop ({source!r}, {target!r}) from injective_casts in dialects.py"
-        sample = _INJECTIVE_CAST_SAMPLES.get(exp.DataType.build(source, dialect=dialect).this.name)
-        if sample is None:
-            yield Fact(name, remedy, (Check("", "true", problem=f"no sample value of {source}"),))
+def _family_type(dialect: str, family: str) -> str:
+    if (spelled := _DIALECT_FAMILY_TYPES.get(dialect, {}).get(family)) is not None:
+        return spelled
+    return exp.DataType.build(_FAMILY_TYPES[family]).sql(dialect=sqlassert_dialect(dialect))
+
+
+def _cast_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
+    """Each claimed cast `(T, U, kind)` that keeps values apart: over sample
+    T values chosen to break it, as many distinct values after the cast to U
+    as before (a widening or raising cast into sized text: an error passes).
+    A DATE into a timestamp, which a comparison of the two applies too, is
+    also equal to its midnight and not to a later time that day, which an
+    engine casting the timestamp down to a DATE would match."""
+    for source, target, kind in meaning.casts:
+        name = f"cast({source}->{target})={kind}"
+        remedy = f"drop ({source!r}, {target!r}, {kind!r}) from casts in dialects.py"
+        if dialect == "sqlite" or source not in _CAST_SAMPLES:
+            yield Fact(name, remedy, (Check("", "true", problem=f"no {source} type to probe in {dialect}"),))
             continue
-        value, equal, other = sample
+        source_type, target_type = _family_type(dialect, source), _family_type(dialect, target)
+        values = [
+            (value.upper() if source == "boolean" else f"CAST('{value}' AS {source_type})")
+            for value in _CAST_SAMPLES[source]
+        ]
+        rows = " UNION ALL ".join(f"SELECT {value} AS v{_FROM_NOTHING.get(dialect, '')}" for value in values)
+        query = f"SELECT CASE WHEN count(DISTINCT v) = count(DISTINCT CAST(v AS {target_type})) THEN 1 ELSE 0 END FROM ({rows}) s"
+        sized = target == "sized text"
+        checks = [Check(query, "error or true" if sized else "true", accepted_error=_DATA_ERROR + r"|too long|length" if sized else "")]
+        if source == "date" and target in ("timestamp", "timestamptz"):
+            def compare(left: str, right: str, expected: str) -> Check:
+                return Check(
+                    f"SELECT CASE WHEN CAST('{left}' AS {source_type}) = CAST('{right}' AS {target_type}) THEN {expected} ELSE 1 - {expected} END"
+                    f"{_FROM_NOTHING.get(dialect, '')}",
+                    "true",
+                )
 
-        def compare(left: str, right: str, expected: str) -> Check:
-            return Check(
-                f"SELECT CASE WHEN CAST('{left}' AS {source}) = CAST('{right}' AS {target}) THEN {expected} ELSE 1 - {expected} END",
-                "true",
-            )
-
-        yield Fact(name, remedy, (compare(value, equal, "1"), compare(value, other, "0")))
+            checks += [compare("2024-01-01", "2024-01-01 00:00:00", "1"), compare("2024-01-01", "2024-01-01 10:00:00", "0")]
+        yield Fact(name, remedy, tuple(checks))
 
 
 # Calls of each table function a dialect claims, with the argument lists its

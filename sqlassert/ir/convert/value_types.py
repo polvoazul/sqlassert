@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from functools import cache
 from typing import TYPE_CHECKING, assert_never
 
 from sqlglot import Expr, exp
 
 from sqlassert import ir
+from sqlassert.dialects import DialectSemantics
 from sqlassert.provenance import Origin
 from sqlassert.ir.convert.shared import _TEXT_TYPES
 
@@ -35,15 +37,6 @@ class _ValueTypes:
             kind = kind.copy()
             kind.set("expressions", [])
         return kind.sql(dialect=self.dialect)
-
-    def _casts_to(self: IrParser, comparison_type: str) -> frozenset[str]:
-        """The types `comparison_type` is cast to when compared with them,
-        keeping different values different (`DialectSemantics.injective_casts`)."""
-        return frozenset(
-            self._type_name(exp.DataType.build(target, dialect=self.dialect))
-            for source, target in self.semantics.injective_casts
-            if self._type_name(exp.DataType.build(source, dialect=self.dialect)) == comparison_type
-        )
 
     def _identity_comparison(self: IrParser, definition: exp.ColumnDef) -> bool:
         """Declared with a type whose equal values are identical (text only
@@ -81,11 +74,24 @@ class _ValueTypes:
         if comparison_type is None:
             return None
         kind = definition.args["kind"]
+        family = _FAMILIES.get(kind.this)
+        parameters = _parameters(kind)
+        length = precision = scale = None
+        match family:
+            case "text" if kind.expressions:
+                # A length that is not a number (`VARCHAR(MAX)`) is 0: some length, not known to hold the value.
+                length = parameters[0] if parameters else 0
+            case "decimal" if parameters:
+                precision, scale = parameters[0], parameters[1] if len(parameters) > 1 else 0
+            case "time" | "timestamp" | "timestamptz" if parameters:
+                precision = parameters[0]
+            case _:
+                pass
         return ir.ValueTyping(
             comparison_type, self._is_binary_text(definition), self._identity_comparison(definition), self._exact_numeric(definition),
             floating=kind.this in _FLOATS, integer=_INTEGER_RANK.get(kind.this),
             text=kind.this in exp.DataType.TEXT_TYPES, temporal=kind.this in exp.DataType.TEMPORAL_TYPES,
-            casts_to=self._casts_to(comparison_type),
+            family=family, length=length, precision=precision, scale=scale, casts=cast_table(self.semantics),
         )
 
     def _cast_typing(self: IrParser, cast: exp.Cast) -> ir.ValueTyping | None:
@@ -138,7 +144,7 @@ class _ValueTypes:
             return self._declared_typing(declared)
         # An exact number is compared by value. A literal is one value, so its
         # scale (PostgreSQL's NUMERIC keeps the one written) does not matter.
-        return ir.ValueTyping("DECIMAL LITERAL", False, True, True)
+        return ir.ValueTyping("DECIMAL LITERAL", False, True, True, casts=cast_table(self.semantics))
 
     def _constant(self: IrParser, origin: Origin, value: ir.LiteralValue | None) -> ir.Constant:
         return ir.Constant(origin=origin, value=value, typing=self._literal_typing(value))
@@ -187,6 +193,20 @@ class _ValueTypes:
         return None
 
 
+@cache
+def cast_table(meaning: DialectSemantics) -> ir.CastTable:
+    """The dialect's cast table (`DialectSemantics.casts`), one per dialect."""
+    return ir.CastTable(meaning.casts)
+
+
+def _parameters(kind: exp.DataType) -> tuple[int, ...]:
+    """A type's numeric parameters (`DECIMAL(10, 2)`: 10, 2), or none when one is not a number."""
+    try:
+        return tuple(int(parameter.sql()) for parameter in kind.expressions)
+    except ValueError:
+        return ()
+
+
 def _function_key(expression: Expr) -> str:
     """The key of a function call in `DialectSemantics.result_types`: its
     SQLGlot node, or `Anonymous:<lowercase name>` for one SQLGlot does not know."""
@@ -221,3 +241,18 @@ _IDENTITY_TYPES = {
 }
 
 _EXACT_NUMERIC_TYPES = {*exp.DataType.INTEGER_TYPES, exp.DataType.Type.DECIMAL}
+
+# The family of each type a cast table classifies (`ir.TypeFamily`): signed
+# integers, decimals, floats, VARCHAR and TEXT (not CHAR, which pads), and the
+# date, time and timestamp types, with and without a zone.
+_T = exp.DataType.Type
+_FAMILIES: dict[exp.DataType.Type, ir.TypeFamily] = {
+    **dict.fromkeys(_INTEGER_RANK, "integer"), _T.DECIMAL: "decimal", **dict.fromkeys(_FLOATS, "float"),
+    _T.VARCHAR: "text", _T.TEXT: "text", _T.BOOLEAN: "boolean", _T.UUID: "uuid",
+    _T.DATE: "date", _T.DATE32: "date", _T.TIME: "time",
+    **dict.fromkeys((
+        _T.TIMESTAMP, _T.TIMESTAMPNTZ, _T.TIMESTAMP_S, _T.TIMESTAMP_MS, _T.TIMESTAMP_NS,
+        _T.DATETIME, _T.DATETIME2, _T.DATETIME64, _T.SMALLDATETIME,
+    ), "timestamp"),
+    _T.TIMESTAMPTZ: "timestamptz", _T.TIMESTAMPLTZ: "timestamptz",
+}

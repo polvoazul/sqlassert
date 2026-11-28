@@ -1,6 +1,6 @@
 # Equal and fixing comparisons
 
-Extends [ADR 0007](0007-exact-comparisons-assume-values-in-range.md). Code: `exact_comparison` and `fixes` in `sqlassert/rules/value_typing.py`, facts in `DialectSemantics.injective_casts`.
+Extends [ADR 0007](0007-exact-comparisons-assume-values-in-range.md). Code: `exact_comparison` and `fixes` in `sqlassert/rules/value_typing.py`, facts in the dialect's cast table, `DialectSemantics.casts` ([ADR 0011](0011-builtin-properties-are-functions-of-their-arguments.md)).
 
 ## The question
 
@@ -64,7 +64,7 @@ Rule 2 needs its own word. Refusing it leaves the join UNKNOWN; calling it equal
 
 Widenings are what `exact_comparison` already admits (ADR 0007), plus one general fact: a date or time type's precision parameter does not change its comparison type, so `TIMESTAMP(3)` and `TIMESTAMP(6)` are one type in every dialect.
 
-Injective casts are `DialectSemantics.injective_casts`: pairs `(T, U)` where comparing a T with a U casts the T to U, injectively. Today they are all a DATE to its midnight. Each is certified as `injective_cast(T->U)`: the date equals its midnight, and does not equal a later time that day (which an engine casting the timestamp down to a DATE would match). Probed on DuckDB; tentative from memory elsewhere.
+Which kind each cast is now comes from one cast table per dialect, `DialectSemantics.casts` ([ADR 0011](0011-builtin-properties-are-functions-of-their-arguments.md)), which an explicit CAST asks too. A comparison asks it for the side it casts: the narrower within a family, else the earlier of date, timestamp, zoned timestamp (or of integer, decimal, float), and text beside anything else. Injective ones in comparisons are all a DATE to its midnight, the table's `("date", "timestamp")` and `("date", "timestamptz")` entries. Each is certified as `cast(date->timestamp)=injective`: distinct dates stay distinct, the date equals its midnight, and does not equal a later time that day (which an engine casting the timestamp down to a DATE would match). Probed on DuckDB; tentative from memory elsewhere. A target that keeps the zone does not compare by identity, so it fixes nothing whatever the table says.
 
 | Dialect | DATE is cast injectively to | Not, and why |
 |---|---|---|

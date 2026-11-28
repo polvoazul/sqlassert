@@ -13,6 +13,7 @@ from sqlglot import Expr, exp
 
 from sqlassert import ir
 from sqlassert.dialects import DialectSemantics
+from sqlassert.ir.convert.value_types import cast_table
 
 
 # The function each hash node is, as `DialectSemantics.hash_functions` names it.
@@ -37,7 +38,8 @@ def dialect_builtins(meaning: DialectSemantics) -> dict[type[Expr], tuple[ir.Bui
     remainder only where division by zero raises too (`checked_division`),
     or where arithmetic is checked and the divisor is a non-zero literal.
     A CAST from JSON is not total anywhere (`convert._is_json`): JSON `null`
-    is a value that casts to NULL. `+`, `-` and negation are one-to-one in
+    is a value that casts to NULL. A CAST is one-to-one where the dialect's
+    cast table keeps different values different (`_cast`). `+`, `-` and negation are one-to-one in
     each operand over exact numbers, `*` in one operand when the other is a
     non-zero literal, in every dialect: values are assumed to stay in range
     (ADR 0007). `||`, `concat()`, `concat_ws()`, `greatest()`, `least()` and
@@ -61,7 +63,7 @@ def dialect_builtins(meaning: DialectSemantics) -> dict[type[Expr], tuple[ir.Bui
         exp.Neg: (_sum("unary -", 1, checked), ("this",)),
         exp.Not: (builtin("NOT", 1, total=casts), ("this",)),
         exp.BitwiseNot: (builtin("~", 1, total=casts), ("this",)),
-        exp.Cast: (builtin("CAST", 1, total=checked), ("this",)),
+        exp.Cast: (_cast(meaning), ("this",)),
         # `1 BETWEEN NULL AND 0` is FALSE.
         exp.Between: (ir.Builtin.constant("BETWEEN", (True, False, False), (True, True, True) if casts else None), ("this", "low", "high")),
         # Text functions take any value as text, so no cast fails. `trim(' ')`
@@ -211,6 +213,31 @@ def _division(name: str, meaning: DialectSemantics) -> ir.Builtin:
         )
 
     return ir.Builtin(name, 2, properties)
+
+
+def _cast(meaning: DialectSemantics) -> ir.Builtin:
+    """CAST: strict, total where arithmetic is checked, and one-to-one in its
+    operand where the dialect's cast table (`DialectSemantics.casts`) says the
+    cast from the operand's type to the target keeps different values
+    different (widening or injective), into a type compared by identity:
+    `CAST(id AS TEXT)` of an integer, `CAST(d AS TIMESTAMP)` of a DATE. It
+    respects equality where both types compare by identity."""
+    table = cast_table(meaning)
+    checked = meaning.checked_arithmetic
+
+    def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+        source = arguments[0].typing
+        kind, why = table.classify(source, result)
+        identity = result is not None and result.identity_comparison
+        reflects = kind != "lossy" and identity
+        if kind != "lossy" and not identity:
+            why = f"{why}, but the target type does not compare by identity"
+        respects = source is not None and source.identity_comparison and identity
+        return ir.CallProperties(
+            strict=(True,), total=(True,) if checked else None, respects=(respects,), reflects=(reflects,), reason=f"CAST: {why}",
+        )
+
+    return ir.Builtin("CAST", 1, properties)
 
 
 def never_total(function: ir.Builtin) -> ir.Builtin:

@@ -1,0 +1,147 @@
+-- Casts keep keys where the dialect's cast table keeps different values
+-- different (ADR 0011, `DialectSemantics.casts`): widening (values unchanged:
+-- text into unsized text, an integer into a wider one or a decimal with room)
+-- or injective (an integer or a date written as text, a DATE as its
+-- midnight), into a type compared by identity. A lossy cast (text read as a
+-- number, a float, narrowing, a shorter decimal scale, a truncating
+-- `varchar(n)`) keeps nothing. The same table answers a comparison, for the
+-- side the engine casts, and binds join keys wherever the cast is written.
+
+CREATE TABLE t (id VARCHAR PRIMARY KEY, n INTEGER UNIQUE, b BIGINT UNIQUE, d DATE UNIQUE, x DOUBLE UNIQUE, m DECIMAL(10, 2) UNIQUE);
+CREATE TABLE f (id INTEGER PRIMARY KEY, tid VARCHAR, tn VARCHAR);
+
+-- case: text_cast_to_unsized_text_keeps_a_key
+SELECT CAST(id AS VARCHAR) AS k FROM t /**ASSERT UNIQUE(k)**/  --~ PROVED
+
+-- case: text_cast_to_a_synonym_keeps_a_key
+SELECT CAST(id AS TEXT) AS k FROM t /**ASSERT UNIQUE(k)**/  --~ PROVED
+
+-- case: an_integer_cast_to_a_wider_one_keeps_a_key
+SELECT CAST(n AS BIGINT) AS k FROM t /**ASSERT UNIQUE(k)**/  --~ PROVED
+
+-- case: an_integer_cast_to_text_keeps_a_key
+SELECT CAST(n AS VARCHAR) AS k FROM t /**ASSERT UNIQUE(k)**/  --~ PROVED
+
+-- case: a_date_cast_to_a_timestamp_keeps_a_key
+SELECT CAST(d AS TIMESTAMP) AS k FROM t /**ASSERT UNIQUE(k)**/  --~ PROVED
+
+-- case: an_integer_cast_to_a_decimal_with_room_keeps_a_key
+SELECT CAST(n AS DECIMAL(12, 2)) AS k FROM t /**ASSERT UNIQUE(k)**/  --~ PROVED
+
+-- case: a_decimal_cast_to_a_wider_decimal_keeps_a_key
+SELECT CAST(m AS DECIMAL(12, 4)) AS k FROM t /**ASSERT UNIQUE(k)**/  --~ PROVED
+
+-- case: a_decimal_cast_to_text_keeps_a_key
+SELECT CAST(m AS VARCHAR) AS k FROM t /**ASSERT UNIQUE(k)**/  --~ PROVED
+
+-- case: casts_compose
+SELECT CAST(CAST(n AS BIGINT) AS VARCHAR) AS k FROM t /**ASSERT UNIQUE(k)**/  --~ PROVED
+
+-- case: text_read_as_a_number_loses_a_key
+-- '1' and '01' are one integer.
+SELECT CAST(id AS INTEGER) AS k FROM t /**ASSERT UNIQUE(k)**/
+--~ UNKNOWN
+
+-- case: a_float_cast_to_an_integer_loses_a_key
+-- 1.2 and 1.4 are one integer.
+SELECT CAST(x AS INTEGER) AS k FROM t /**ASSERT UNIQUE(k)**/
+--~ UNKNOWN
+
+-- case: a_narrowing_cast_loses_a_key
+SELECT CAST(b AS SMALLINT) AS k FROM t /**ASSERT UNIQUE(k)**/
+--~ UNKNOWN
+
+-- case: an_integer_cast_to_a_decimal_without_room_loses_a_key
+SELECT CAST(n AS DECIMAL(6, 2)) AS k FROM t /**ASSERT UNIQUE(k)**/
+--~ UNKNOWN
+
+-- case: a_decimal_cast_to_a_smaller_scale_loses_a_key
+-- 1.25 and 1.26 are one DECIMAL(10, 1).
+SELECT CAST(m AS DECIMAL(10, 1)) AS k FROM t /**ASSERT UNIQUE(k)**/
+--~ UNKNOWN
+
+-- case: a_cast_to_text_binds_a_join_key
+SELECT * FROM f /**ASSERT MANY TO ONE**/ JOIN t ON CAST(t.n AS VARCHAR) = f.tn
+--~ PROVED
+
+-- case: a_cast_of_a_text_key_binds_a_join_key
+SELECT * FROM f /**ASSERT MANY TO ONE**/ JOIN t ON CAST(t.id AS VARCHAR) = f.tid
+--~ PROVED
+
+-- case: a_cte_that_casts_keeps_the_key_for_a_join
+WITH s AS (SELECT CAST(n AS VARCHAR) AS sn FROM t)
+SELECT * FROM f /**ASSERT MANY TO ONE**/ JOIN s ON s.sn = f.tn
+--~ PROVED
+
+-- case: a_lossy_cast_binds_no_join_key
+SELECT * FROM f /**ASSERT MANY TO ONE**/ JOIN t ON CAST(t.x AS VARCHAR) = f.tn
+--~ UNKNOWN
+
+-- case: duckdb_ignores_a_varchar_length
+-- DuckDB's VARCHAR(n) is VARCHAR.
+SELECT CAST(id AS VARCHAR(3)) AS k FROM t /**ASSERT UNIQUE(k)**/  --~ PROVED
+
+-- case: postgres_cast_to_text_keeps_a_key
+-- dialect: postgres
+CREATE TABLE p (id varchar PRIMARY KEY, n integer UNIQUE, u uuid UNIQUE, d date UNIQUE);
+SELECT id::text AS a, CAST(n AS text) AS b, u::text AS c, CAST(d AS timestamptz) AS e FROM p
+/**ASSERT UNIQUE(a)**/  --~ PROVED
+/**ASSERT UNIQUE(b)**/  --~ PROVED
+/**ASSERT UNIQUE(c)**/  --~ PROVED
+/**ASSERT UNIQUE(e)**/  --~ PROVED
+
+-- case: postgres_varchar_n_truncates
+-- dialect: postgres
+-- `'abcd'::varchar(3)` is 'abc', as is 'abce'.
+CREATE TABLE p (id varchar PRIMARY KEY, n integer UNIQUE);
+SELECT CAST(id AS varchar(3)) AS a, CAST(n AS varchar(20)) AS b FROM p
+/**ASSERT UNIQUE(a)**/  --~ UNKNOWN
+/**ASSERT UNIQUE(b)**/  --~ UNKNOWN
+
+-- case: postgres_timestamp_precision
+-- dialect: postgres
+-- timestamp(3) rounds a timestamp(6).
+CREATE TABLE p (ts timestamp(3) UNIQUE, us timestamp(6) UNIQUE);
+SELECT CAST(ts AS timestamp(6)) AS a, CAST(us AS timestamp(3)) AS b FROM p
+/**ASSERT UNIQUE(a)**/  --~ PROVED
+/**ASSERT UNIQUE(b)**/  --~ UNKNOWN
+
+-- case: bigquery_cast_to_string_keeps_a_key
+-- dialect: bigquery
+-- A cast into STRING(3) raises for a longer value rather than truncate.
+CREATE TABLE p (id INT64 PRIMARY KEY NOT ENFORCED, s STRING UNIQUE NOT ENFORCED, d DATE UNIQUE NOT ENFORCED);
+SELECT CAST(id AS STRING) AS a, CAST(s AS STRING(3)) AS b, CAST(d AS DATETIME) AS c FROM p
+/**ASSERT UNIQUE(a)**/  --~ PROVED
+/**ASSERT UNIQUE(b)**/  --~ PROVED
+/**ASSERT UNIQUE(c)**/  --~ PROVED
+
+-- case: bigquery_text_read_as_a_number_loses_a_key
+-- dialect: bigquery
+CREATE TABLE p (s STRING UNIQUE NOT ENFORCED);
+SELECT CAST(s AS INT64) AS a FROM p /**ASSERT UNIQUE(a)**/  --~ UNKNOWN
+
+-- case: snowflake_cast_to_varchar_keeps_a_key
+-- dialect: snowflake
+CREATE TABLE p (id INT PRIMARY KEY RELY, d DATE UNIQUE RELY, ts TIMESTAMP_NTZ UNIQUE RELY);
+SELECT CAST(id AS VARCHAR) AS a, CAST(d AS TIMESTAMP_NTZ) AS b, CAST(ts AS VARCHAR) AS c FROM p
+/**ASSERT UNIQUE(a)**/  --~ PROVED
+/**ASSERT UNIQUE(b)**/  --~ PROVED
+-- The default output format keeps milliseconds only.
+/**ASSERT UNIQUE(c)**/  --~ UNKNOWN
+
+-- case: mysql_casts
+-- dialect: mysql
+-- CHAR compares ignoring case, so text keeps no key; SIGNED and DATETIME do.
+CREATE TABLE p (id INT PRIMARY KEY, d DATE UNIQUE, s VARCHAR(10) UNIQUE);
+SELECT CAST(id AS SIGNED) AS a, CAST(d AS DATETIME) AS b, CAST(id AS CHAR) AS c, CAST(s AS SIGNED) AS e FROM p
+/**ASSERT UNIQUE(a)**/  --~ PROVED
+/**ASSERT UNIQUE(b)**/  --~ PROVED
+/**ASSERT UNIQUE(c)**/  --~ UNKNOWN
+/**ASSERT UNIQUE(e)**/  --~ UNKNOWN
+
+-- case: trino_casts
+-- dialect: trino
+CREATE TABLE p (id bigint PRIMARY KEY, s varchar UNIQUE);
+SELECT CAST(id AS varchar) AS a, CAST(s AS varchar(3)) AS b FROM p
+/**ASSERT UNIQUE(a)**/  --~ PROVED
+/**ASSERT UNIQUE(b)**/  --~ UNKNOWN

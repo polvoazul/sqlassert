@@ -40,13 +40,29 @@ Snowflake's star modifiers leave the select opaque although DuckDB's expand.
   - A reflecting call's reason reaches a join key's explanation, not a
     projection key's: closure evidence does not record the `down` mapping
     of `_one_to_one`.
-- [ ] **One cast table.** `DialectSemantics.casts`: widening, injective or
+- [x] **One cast table.** `DialectSemantics.casts`: widening, injective or
   lossy per pair of type families, family rules plus per-dialect entries,
   in every dialect (tentative where unprobed). `ValueTyping` carries length,
   precision and scale where they decide it. CAST's properties ask the
   table; implicit casts in comparisons ask it through the dialect's
   coercion side; `ValueTyping.casts_to` and `injective_casts` fold in.
   Certifier probes for the pairs.
+  Done: `ir.CastTable` (family rules within a family and integer/decimal
+  across; `classify(source, target)`, and `compared(a, b)` for the side a
+  comparison casts, by a general coercion order), its entries
+  `DialectSemantics.casts` as `(family, family, kind)` with
+  `("text", "sized text", "widening")` where a short VARCHAR(n) raises or
+  ignores its length. `ValueTyping` gained `family`, `length`, `precision`,
+  `scale` and the dialect's `casts`. CAST reflects equality when the table
+  says widening or injective into a type compared by identity. Probes
+  `cast(T->U)=KIND`: certified on DuckDB 2.0.1, tentative elsewhere. Left open:
+  - A projection key's UNKNOWN does not say which cast lost it (Part 1's
+    open item: closure evidence does not record `_one_to_one`'s mapping).
+  - One-way facts (an INT beside a DOUBLE, a number beside text) and a
+    comparison whose common type is neither side's (MySQL's DATE beside
+    TIMESTAMP, as DATETIME) stay lossy.
+  - Decimal precision without parameters (DuckDB's DECIMAL is (18,3)) is
+    not claimed per dialect, so such a decimal casts only to itself.
 - [ ] **Star modifiers in every dialect.** BigQuery, Databricks, Spark and
   ClickHouse `* EXCEPT`/`REPLACE`, Snowflake `* EXCLUDE`/`REPLACE`/`RENAME`
   expand like DuckDB's; `ILIKE`, ClickHouse `APPLY` and `COLUMNS('re')` stay

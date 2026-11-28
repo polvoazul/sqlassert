@@ -42,9 +42,10 @@ where the type is lost: `values`, `computed`, `opaque-relation`,
 `set-operation`, `table`, `type-mismatch`), `expression-key` (every equality
 compares an expression that binds no column: a deterministic function of one
 input's columns binds the other's column when the comparison fixes it, and
-a one-to-one function of a column (`-x`, `x + 1`, `x * 2` over exact numbers) binds
-that column; a product of columns, a remainder, a float, a cast to another
-type, a volatile function does not),
+a one-to-one function of a column (`-x`, `x + 1`, `x * 2` over exact numbers,
+a cast the dialect's cast table keeps one-to-one: `CAST(n AS VARCHAR)`) binds
+that column; a product of columns, a remainder, a float, a lossy cast
+(`CAST(s AS INT)`), a volatile function does not),
 `no-unique-set` (the bound columns reach the Row Identity of neither input),
 with who can act, the first that applies: `cascade` (an input has a join with
 no proved Join Cardinality or an unsupported construct below it, so fixing that
@@ -92,11 +93,22 @@ _Avoid_: Same type, lossless comparison
 An equality `a = b` that fixes `a`: once `b`'s value is known, at most one
 value of `a` makes it TRUE. An Exact Comparison is one; so is one where the
 engine casts a side into the other's type keeping different values
-different, both compared by identity (a DATE beside a TIMESTAMP is its
-midnight: each fixes the other, though they are not the same value). What an
+different (the dialect's cast table, `DialectSemantics.casts`), both compared
+by identity (a DATE beside a TIMESTAMP is its midnight: each fixes the other,
+though they are not the same value). What an
 equality binds as a join key, pins, or makes a Functional Dependency of, ask
 this ([ADR 0009](docs/adr/0009-equal-and-fixing-comparisons.md)).
 _Avoid_: Determining comparison
+
+**Cast Table**:
+A dialect's facts about casts between type families (`DialectSemantics.casts`,
+[ADR 0011](docs/adr/0011-builtin-properties-are-functions-of-their-arguments.md)):
+each cast keeps every value (widening), changes values but keeps different
+ones different (injective: an integer as text, a DATE as its midnight), or
+may make two values one (lossy: text read as a number, a float, narrowing).
+An explicit `CAST` keeps keys and binds join keys when it is not lossy; a
+comparison asks it for the side the engine casts.
+_Avoid_: Injective casts, implicit cast list
 
 **Lossy Comparison**:
 An equality comparison (`=`, `<>`, `IS [NOT] DISTINCT FROM`, an IN list or

@@ -81,6 +81,16 @@ def test_a_probe_finds_a_wrong_fact():
     assert result.outcome == "FAIL"
 
 
+def test_a_cast_probe_finds_a_cast_that_merges_values():
+    # Two times of one day are one date; 1.5 and 1.05 are one integer.
+    wrong = certify.replace(certify.semantics("duckdb"), casts=(("timestamp", "date", "injective"), ("decimal", "integer", "injective")))
+    probed = [fact for fact in certify.facts("duckdb", wrong) if fact.name.startswith("cast(")]
+
+    results = certify.run(duckdb.connect().cursor(), "duckdb", probed)
+
+    assert [result.outcome for result in results] == ["FAIL", "FAIL"]
+
+
 def test_a_vacuous_fact_is_undefined_on_that_version_not_certified():
     fact = certify.Fact("total(//)", "checked_division=False", ())
     provenance = {"trino": {"total(//)": {"engine": ["trino 484"]}}}

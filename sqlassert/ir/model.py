@@ -192,6 +192,19 @@ class Builtin:
         return count >= self.arity if self.variadic else count == self.arity
 
 
+# What a type is, for its casts (`CastTable`): the families a dialect's
+# cast table classifies casts between. A type in none of them (an unsigned
+# integer, CHAR, an interval, binary) casts only to its own type.
+type TypeFamily = Literal["integer", "decimal", "float", "text", "boolean", "uuid", "date", "time", "timestamp", "timestamptz"]
+# ADR 0009's three kinds of cast: values unchanged; values changed but
+# different ones kept different; two values possibly made one.
+type CastKind = Literal["widening", "injective", "lossy"]
+# The target of a cast table entry: a family, or "sized text", a text type of
+# declared length shorter than the value (`text -> sized text` is "widening"
+# where such a cast keeps the value or raises, absent where it truncates).
+type CastTarget = TypeFamily | Literal["sized text"]
+
+
 @dataclass(frozen=True)
 class ValueTyping:
     """How the values of a typed expression compare, as a column declared with
@@ -206,10 +219,15 @@ class ValueTyping:
     its `integer` width rank when it is a signed integer type (TINYINT 0, up;
     unsigned types are none), whether it is `text` (any character type, in any
     collation the dialect ships as default), and whether it is `temporal` (a
-    date, time or timestamp), and the types it `casts_to` when compared with
-    them, keeping different values different (`DialectSemantics.injective_casts`:
-    a DATE becomes its midnight beside a TIMESTAMP). An expression whose type
-    is not known has no ValueTyping."""
+    date, time or timestamp).
+
+    For its casts (`CastTable`): its `family`, and the parameters that decide
+    a cast within one: a text type's declared `length` (None: unsized), a
+    decimal's `precision` and `scale`, a time or timestamp's fractional
+    `precision` (None: not declared, the dialect's default). `casts` is the
+    dialect's cast table, which a comparison with another type asks; None
+    where no dialect made the type. An expression whose type is not known
+    has no ValueTyping."""
 
     comparison_type: str
     binary_text: bool
@@ -219,7 +237,127 @@ class ValueTyping:
     integer: int | None = None
     text: bool = False
     temporal: bool = False
-    casts_to: frozenset[str] = frozenset()
+    family: TypeFamily | None = None
+    length: int | None = None
+    precision: int | None = None
+    scale: int | None = None
+    casts: CastTable | None = field(default=None, compare=False, repr=False)
+
+
+# The digits of the largest value of each signed integer width rank
+# (`ValueTyping.integer`: TINYINT 127 has 3), and the digits every value of
+# that many digits fits in (TINYINT holds every 2-digit number).
+_INTEGER_DIGITS = (3, 5, 7, 10, 19, 39, 77)
+_INTEGER_FULL_DIGITS = (2, 4, 6, 9, 18, 38, 76)
+
+# Which side a comparison of two families casts (`CastTable.compared`): the
+# one earlier in its group, into the other's type. Text beside any other
+# family is cast to it. Pairs in no group have no modelled common type.
+_COERCION_GROUPS: tuple[tuple[TypeFamily, ...], ...] = (("integer", "decimal", "float"), ("date", "timestamp", "timestamptz"))
+
+
+@dataclass(frozen=True)
+class CastTable:
+    """A dialect's casts (ADR 0011): whether a cast from one type to another
+    keeps each value (widening), changes values but keeps different ones
+    different (injective), or may make two values one (lossy), ADR 0009.
+
+    Family rules, the same in every dialect, decide a cast within a family:
+    an integer into one at least as wide; a decimal into one with at least
+    its scale and integer digits; text into unsized text, or into text at
+    least as long; a time or timestamp into one of its own precision or a
+    declared finer one. An integer goes into a decimal with room for its
+    digits, a decimal of scale 0 into an integer that holds its digits. Any
+    other type casts only to itself. Across families, `entries` are the
+    dialect's facts (`DialectSemantics.casts`): each pair of families listed
+    is that kind; any other pair is lossy. An unknown type is lossy.
+
+    The same cast serves a comparison (`compared`), which casts one side into
+    the other's type."""
+
+    entries: tuple[tuple[TypeFamily, CastTarget, CastKind], ...] = ()
+
+    def classify(self, source: ValueTyping | None, target: ValueTyping | None) -> tuple[CastKind, str]:
+        """The kind of a cast of `source` values to `target`'s type, and why."""
+        if source is None or target is None:
+            return "lossy", "a type is not known"
+        cast = f"{source.comparison_type} to {target.comparison_type}"
+        if source.family is None or target.family is None:
+            if source.comparison_type == target.comparison_type:
+                return "widening", f"a cast from {cast} is to the same type"
+            return "lossy", f"sqlassert knows no cast from {cast} that keeps values apart"
+        if source.family == target.family:
+            return self._within(source, target, cast)
+        match source.family, target.family:
+            case "integer", "decimal":
+                room = target.precision is not None and target.scale is not None and source.integer is not None
+                if room and target.precision - target.scale >= _INTEGER_DIGITS[source.integer]:
+                    return "widening", f"a cast from {cast} has room for every integer"
+                return "lossy", f"a cast from {cast} may lack room for an integer"
+            case "decimal", "integer":
+                if source.scale == 0 and source.precision is not None and target.integer is not None and source.precision <= _INTEGER_FULL_DIGITS[target.integer]:
+                    return "widening", f"a cast from {cast} holds every value"
+                return "lossy", f"a cast from {cast} may round or lack room"
+            case _:
+                pass
+        kind = self._entry(source.family, target.family)
+        if kind == "lossy":
+            return "lossy", f"a cast from {cast} may make two values one"
+        if target.family == "text" and target.length is not None and self._entry("text", "sized text") != "widening":
+            return "lossy", f"a cast from {cast} truncates to {target.length} characters"
+        return kind, f"a cast from {cast} keeps different values different"
+
+    def _within(self, source: ValueTyping, target: ValueTyping, cast: str) -> tuple[CastKind, str]:
+        same = source.comparison_type == target.comparison_type
+        match source.family:
+            case "integer" if source.integer is not None and target.integer is not None:
+                if target.integer >= source.integer:
+                    return "widening", f"a cast from {cast} widens"
+                return "lossy", f"a cast from {cast} narrows"
+            case "decimal" if not same:
+                match source.precision, source.scale, target.precision, target.scale:
+                    case int(precision), int(scale), int(wider), int(finer) if finer >= scale and wider - finer >= precision - scale:
+                        return "widening", f"a cast from {cast} widens"
+                    case _:
+                        pass
+                return "lossy", f"a cast from {cast} may round or lack room"
+            case "text":
+                if target.length is None or source.length is not None and source.length <= target.length:
+                    return "widening", f"a cast from {cast} keeps the text"
+                if self._entry("text", "sized text") == "widening":
+                    return "widening", f"a cast from {cast} keeps the text or raises"
+                return "lossy", f"a cast from {cast} truncates to {target.length} characters"
+            case "time" | "timestamp" | "timestamptz":
+                finer = source.precision is not None and target.precision is not None and target.precision >= source.precision
+                if same and (source.precision == target.precision or finer):
+                    return "widening", f"a cast from {cast} keeps the fraction of a second"
+                return "lossy", f"a cast from {cast} may round"
+            case _:
+                pass
+        if same:
+            return "widening", f"a cast from {cast} is to the same type"
+        return "lossy", f"sqlassert knows no cast from {cast} that keeps values apart"
+
+    def _entry(self, source: TypeFamily, target: CastTarget) -> CastKind:
+        return next((kind for entry_source, entry_target, kind in self.entries if (entry_source, entry_target) == (source, target)), "lossy")
+
+    def compared(self, left: ValueTyping, right: ValueTyping) -> tuple[CastKind, str]:
+        """The kind of the cast a comparison of `left` with `right` applies to
+        the side it casts into the other's type (the other is unchanged):
+        within a family the narrower side, else the side earlier in its
+        coercion group (an integer beside a decimal, a date beside a
+        timestamp), text beside anything else. Lossy where no common type is
+        modelled."""
+        if left.family is not None and left.family == right.family:
+            kind, why = self.classify(left, right)
+            return (kind, why) if kind != "lossy" else self.classify(right, left)
+        for source, target in ((left, right), (right, left)):
+            if source.family == "text" and target.family is not None:
+                return self.classify(source, target)
+            for group in _COERCION_GROUPS:
+                if source.family in group and target.family in group and group.index(source.family) < group.index(target.family):
+                    return self.classify(source, target)
+        return "lossy", f"no common type of {left.comparison_type} and {right.comparison_type} is modelled"
 
 
 @dataclass(frozen=True)

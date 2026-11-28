@@ -221,11 +221,12 @@ CREATE TABLE nums (v INTEGER UNIQUE);
 SELECT * FROM nums /**ASSERT MANY TO ONE**/ JOIN codes ON codes.code = CAST(nums.v AS VARCHAR)
 --~ PROVED
 
--- case: a_cast_to_text_is_not_inverted
+-- case: a_cast_of_an_integer_to_text_is_inverted
+-- Different integers are different text, so a code matches at most one number.
 CREATE TABLE codes (code VARCHAR PRIMARY KEY);
 CREATE TABLE nums (v INTEGER UNIQUE);
 SELECT * FROM nums /**ASSERT ONE TO MANY**/ JOIN codes ON codes.code = CAST(nums.v AS VARCHAR)
---~ UNKNOWN
+--~ PROVED
 
 -- A BIGINT cast to DOUBLE to be compared loses its low bits: 2^53 and 2^53 + 1
 -- are one double, so two keys match one row.

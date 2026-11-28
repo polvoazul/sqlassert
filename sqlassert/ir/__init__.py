@@ -1,6 +1,6 @@
 """Relational intermediate representation."""
 
-from sqlassert.ir.model import Accumulation, Aggregate, AggregateCall, Alias, And, AnyAggregate, AnyRelation, AnyScalar, Argument, ArgumentTyping, Assertion, Builtin, Call, CallProperties, Coalesce, ColumnRef, Constant, Count, Distinct, Elements, Equality, Filter, InList, IsNotNull, IsNull, Join, JoinKind, Limit, NamedRelation, Node, NullLiteral, NullSafeEquality, OpaqueExpression, OpaquePureFunction, OpaqueRelation, Or, OutputColumn, Program, Project, QualifyByPartition, RecursiveRelation, RelationExpr, RelationRole, ScalarExpr, SetOperation, SimpleCase, ValuesList, ValueTyping, LiteralValue, PropertyFunction, SetOperator, children, conjuncts, determinants, strict_inputs, total
+from sqlassert.ir.model import Accumulation, Aggregate, AggregateCall, Alias, And, AnyAggregate, AnyRelation, AnyScalar, Argument, ArgumentTyping, Assertion, Builtin, Call, CallProperties, CastKind, CastTable, CastTarget, Coalesce, ColumnRef, Constant, Count, Distinct, Elements, Equality, Filter, InList, IsNotNull, IsNull, Join, JoinKind, Limit, NamedRelation, Node, NullLiteral, NullSafeEquality, OpaqueExpression, OpaquePureFunction, OpaqueRelation, Or, OutputColumn, Program, Project, QualifyByPartition, RecursiveRelation, RelationExpr, RelationRole, ScalarExpr, SetOperation, SimpleCase, TypeFamily, ValuesList, ValueTyping, LiteralValue, PropertyFunction, SetOperator, children, conjuncts, determinants, strict_inputs, total
 
 __all__ = [
     "Accumulation",
@@ -14,6 +14,9 @@ __all__ = [
     "Builtin",
     "Call",
     "CallProperties",
+    "CastKind",
+    "CastTable",
+    "CastTarget",
     "Assertion",
     "Coalesce",
     "ColumnRef",
@@ -50,6 +53,7 @@ __all__ = [
     "SetOperation",
     "SetOperator",
     "ValuesList",
+    "TypeFamily",
     "ValueTyping",
     "Argument",
     "ArgumentTyping",

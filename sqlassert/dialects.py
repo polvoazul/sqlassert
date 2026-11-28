@@ -22,7 +22,10 @@ versions it was certified on or the vendor doc it rests on
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from sqlassert.ir.model import CastKind, CastTarget, TypeFamily
 
 # How a dialect treats a declared key (PRIMARY KEY, UNIQUE) or foreign key:
 # enforced; informational, trusted when marked `RELY`; or informational only.
@@ -71,15 +74,20 @@ class DialectSemantics:
     # identical. Not where it keeps the zone it was given (Trino, Snowflake's
     # TIMESTAMP_TZ, Oracle): equal instants in two zones differ as text.
     zoned_timestamp_is_instant: bool = False
-    # Pairs `(T, U)`, as the engine names the types: comparing a T with a U,
-    # the engine casts the T to U, and that cast keeps different values
-    # different but changes each (a DATE becomes its midnight). Each side then
-    # fixes the other, though they are not equal (ADR 0009). A cast that keeps
-    # each value as it is (INT to BIGINT, TIMESTAMP(3) to TIMESTAMP(6)) is not
-    # listed: those sides are equal. Certified as `injective_cast(T->U)`: the
-    # date's midnight is equal to the U, and a later time that day is not
-    # (which an engine casting the U down to a DATE would match).
-    injective_casts: tuple[tuple[str, str], ...] = ()
+    # The casts between type families that keep different values different,
+    # each `(source, target, kind)` (`ir.CastTable`, ADR 0011): "widening",
+    # values unchanged, or "injective", each value changed but different ones
+    # kept apart (a DATE becomes its midnight). A pair not listed is lossy.
+    # Within a family the rules are general (an integer into a wider one),
+    # except `("text", "sized text", "widening")`: a cast into a text type
+    # shorter than the value keeps it or raises, where it does not truncate.
+    # An explicit CAST asks the table, and so does a comparison of two types,
+    # for the side it casts (a DATE beside a TIMESTAMP, ADR 0009). Certified
+    # as `cast(T->U)=KIND`: as many distinct values after the cast as before,
+    # over values chosen to break it, and a DATE equal to its midnight but not
+    # to a later time that day (which an engine casting the timestamp down to
+    # a DATE would match).
+    casts: tuple[tuple[TypeFamily, CastTarget, CastKind], ...] = ()
     pipes: PipesMeaning = None
     concat: ConcatMeaning = None
     # What `concat_ws(sep, a, ...)` does with a NULL value (a NULL separator
@@ -184,6 +192,30 @@ class DialectSemantics:
         return "rely" in (self.unique_keys, self.foreign_keys)
 
 
+# The casts every engine keeps apart, by type family (`DialectSemantics.casts`):
+# an integer or decimal written as text in its one canonical form (a decimal
+# at its declared scale or without trailing zeros, either way one text per
+# value), a boolean as 1 and 0 or as text, a date, time or timestamp as ISO
+# text with every fraction of a second it has, a DATE as its midnight in a
+# timestamp with no zone. Each dialect states its own; tentative where unprobed.
+_CASTS: tuple[tuple[TypeFamily, CastTarget, CastKind], ...] = (
+    ("integer", "text", "injective"),
+    ("decimal", "text", "injective"),
+    ("boolean", "integer", "injective"),
+    ("boolean", "text", "injective"),
+    ("date", "text", "injective"),
+    ("time", "text", "injective"),
+    ("timestamp", "text", "injective"),
+    ("date", "timestamp", "injective"),
+)
+# A DATE as its midnight in the session zone: two dates are two instants in every zone.
+_DATE_TO_INSTANT: tuple[TypeFamily, CastTarget, CastKind] = ("date", "timestamptz", "injective")
+# A UUID as its canonical lower-case hyphenated text.
+_UUID_TO_TEXT: tuple[TypeFamily, CastTarget, CastKind] = ("uuid", "text", "injective")
+# A cast into text shorter than the value raises (or ignores the length) rather than truncate.
+_SIZED_TEXT_KEEPS: tuple[TypeFamily, CastTarget, CastKind] = ("text", "sized text", "widening")
+
+
 # Spark 4 and Databricks under ANSI mode, their default (ADR 0006): overflow
 # and a bad CAST raise. Apache Spark's docs say `div` by zero is NULL and do
 # not say a failed implicit cast in a comparison raises; Databricks's say
@@ -194,8 +226,9 @@ _SPARK = DialectSemantics(
     text_is_binary=True,  # UTF8_BINARY is the default collation.
     zoned_timestamp_is_instant=True,
     # Tentative: a DATE beside a TIMESTAMP (an instant) is its midnight in
-    # the session zone, beside a TIMESTAMP_NTZ its midnight.
-    injective_casts=(("DATE", "TIMESTAMP"), ("DATE", "TIMESTAMP_NTZ")),
+    # the session zone, beside a TIMESTAMP_NTZ its midnight. A cast into
+    # VARCHAR(n) is not claimed to keep the text.
+    casts=(*_CASTS, _DATE_TO_INSTANT),
     pipes="strict",
     concat="strict",
     concat_ws="skips-null",
@@ -240,9 +273,10 @@ _JSON_TABLE_COLUMNS = ("key", "value", "type", "atom", "id", "parent", "fullkey"
 
 _SEMANTICS: dict[str, DialectSemantics] = {
     "duckdb": DialectSemantics(
-        # A DATE compared with a TIMESTAMP is its midnight (probed); with a
-        # TIMESTAMP WITH TIME ZONE, its midnight in the session zone.
-        injective_casts=(("DATE", "TIMESTAMP"), ("DATE", "TIMESTAMP WITH TIME ZONE")),
+        # A DATE compared with a TIMESTAMP is its midnight; with a TIMESTAMP
+        # WITH TIME ZONE, its midnight in the session zone. VARCHAR(n) ignores
+        # its length.
+        casts=(*_CASTS, _DATE_TO_INSTANT, _UUID_TO_TEXT, _SIZED_TEXT_KEEPS),
         checked_arithmetic=True,
         checked_sum=True,
         text_is_binary=True,
@@ -290,8 +324,9 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         alias_named_table_functions=("range", "generate_series", "unnest"),
     ),
     "postgres": DialectSemantics(
-        # Tentative: date = timestamp(tz) compares the date's midnight.
-        injective_casts=(("date", "timestamp"), ("date", "timestamptz")),
+        # Tentative: date = timestamp(tz) compares the date's midnight. A cast
+        # into varchar(n) truncates silently, so it is not listed.
+        casts=(*_CASTS, _DATE_TO_INSTANT, _UUID_TO_TEXT),
         checked_arithmetic=True,
         checked_division=True,
         checked_sum=True,
@@ -350,8 +385,9 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     "mysql": DialectSemantics(
         # Tentative: a DATE beside a DATETIME is its midnight. Not TIMESTAMP:
         # it is compared as a local DATETIME, and the fall-back hour gives two
-        # instants one local time.
-        injective_casts=(("DATE", "DATETIME"),),
+        # instants one local time. A CAST to text is a CHAR, compared ignoring
+        # case, so its entries never make a key.
+        casts=_CASTS,
         # `*` over USING: the USING columns first, in the left input's order (probed, 8.4).
         using_star_order="left_order",
         # MySQL under its default strict sql_mode only (docs/dialects.md), so
@@ -394,8 +430,10 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     ),
     "snowflake": DialectSemantics(
         # Tentative: a DATE beside a TIMESTAMP_NTZ (TIMESTAMP and DATETIME by
-        # default) is its midnight. Not TIMESTAMP_TZ: it keeps the zone.
-        injective_casts=(("DATE", "TIMESTAMP_NTZ"), ("DATE", "TIMESTAMP"), ("DATE", "DATETIME")),
+        # default) is its midnight. Not TIMESTAMP_TZ: it keeps the zone. Not a
+        # time or timestamp as text: the default output formats drop digits
+        # (`HH24:MI:SS`, `.FF3`). A cast into VARCHAR(n) raises for a longer value.
+        casts=(*(entry for entry in _CASTS if entry[0] not in ("time", "timestamp")), _SIZED_TEXT_KEEPS),
         # Not `checked_arithmetic`: its docs never say integer overflow raises.
         checked_division=True,
         text_is_binary=True,  # With no COLLATE, text compares by its UTF-8 representation.
@@ -431,8 +469,9 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         literal_types=(("decimal", "NUMBER"), ("exponent", "NUMBER")),
     ),
     "bigquery": DialectSemantics(
-        # Tentative: a DATE beside a DATETIME is its midnight.
-        injective_casts=(("DATE", "DATETIME"),),
+        # Tentative: a DATE beside a DATETIME is its midnight. A cast into
+        # STRING(n) raises for a longer value.
+        casts=(*_CASTS, _SIZED_TEXT_KEEPS),
         checked_arithmetic=True,
         checked_division=True,
         # Its docs: overflow raises, and NaN or an infinity makes NaN or an infinity.
@@ -483,7 +522,8 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     ),
     "redshift": DialectSemantics(
         # Tentative: a DATE beside a TIMESTAMP or TIMESTAMPTZ is its midnight.
-        injective_casts=(("DATE", "TIMESTAMP"), ("DATE", "TIMESTAMPTZ")),
+        # A cast into VARCHAR(n) truncates.
+        casts=(*_CASTS, _DATE_TO_INSTANT),
         checked_arithmetic=True,
         checked_division=True,
         # Not `checked_sum`: its docs say nothing of a sum that overflows or meets NaN.
@@ -523,8 +563,9 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     ),
     "spark": _SPARK,
     "hive": DialectSemantics(casts_raise=False, pipes="strict", concat="strict", unique_keys="unenforced", foreign_keys="unenforced",
-        # Tentative: a DATE beside a TIMESTAMP is its midnight.
-        injective_casts=(("DATE", "TIMESTAMP"),),
+        # Tentative: a DATE beside a TIMESTAMP is its midnight. A cast into
+        # VARCHAR(n) truncates.
+        casts=_CASTS,
         check_constraints="unenforced",
         # Tentative. Not SHA2: `sha2(x, n)` is NULL for an unsupported `n`.
         # Tentative, from its docs and memory. Not `concat` (BINARY of BINARY);
@@ -546,7 +587,8 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     # SQLite claims no function result type: a value's type is its own
     # (storage class), not its expression's.
     "sqlite": DialectSemantics(
-        # No `injective_casts`: SQLite has no date or time type.
+        # No `casts`: SQLite has no date or time type, and a column's declared
+        # type does not bound the storage classes of its values.
         pipes="strict",
         concat_ws="skips-null",
         using_star_order="left_position",
@@ -564,7 +606,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     # type is claimed.
     "clickhouse": DialectSemantics(
         # Tentative: a Date beside a DateTime or DateTime64 is its midnight.
-        injective_casts=(("Date", "DateTime"), ("Date", "DateTime64")),
+        casts=(*_CASTS, _UUID_TO_TEXT),
         concat_ws="strict", unique_keys="unenforced", foreign_keys="unenforced", hash_functions=("MD5Digest", "SHA", "SHA2"),
         # Tentative (probed by hand on 26.10, not certified): of a Nullable or
         # LowCardinality argument, the result is wrapped alike. Not `abs`
@@ -584,8 +626,10 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     ),
     "oracle": DialectSemantics(
         # Tentative: a DATE beside a TIMESTAMP keeps its time of day. Not
-        # TIMESTAMP WITH TIME ZONE: it keeps the zone.
-        injective_casts=(("DATE", "TIMESTAMP"),),
+        # TIMESTAMP WITH TIME ZONE: it keeps the zone. Not a date, time or
+        # timestamp as text: the default NLS formats drop the time of day and
+        # two digits of the year.
+        casts=tuple(entry for entry in _CASTS if entry[0] not in ("date", "time", "timestamp") or entry[1] != "text"),
         empty_string_is_null=True,
         # Tentative, from its docs and memory: text functions return VARCHAR2
         # or CLOB as their argument is, math functions keep NUMBER or a binary float.
@@ -623,8 +667,9 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     # one in the SQL describes a table some other engine holds.
     "trino": DialectSemantics(
         # Tentative: a DATE beside a TIMESTAMP(p) is its midnight. Not
-        # TIMESTAMP WITH TIME ZONE: it keeps the zone.
-        injective_casts=(("DATE", "TIMESTAMP"),),
+        # TIMESTAMP WITH TIME ZONE: it keeps the zone. A cast into varchar(n)
+        # truncates.
+        casts=(*_CASTS, _UUID_TO_TEXT),
         checked_arithmetic=True,
         checked_division=True,
         checked_sum=True,

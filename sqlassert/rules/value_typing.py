@@ -24,8 +24,9 @@ Every equality asks one of two questions (ADR 0009):
 - `fixes(bound, value)`: once `value` is known, is at most one value of
   `bound` TRUE against it? An equal comparison fixes; so does one where the
   engine casts a side into the other's type keeping different values
-  different (`ValueTyping.casts_to`: a DATE beside a TIMESTAMP is its
-  midnight). Join keys, Functional Dependencies and pinning a column read this.
+  different (the dialect's cast table, `ir.CastTable.compared`: a DATE beside
+  a TIMESTAMP is its midnight). Join keys, Functional Dependencies and
+  pinning a column read this.
 
 An unknown type gives no fact.
 
@@ -42,16 +43,17 @@ changes no type here.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import assert_never
 
 from sqlassert import ir
 from sqlassert.python_engine import Result, Stratum, analysis, current_arena
 
 # What `count(...)` is: an integer, not claimed to be a width.
-_BIGINT = ir.ValueTyping("BIGINT", False, True, True, integer=4)
+_BIGINT = ir.ValueTyping("BIGINT", False, True, True, integer=4, family="integer")
 # What exact arithmetic over a decimal is: no precision or scale is claimed, so no
 # type but another computed decimal's is the same.
-_DECIMAL_EXPRESSION = ir.ValueTyping("DECIMAL EXPRESSION", False, True, True)
+_DECIMAL_EXPRESSION = ir.ValueTyping("DECIMAL EXPRESSION", False, True, True, family="decimal")
 
 _ARITHMETIC = {"+", "-", "*", "unary -"}
 
@@ -164,11 +166,15 @@ def _column_typing(column: ir.OutputColumn) -> Result[ir.ValueTyping | None]:
             left, right = (_column_typing(arm) for arm in arms)
             first, second = left.value, right.value
             if first is not None and second is not None and first.comparison_type == second.comparison_type:
-                shared = ir.ValueTyping(
-                    first.comparison_type, first.binary_text and second.binary_text,
-                    first.identity_comparison and second.identity_comparison, first.exact_numeric and second.exact_numeric,
-                    first.floating and second.floating, first.integer if first.integer == second.integer else None,
-                    first.text and second.text, first.temporal and second.temporal, first.casts_to & second.casts_to,
+                shared = replace(
+                    first, binary_text=first.binary_text and second.binary_text,
+                    identity_comparison=first.identity_comparison and second.identity_comparison,
+                    exact_numeric=first.exact_numeric and second.exact_numeric, floating=first.floating and second.floating,
+                    integer=first.integer if first.integer == second.integer else None, text=first.text and second.text,
+                    temporal=first.temporal and second.temporal, family=first.family if first.family == second.family else None,
+                    length=first.length if first.length == second.length else None,
+                    precision=first.precision if first.precision == second.precision else None,
+                    scale=first.scale if first.scale == second.scale else None,
                 )
                 return Result(shared, "Both inputs of the set operation share the type", (column,), [left, right])
             return _unknown(column, "The inputs of the set operation do not share a type", [left, right])
@@ -260,6 +266,10 @@ def exact_comparison(left: ir.ScalarExpr, right: ir.ScalarExpr) -> Result[bool]:
         return Result(True, "Exact numbers compare by value whatever their width or scale", (left, right), premises)
     if _string_literal(left) and b.temporal and b.identity_comparison or _string_literal(right) and a.temporal and a.identity_comparison:
         return Result(True, "A string literal is read as the date or time it is compared with", (left, right), premises)
+    if a.identity_comparison and b.identity_comparison and (table := a.casts or b.casts) is not None:
+        kind, why = table.compared(a, b)
+        if kind == "widening":
+            return Result(True, f"The comparison widens a side: {why}", (left, right), premises)
     return Result(False, "The comparison may coerce a side and lose what tells values apart", (left, right), premises)
 
 
@@ -268,21 +278,21 @@ def fixes(bound: ir.ScalarExpr, value: ir.ScalarExpr) -> Result[bool]:
     """Whether `bound = value` fixes `bound`: once `value` is known, at most
     one value of `bound` makes it TRUE (ADR 0009). An equal comparison
     (`exact_comparison`) does. So does one where the engine casts one side
-    into the other's type, keeping different values different, and both
-    compare by identity: `day = ts` compares the date's midnight, so a
-    timestamp equals at most one date and a date at most one timestamp. Each
-    side fixes the other, though they are not equal."""
+    into the other's type, keeping different values different (the dialect's
+    cast table, `ir.CastTable.compared`), and both compare by identity:
+    `day = ts` compares the date's midnight, so a timestamp equals at most one
+    date and a date at most one timestamp. Each side fixes the other, though
+    they are not equal."""
     exact = exact_comparison(bound, value)
     if exact.value:
         return Result(True, "An equal comparison fixes each side", (bound, value), [exact])
     first, second = scalar_typing(bound), scalar_typing(value)
     premises = [exact, first, second]
     a, b = first.value, second.value
-    if a is not None and b is not None and a.identity_comparison and b.identity_comparison:
-        for source, target in ((a, b), (b, a)):
-            if target.comparison_type in source.casts_to:
-                why = f"The engine casts {source.comparison_type} to {target.comparison_type}, keeping different values different"
-                return Result(True, why, (bound, value), premises)
+    if a is not None and b is not None and a.identity_comparison and b.identity_comparison and (table := a.casts or b.casts) is not None:
+        kind, why = table.compared(a, b)
+        if kind != "lossy":
+            return Result(True, f"The comparison casts a side: {why}", (bound, value), premises)
     return Result(False, "The comparison may coerce a side and lose what tells values apart", (bound, value), premises)
 
 

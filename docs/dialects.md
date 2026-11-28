@@ -84,7 +84,7 @@ before dialects were listed; see "Not done").
 | comparisons never NULL (`casts_raise`) | yes | yes | yes (strict `sql_mode`) | yes | yes | Databricks yes; Spark no (not documented) | yes | yes (no implicit casts) |
 | text without `COLLATE` compared by identity (`text_is_binary`) | yes | yes | no (`_ci`) | yes (UTF-8 by default) | yes (binary by default) | yes (`UTF8_BINARY` by default) | no (trailing spaces ignored) | yes (no collations) |
 | zoned timestamp compared by identity (`zoned_timestamp_is_instant`) | yes | yes | yes (`TIMESTAMP`) | no (`TIMESTAMP_TZ` keeps the zone) | yes (`TIMESTAMP`) | yes (`TIMESTAMP`) | yes | no (keeps the zone) |
-| DATE cast to its midnight beside (`injective_casts`; ADR 0009) | TIMESTAMP, TIMESTAMPTZ (probed) | timestamp, timestamptz | DATETIME (not TIMESTAMP: compared as local time) | TIMESTAMP_NTZ (not TIMESTAMP_TZ) | DATETIME | TIMESTAMP, TIMESTAMP_NTZ | TIMESTAMP, TIMESTAMPTZ | TIMESTAMP (not WITH TIME ZONE) |
+| casts that keep values apart (`casts`; ADR 0011): an integer, decimal or boolean as text, a boolean as an integer, a DATE as its midnight in a TIMESTAMP, and | a date, time, timestamp or UUID as text; a DATE as TIMESTAMPTZ; VARCHAR(n) ignores its length (probed) | a date, time, timestamp or uuid as text; a date as timestamptz (not varchar(n): it truncates) | a date, time or timestamp as text (a CHAR, compared ignoring case, so no key); not a DATE as TIMESTAMP (compared as local time) | a date as text (not a time or timestamp: the output formats drop digits); VARCHAR(n) raises for a longer value | a date, time or timestamp as text; STRING(n) raises for a longer value (not a DATE as TIMESTAMP) | a date, time or timestamp as text; a DATE as TIMESTAMP (an instant) | a date, time or timestamp as text; a DATE as TIMESTAMPTZ | a date, time, timestamp or UUID as text (not varchar(n): it truncates) |
 | `\|\|` | strict | lenient (`ARRAY[1] \|\| NULL` is `{1}`) | OR | strict | strict | strict | strict | strict (arrays too) |
 | `concat()` | skips NULL | skips NULL | strict | strict | strict | strict | not modelled | strict |
 | `concat_ws()` | skips NULL | skips NULL | skips NULL | strict | none | skips NULL | none | not modelled (array overload) |
@@ -477,16 +477,18 @@ Builtin's property function says which argument it reflects equality in,
 are assumed to stay in range, [ADR 0007](adr/0007-exact-comparisons-assume-values-in-range.md),
 so an engine that wraps or turns to a float on overflow is read as one that
 does not).
-A CAST is not injective, so `CAST(m.ts AS DATE) = o.day` binds nothing of `m`
-while `m.day = CAST(o.ts AS DATE)` binds `day`.
+So is a CAST where the dialect's cast table keeps different values different
+(`DialectSemantics.casts`, below): `CAST(m.n AS VARCHAR) = o.code` binds `n`.
+`CAST(m.ts AS DATE) = o.day` binds nothing of `m`, two times of one day being
+one date, while `m.day = CAST(o.ts AS DATE)` binds `day`.
 
 An equality asks one of two questions ([ADR 0009](adr/0009-equal-and-fixing-comparisons.md),
 `rules/value_typing.py`). `fixes(bound, value)`: once `value` is known, at most
 one value of `bound` makes it TRUE; join keys, dependencies and pinning ask
 it. It holds when the comparison is equal, or when the engine casts one side
 into the other's type keeping different values different, both compared by
-identity (`DialectSemantics.injective_casts`: a DATE beside a TIMESTAMP is its
-midnight, so each fixes the other though they are not the same value).
+identity (the cast table, below: a DATE beside a TIMESTAMP is its midnight,
+so each fixes the other though they are not the same value).
 `exact_comparison`: the comparison is equal, a TRUE one meaning one value on
 both sides; what an equality merges (Equality Groups), the domains and
 coverage it moves, and the Hazard `Lossy comparison` ask it, the same in
@@ -504,6 +506,32 @@ are equal there), and neither does anything of unknown type. The Hazard
 `Lossy comparison` warns on a float whatever the other side, and on text
 compared with a number, a string literal included (`n = '5'`), in every
 dialect.
+
+The cast table ([ADR 0011](adr/0011-builtin-properties-are-functions-of-their-arguments.md),
+`ir.CastTable`) says of a cast from one type to another whether it keeps
+each value (widening), changes values but keeps different ones different
+(injective), or may make two values one (lossy, ADR 0009). An explicit CAST
+asks it, and so does a comparison of two types, for the side the engine
+casts: within a family the narrower, else the earlier of integer, decimal,
+float or of date, timestamp, zoned timestamp, and text beside anything else.
+Within a family the rules are the same in every dialect: an integer into one
+at least as wide, a decimal into one with at least its scale and integer
+digits, text into unsized text or text at least as long, a time or timestamp
+into its own precision or a declared finer one; an integer into a decimal with
+room for its digits, a decimal of scale 0 into an integer that holds them. Any
+other type casts only to itself. Across families, each dialect lists the
+pairs that keep values apart (`DialectSemantics.casts`, "Semantics by
+dialect"; Hive's and ClickHouse's are the common ones, ClickHouse with a UUID
+as text, Oracle's write no date or time as text, its NLS formats dropping the
+time of day and two digits of the year, and SQLite has none), and
+every other pair is lossy: text read as anything else (`'01'` and `'1'`), a
+float (it rounds, and `-0.0 = 0.0`), a timestamp beside a zoned one (local
+times repeat and skip), narrowing. A cast keeps a key only into a type
+compared by identity: an integer as MySQL's CHAR does not. A cast that raises
+for some value keeps keys too: it removes no row, it fails the query. Each
+entry is certified as `cast(T->U)=KIND` (as many distinct values after the cast
+as before, over values chosen to break it; a DATE equal to its midnight but
+not a later time that day); probed on DuckDB, tentative elsewhere.
 
 An operand has a type where `scalar_typing` finds one: a column's declared
 type (or its expression's); a CAST's (`ir.Call.typing`, the claim of `Types of
@@ -707,7 +735,7 @@ would replace that check if another dialect is modelled.
 Every claim a dialect's flags make, every Builtin fact
 (`strict(op)`, `total(op)`, `skips_null(op)`) `ir/convert/builtins.dialect_builtins`
 derives from them, and every function result type (`result_type(Node)=TYPE`,
-from `DialectSemantics.result_types`, `result_type(Node,ARGTYPE)=TYPE`, from `argument_result_types`, `values_type(KIND)=TYPE`, from `values_types`, `literal_type(KIND)=TYPE`, from `literal_types`, and `table_function(NAME)=COLUMNS`, from `table_functions`) has a provenance in `docs/dialect-provenance.json`:
+from `DialectSemantics.result_types`, `result_type(Node,ARGTYPE)=TYPE`, from `argument_result_types`, `values_type(KIND)=TYPE`, from `values_types`, `literal_type(KIND)=TYPE`, from `literal_types`, `table_function(NAME)=COLUMNS`, from `table_functions`, and `cast(T->U)=KIND`, from `casts`) has a provenance in `docs/dialect-provenance.json`:
 `{"engine": [versions]}` when probed on a real engine, `{"doc": url, "read":
 version or date}` when read in the engine's documentation, and
 `{"tentative": why}` when stated from memory,
@@ -751,8 +779,9 @@ when a later version supports the construct its probe runs there and
 decides. `--list` prints the probes without a connection; `--only` probes
 and records the facts it names, leaving the others' provenance as it is. A probe that expects an error
 (overflow, a failed cast, division by zero) declares the message it accepts as
-a regex; any other error fails. Injectivity is no fact: values are assumed
-to stay in range (ADR 0007), so `+`, `-` and negation over exact numbers,
+a regex; any other error fails. A cast table entry (`cast(T->U)=KIND`) is
+probed over values chosen to break it. Arithmetic's injectivity is no fact:
+values are assumed to stay in range (ADR 0007), so `+`, `-` and negation over exact numbers,
 and `*` by a non-zero literal, are injective in every dialect and nothing is
 probed for it. Nor is a division by a non-zero literal being never NULL where
 arithmetic is checked: it follows from `checked_arithmetic`, the only other
