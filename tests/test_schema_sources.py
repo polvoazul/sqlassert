@@ -66,6 +66,12 @@ CASES = {
         ("SELECT handle FROM accounts /**ASSERT UNIQUE(handle)**/",
          "SELECT * FROM logins /**ASSERT MANY TO ONE**/ JOIN accounts ON logins.account = accounts.handle"),
     ),
+    "UNIQUE INDEX": Case(
+        "CREATE TABLE accounts (id INTEGER PRIMARY KEY, handle VARCHAR); CREATE UNIQUE INDEX accounts_handle ON accounts (handle);",
+        "CREATE TABLE logins (account VARCHAR);",
+        ("SELECT handle FROM accounts /**ASSERT UNIQUE(handle)**/",
+         "SELECT * FROM logins /**ASSERT MANY TO ONE**/ JOIN accounts ON logins.account = accounts.handle"),
+    ),
     "NOT NULL": Case(
         "CREATE TABLE accounts (id INTEGER, handle VARCHAR NOT NULL);",
         "CREATE TABLE logins (account VARCHAR);",

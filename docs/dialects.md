@@ -254,6 +254,10 @@ views: `TABLES`, `COLUMNS`, `TABLE_CONSTRAINTS`, `KEY_COLUMN_USAGE`,
 `REFERENTIAL_CONSTRAINTS`, `VIEWS`. A subclass per dialect overrides only
 the hooks whose standard view is missing or incomplete there:
 
+- DuckDB: `duckdb_*()` catalog functions. Unique indexes come from
+  `duckdb_indexes()`, which lists only those `CREATE INDEX` made (not the
+  ones backing a key); one with an expression key part is skipped (its
+  stored `CREATE INDEX` is parsed to tell). DuckDB has no partial indexes.
 - Postgres: every hook reads `pg_catalog`, since `information_schema` shows a
   constraint only to a role with a privilege on its table other than SELECT,
   and a view's text only to its owner. It keeps only validated, enforced
@@ -276,7 +280,8 @@ the hooks whose standard view is missing or incomplete there:
   Redshift has no indexes.
 - Snowflake: key columns from `SHOW PRIMARY / UNIQUE / IMPORTED KEYS`, as
   Snowflake has no `KEY_COLUMN_USAGE`; `VIEW_DEFINITION` is a whole
-  `CREATE VIEW`.
+  `CREATE VIEW`. It has no unique indexes (a hybrid table's indexes are not
+  unique).
 - BigQuery: each dataset's own `project.dataset.INFORMATION_SCHEMA`; the
   fetcher is given the project and default dataset. Foreign keys come from
   `CONSTRAINT_COLUMN_USAGE`, which does not order columns, so only
@@ -286,6 +291,11 @@ the hooks whose standard view is missing or incomplete there:
   parameters; a name may be qualified by any catalog. It has no constraint
   views, and does not surface keys a connector's source enforces, so it
   reports NOT NULLs and no keys.
+
+BigQuery, Databricks and Trino have no unique indexes either. A unique
+index is a Unique Set exactly as `CREATE UNIQUE INDEX` in the SQL is, a lax
+key like UNIQUE (NULLs repeat), with the trust of the catalog's other keys;
+one over the same columns as another key is read once.
 
 Collation is the dialect's default, the only one sqlassert supports:
 per-table and per-column collations are not read, except that a column

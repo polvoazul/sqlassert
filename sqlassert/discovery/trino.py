@@ -3,8 +3,8 @@
 Trino federates catalogs, each with its own `catalog.information_schema`;
 a name may be qualified by any catalog. Its `information_schema` has
 `TABLES`, `COLUMNS` and `VIEWS` but no constraint views: Trino has no key
-constraints, and does not surface those a connector's source enforces, so a
-Trino catalog reports NOT NULLs and no keys. That loses proofs, never
+constraints or indexes, and does not surface those a connector's source
+enforces, so a Trino catalog reports NOT NULLs and no keys. That loses proofs, never
 soundness. Parameters are `?` (the client's qmark style).
 """
 

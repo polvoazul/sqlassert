@@ -441,7 +441,8 @@ report = analyze_database(sql, DuckDBKnowledgeFetcher(duckdb.connect("warehouse.
 ```
 
 The fetcher reads catalog metadata only (columns, nullability, primary keys,
-unique constraints, foreign keys, view definitions), never table rows. A
+unique constraints, unique indexes over plain columns, foreign keys, view
+definitions), never table rows. A
 catalog foreign key is used when the SQL reaches both of its tables. `CREATE` statements in
 the SQL take precedence over catalog objects of the same name; a catalog foreign
 key onto such a table binds to the SQL's declaration, and warns

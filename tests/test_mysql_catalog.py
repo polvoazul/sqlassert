@@ -14,6 +14,7 @@ from sqlassert.discovery.mysql import MySQLKnowledgeFetcher
 # CREATE TABLE customers (id INT PRIMARY KEY, email VARCHAR(50) NOT NULL UNIQUE,
 #     status ENUM('new', 'paid') NOT NULL, code VARCHAR(10) COLLATE utf8mb4_0900_bin,
 #     UNIQUE KEY lower_email ((lower(email))), UNIQUE KEY lower_code (code, (lower(email))));
+# CREATE UNIQUE INDEX email_again ON customers (email);
 # CREATE TABLE orders (id INT PRIMARY KEY, customer_id INT NOT NULL,
 #     FOREIGN KEY (customer_id) REFERENCES customers (id));
 # CREATE VIEW paid AS SELECT id, email FROM customers WHERE status = 'paid';
@@ -33,6 +34,7 @@ ANSWERS: dict[str, list[tuple[Any, ...]]] = {
     "SELECT TABLE_NAME, INDEX_NAME": [
         ("customers", "PRIMARY", "id"),
         ("customers", "email", "email"),
+        ("customers", "email_again", "email"),
         ("customers", "lower_email", None),
         ("customers", "lower_code", "code"),
         ("customers", "lower_code", None),
@@ -78,7 +80,8 @@ def test_tables_have_columns_and_keys_over_plain_columns():
 
     customers, orders = found["customers"], found["shop.orders"]
     assert customers.identity == "def.shop.customers" and customers.kind is DatabaseRelationKind.TABLE
-    # Neither index with a functional key part is a key, nor its plain columns alone.
+    # Neither index with a functional key part is a key, nor its plain columns
+    # alone; the unique index repeating UNIQUE (email) is read once.
     assert customers.primary_key == ("id",) and customers.unique_sets == (("email",),)
     # Columns have the dialect's default collation: per-column ones are not read.
     assert [(column.name, column.nullable, column.data_type) for column in customers.columns] == [

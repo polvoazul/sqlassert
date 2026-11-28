@@ -156,6 +156,24 @@ def test_an_enforced_foreign_key_proves_against_the_catalog(connection):
     assert [a.outcome for a in analyze_with(connection, "SELECT * FROM payments /**ASSERT FOREIGN KEY(order_id) REFERENCES users(id)**/").assertions] == [Outcome.UNKNOWN]
 
 
+def test_unique_indexes_over_plain_columns_are_unique_sets(connection):
+    connection.execute("""
+    CREATE TABLE handles (id INTEGER PRIMARY KEY, "Handle" VARCHAR, email VARCHAR, a INTEGER, b INTEGER, c INTEGER UNIQUE);
+    CREATE UNIQUE INDEX handles_handle ON handles ("Handle" DESC);
+    CREATE UNIQUE INDEX handles_email ON handles (lower(email));
+    CREATE UNIQUE INDEX handles_ab ON handles (a, (b + 1));
+    CREATE INDEX handles_b ON handles (b);
+    CREATE UNIQUE INDEX handles_id ON handles (id);
+    CREATE UNIQUE INDEX handles_c ON handles (c);
+    """)
+
+    handles, = DuckDBKnowledgeFetcher(connection).fetch_relation_metadata(("handles",)).values()
+
+    # An expression key part and a non-unique index state nothing; one repeating a key is read once.
+    assert (handles.primary_key, handles.unique_sets) == (("id",), (("c",), ("Handle",)))
+    assert analyze_with(connection, 'SELECT "Handle" FROM handles /**ASSERT UNIQUE("Handle")**/').proved
+
+
 # Column types and enums (issue 30); a COLLATE leaves a column untyped ---------
 
 TYPED = """

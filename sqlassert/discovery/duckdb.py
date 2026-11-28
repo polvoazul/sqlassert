@@ -1,9 +1,9 @@
 """DuckDB: the standard discovery, with DuckDB's `duckdb_*()` catalog functions.
 
-Every hook reads `duckdb_tables()`, `duckdb_views()`, `duckdb_columns()` or
-`duckdb_constraints()`; it never scans a table. Any DuckDB connection works
-(the `duckdb` module's, or one from any other client exposing `execute`), and
-sqlassert does not import a DuckDB driver.
+Every hook reads `duckdb_tables()`, `duckdb_views()`, `duckdb_columns()`,
+`duckdb_constraints()` or `duckdb_indexes()`; it never scans a table. Any
+DuckDB connection works (the `duckdb` module's, or one from any other client
+exposing `execute`), and sqlassert does not import a DuckDB driver.
 
 Queries run on the connection itself, not on a cursor: a DuckDB cursor is a
 new session, without the connection's temporary tables, `USE` or
@@ -26,7 +26,7 @@ from sqlassert.discovery.fetcher import (
     DatabaseRelationKind,
     DatabaseRelationMetadata,
 )
-from sqlassert.discovery.information_schema import FoundRelation, InformationSchemaKnowledgeFetcher, Key
+from sqlassert.discovery.information_schema import FoundRelation, InformationSchemaKnowledgeFetcher, Key, key_over_columns
 
 _SESSION = "SELECT current_database(), current_schema(), current_setting('search_path')"
 
@@ -57,6 +57,12 @@ FROM duckdb_constraints()
 WHERE constraint_type IN ({{kinds}}) AND {_TABLES}
 ORDER BY table_name, constraint_index
 """
+
+# Indexes created by CREATE INDEX only: the ones backing a PRIMARY KEY or
+# UNIQUE constraint are not listed, so a key is never read twice. DuckDB has
+# no partial indexes, and an index is checked from its creation, so every
+# unique one enforces uniqueness; one with an expression key part is skipped.
+_UNIQUE_INDEXES = f"SELECT table_name, sql FROM duckdb_indexes() WHERE is_unique AND {_TABLES} ORDER BY table_name, index_name"
 
 _VIEW = "SELECT sql FROM duckdb_views() WHERE database_name = %s AND schema_name = %s AND view_name = %s"
 
@@ -117,10 +123,15 @@ class DuckDBKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
         ]
 
     def keys(self, catalog: str, schema: str, tables: Sequence[str]) -> list[Key]:
-        return [
+        lookup = (catalog, schema, list(tables))
+        keys = [
             Key(table, tuple(members), kind == "PRIMARY KEY")
-            for table, kind, members, *_ in self._rows(_CONSTRAINTS.format(kinds="'PRIMARY KEY', 'UNIQUE'"), (catalog, schema, list(tables)))
+            for table, kind, members, *_ in self._rows(_CONSTRAINTS.format(kinds="'PRIMARY KEY', 'UNIQUE'"), lookup)
         ]
+        for table, sql in self._rows(_UNIQUE_INDEXES, lookup):
+            if (key := key_over_columns(table, self._index_columns(sql))) is not None:
+                keys.append(key)
+        return keys
 
     def foreign_keys(self, catalog: str, schema: str, tables: Sequence[str]) -> list[tuple[str, DatabaseForeignKey]]:
         return [
@@ -149,6 +160,24 @@ class DuckDBKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
                 if any(isinstance(constraint.args.get("kind"), exp.CollateColumnConstraint) for constraint in definition.constraints)
             )
         return collated
+
+    @staticmethod
+    def _index_columns(sql: str | None) -> list[str | None]:
+        """The key parts of a stored `CREATE INDEX`: a column's name, or None
+        for an expression; none when it cannot be parsed, which loses the key,
+        never soundness. `duckdb_indexes().expressions` is a list rendered as
+        text, which does not tell a quoted name from an expression."""
+        try:
+            create = sqlglot.parse_one(sql or "", read="duckdb")
+        except SqlglotError:
+            return []
+        index = create.this
+        params = index.args.get("params") if isinstance(index, exp.Index) else None
+        parts = params.args.get("columns") or () if isinstance(params, exp.IndexParameters) else ()
+        return [
+            part.this.name if isinstance(part, exp.Ordered) and isinstance(part.this, exp.Column) and not part.this.table else None
+            for part in parts
+        ]
 
     def _rows(self, sql: str, parameters: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
         """The rows of one catalog query, run on the connection (see the module

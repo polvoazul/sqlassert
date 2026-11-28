@@ -8,6 +8,8 @@ enforced: they hold only under `trust_unenforced_keys` (`dialects.py`); the
 `rely` column those commands return is not read. `VIEWS.VIEW_DEFINITION` is
 the whole `CREATE VIEW`, and names inside it resolve in the view's own
 database and schema. Names qualified by another database are not looked up.
+Snowflake has no unique indexes: a hybrid table's indexes are not unique, and
+its UNIQUE constraints are read with the other keys.
 """
 
 from __future__ import annotations

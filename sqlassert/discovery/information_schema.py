@@ -20,6 +20,7 @@ What it reports, and what it leaves out:
   by `DatabaseKnowledgeFetcher.bind`: where the dialect does not enforce them
   they hold only under `trust_unenforced_keys`.
 - A unique index with a `WHERE` or an expression key part is never a key.
+  One over the same columns as another key is reported once.
 """
 
 from __future__ import annotations
@@ -219,10 +220,11 @@ ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION
                 metadata[name] = DatabaseRelationMetadata(*path_key, DatabaseRelationKind.TABLE, own)
                 continue
             table_keys = keys.get(path_key, [])
+            primary_key = next((key.columns for key in table_keys if key.primary), ())
             metadata[name] = DatabaseRelationMetadata(
                 *path_key, DatabaseRelationKind.TABLE, own,
-                primary_key=next((key.columns for key in table_keys if key.primary), ()),
-                unique_sets=tuple(key.columns for key in table_keys if not key.primary),
+                primary_key=primary_key,
+                unique_sets=_distinct_sets(primary_key, [key.columns for key in table_keys if not key.primary]),
                 foreign_keys=tuple(foreign_keys.get(path_key, ())),
             )
         return metadata
@@ -321,6 +323,18 @@ def quoted(identifier: str, quote: str = '"') -> str:
 def placeholders(values: Sequence[Any]) -> str:
     """`%s, %s, ...`: one placeholder per value, for an IN list."""
     return ", ".join(["%s"] * len(values))
+
+
+def _distinct_sets(primary_key: tuple[str, ...], unique_sets: Sequence[tuple[str, ...]]) -> tuple[tuple[str, ...], ...]:
+    """Each unique set once, and none that repeats the primary key: a unique
+    index may repeat a UNIQUE constraint over the same columns."""
+    seen = {frozenset(name.lower() for name in primary_key)} if primary_key else set()
+    distinct: list[tuple[str, ...]] = []
+    for columns in unique_sets:
+        if (lowered := frozenset(name.lower() for name in columns)) not in seen:
+            seen.add(lowered)
+            distinct.append(columns)
+    return tuple(distinct)
 
 
 def _lower(path: tuple[str, str, str]) -> _Key:

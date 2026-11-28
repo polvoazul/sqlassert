@@ -36,6 +36,7 @@ CREATE TABLE orders (
 CREATE UNIQUE INDEX orders_note ON orders (note) INCLUDE (code);
 CREATE UNIQUE INDEX customers_partial ON customers (name) WHERE amount > 0;
 CREATE UNIQUE INDEX customers_lower ON customers (lower(name));
+CREATE UNIQUE INDEX customers_email ON customers (email);
 CREATE TABLE secret (id INTEGER PRIMARY KEY);
 ALTER TABLE secret ENABLE ROW LEVEL SECURITY;
 CREATE TABLE refs (secret_id INTEGER REFERENCES secret (id));
@@ -96,7 +97,8 @@ def test_tables_have_their_columns_types_and_enforced_keys(fetcher: PostgresKnow
     found = fetcher.fetch_relation_metadata(("customers", "orders", f"{CATALOG_SCHEMA}.shadow", "unenforced", "parent", "refs", "missing"))
 
     customers, orders = found["customers"], found["orders"]
-    # The partial and the expression unique index are not keys.
+    # The partial and the expression unique index are not keys; the one
+    # repeating UNIQUE (email) is read once.
     assert customers.schema == CATALOG_SCHEMA and customers.primary_key == ("id",) and customers.unique_sets == (("email",),)
     # A deterministic collation ("C") compares by identity: the column keeps its type.
     assert [(column.name, column.nullable, column.data_type) for column in customers.columns] == [
