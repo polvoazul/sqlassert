@@ -94,7 +94,7 @@ more robust thing to propagate.
 
 `R[X] ⊆ S[Y]`: every X value of R appears as a Y value of S. A foreign key is
 an inclusion dependency whose right side is a key. Theory behind issues
-[19–22](issues/README.md) (Foreign Keys, `EXACTLY ONE`):
+[19–22](issues/list.md) (Foreign Keys, `EXACTLY ONE`):
 
 - Many To One Join = at most one match (right key). Inclusion dependency = at least
   one. Together: exactly one; the join neither drops nor duplicates left rows.

@@ -49,9 +49,10 @@ the common, well-defined SQL.
 - Rule style: `sqlassert/rules/STYLEGUIDE.md`.
 - Test style: SQL cases in `tests/*.sqltest` (format in `tests/sqltest.py`;
   see "Tests" in `docs/implementation-conventions.md`).
-- Open work: `docs/issues/` (index in `docs/issues/README.md`). Marketing
+- Open work: `docs/issues/` (list in `docs/issues/list.md`). Marketing
   work is in `docs/issues/mkt/`, client work in `docs/issues/pvt/`; both are
-  gitignored and never committed.
+  gitignored and never committed. Before opening, working on or closing an
+  issue, read `docs/issues/README.md`.
 - Architecture decisions: `docs/adr/`.
 
 ## Testing workflow
