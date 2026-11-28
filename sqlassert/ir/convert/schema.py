@@ -16,7 +16,7 @@ from sqlassert import ir
 from sqlassert.dialects import DialectSemantics
 from sqlassert.diagnostics import Diagnostic, quoted_all
 from sqlassert.properties import EnumeratedDomain, NonNullColumn, Property, ReferentialCoverage, UniqueSet
-from sqlassert.provenance import Origin, SQL
+from sqlassert.provenance import ORIGIN_META, Origin, SQL
 from sqlassert.sql_parse import literal_value
 from sqlassert.ir.convert.shared import _Symbol, _Binding, _ConstraintReference, _source_line, _missing, _qualified_name, _unwrap_query
 
@@ -299,7 +299,7 @@ class _Schema:
                 diag.IGNORED_CHECK_CONSTRAINT,
                 f"CHECK ({check.this.sql(dialect=self.dialect)}) of {symbol.name} is ignored: only col IN (...) and col = v, "
                 "with literal values, joined by AND, give a column's values",
-                self._origin(check, _source_line(check) or _source_line(symbol.statement)),
+                self._constraint_origin(check, symbol),
             ))
             return
         trust = self._key_trust(check, symbol, tuple(dict.fromkeys(name for name, _ in domains)))
@@ -381,9 +381,18 @@ class _Schema:
             diag.UNENFORCED_CONSTRAINT,
             f"the {kind} ({quoted_all(columns)}) of {symbol.name} is not Knowledge, since {reason}: "
             f"if the data satisfies it, {' or '.join(fixes)}",
-            self._origin(constraint, _source_line(constraint) or _source_line(symbol.statement)),
+            self._constraint_origin(constraint, symbol),
         ))
         return None
+
+    def _constraint_origin(self: IrParser, constraint: Expr, symbol: _Symbol) -> Origin:
+        """Where a table's constraint is stated: the catalog for one a catalog
+        declares (`ORIGIN_META`), else the SQL, at its line or its table's."""
+        origin = constraint.meta.get(ORIGIN_META)
+        if isinstance(origin, Origin):
+            return origin
+        assert symbol.statement is not None
+        return self._origin(constraint, _source_line(constraint) or _source_line(symbol.statement))
 
 
 def _table_level_unique_columns(constraint: Expr) -> tuple[str, ...] | None:

@@ -32,6 +32,7 @@ from sqlassert.discovery import (
 )
 from sqlassert.main import analyze_database
 from sqlassert.properties import Property
+from sqlassert.provenance import Origin
 from sqlassert.sql_parse import SqlParser
 
 
@@ -318,6 +319,8 @@ def test_a_catalog_check_is_trusted_and_warned_about_as_the_same_check_in_sql(di
 
     assert [a.outcome for a in report.assertions] == [a.outcome for a in declared.assertions]
     assert [(w.code, w.message) for w in report.warnings] == [(w.code, w.message) for w in declared.warnings]
+    # Each points at the catalog table, not at SQL nobody wrote.
+    assert {w.origin for w in report.warnings} <= {Origin("catalog", "db.main.accounts")}
     assert report.diagnostics == ()
 
 
@@ -327,6 +330,17 @@ def test_a_catalog_check_that_does_not_parse_warns_that_it_is_ignored():
     report = analyze_database("SELECT tier FROM accounts /**ASSERT ENUM(tier IN (1, 2))**/", FakeFetcher((accounts,)))
 
     assert [a.outcome for a in report.assertions] == [Outcome.PROVED]
-    assert [(w.code, w.message.split(" is ignored")[0]) for w in report.warnings] == [
-        ("ignored-check-constraint", "CHECK (tier IN (1, 2) of accounts"),
+    assert [(w.code, w.message.split(" is ignored")[0], w.origin) for w in report.warnings] == [
+        ("ignored-check-constraint", "CHECK (tier IN (1, 2) of accounts", Origin("catalog", "db.main.accounts")),
+    ]
+
+
+def test_a_check_the_sql_adds_to_a_catalog_table_warns_at_its_line():
+    accounts = replace(table("accounts", "id", "tier"), checks=("id > 0",))
+    sql = "ALTER TABLE accounts ADD CONSTRAINT t CHECK (tier > 1);\nSELECT tier FROM accounts /**ASSERT ENUM(tier IN (1, 2))**/"
+
+    report = analyze_database(sql, FakeFetcher((accounts,)))
+
+    assert [(w.code, w.origin.kind if w.origin else None, w.origin.line if w.origin else None) for w in report.warnings] == [
+        ("ignored-check-constraint", "catalog", None), ("ignored-check-constraint", "sql", 1),
     ]

@@ -10,6 +10,9 @@ from dataclasses import dataclass
 
 
 SQL = "sql"
+# The SQLGlot meta key of a node that is not the SQL's (a CHECK a catalog
+# declares with its table): its Origin, which diagnostics about it carry.
+ORIGIN_META = "origin"
 
 
 @dataclass(frozen=True, order=True)

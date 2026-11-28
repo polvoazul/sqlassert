@@ -313,7 +313,8 @@ A CHECK is read only where the engine enforces it, as the text of its
 condition, and the hydration declares it with its table, so the parser reads
 it as the same CHECK written in SQL (ADR 0005): the same Enumerated Domains,
 the trust the dialect gives CHECKs (`check_constraints`), and the same
-`ignored-check-constraint` warning for a shape it does not read. The CHECK
+`ignored-check-constraint` warning for a shape it does not read, whose
+origin is the catalog table (kind `catalog`), as for its keys' warnings. The CHECK
 reading accepts the forms an engine stores a CHECK in: PostgreSQL's
 `col = ANY (ARRAY[...])` for `col IN (...)`, a literal cast to a type that
 keeps its value (`'x'::text`, `(2)::numeric`, `'-1'::integer`), a VARCHAR

@@ -12,6 +12,7 @@ from sqlassert import Outcome, analyze
 from sqlassert.diagnostics import CATALOG_METADATA_UNAVAILABLE, CATALOG_RELATION_NOT_FOUND, RECURSIVE_VIEW_DEFINITION
 from sqlassert.ir.convert import IrParser
 from sqlassert.main import analyze_database
+from sqlassert.provenance import Origin
 from sqlassert.sql_parse import SqlParser
 
 duckdb = pytest.importorskip("duckdb")
@@ -230,8 +231,8 @@ def test_check_constraints_are_read_as_their_condition_text(connection):
     """)
     assert [assertion.outcome for assertion in report.assertions] == [Outcome.PROVED] * 3 + [Outcome.UNKNOWN]
     # A CHECK stating no domain warns as the same CHECK written in SQL does,
-    # at no line of the SQL.
-    assert [warning.origin.line for warning in report.warnings if warning.origin is not None] == [None]
+    # pointing at the catalog table.
+    assert [warning.origin for warning in report.warnings] == [Origin("catalog", tickets.identity)]
     assert [(warning.code, warning.message) for warning in report.warnings] == [(
         "ignored-check-constraint",
         "CHECK (qty > 0) of tickets is ignored: only col IN (...) and col = v, with literal values, joined by AND, give a column's values",

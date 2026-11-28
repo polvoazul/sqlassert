@@ -46,7 +46,7 @@ from sqlassert.diagnostics import Diagnostic, quoted_all
 from sqlassert.dialects import semantics
 from sqlassert.ir.convert import IrConversionResult, IrParser
 from sqlassert.properties import NonNullColumn, Property, ReferentialCoverage, UniqueSet
-from sqlassert.provenance import Origin
+from sqlassert.provenance import ORIGIN_META, Origin
 from sqlassert.sql_parse import ParsedProgram, SqlParser
 
 CATALOG = "catalog"
@@ -413,7 +413,7 @@ class _Hydration:
         target = _table(name)
         if metadata.kind is DatabaseRelationKind.TABLE:
             columns = [self._column_definition(column) for column in metadata.columns]
-            checks = [self._check(condition) for condition in metadata.checks]
+            checks = [self._check(condition, metadata) for condition in metadata.checks]
             declaration = exp.Create(kind="TABLE", this=exp.Schema(this=target, expressions=[*columns, *checks]))
             # Its types and CHECKs were parsed from catalog text, whose lines are not the SQL's.
             for node in declaration.walk():
@@ -443,16 +443,19 @@ class _Hydration:
         definition.set("kind", kind)
         return definition
 
-    def _check(self, condition: str) -> exp.CheckColumnConstraint:
+    def _check(self, condition: str, metadata: DatabaseRelationMetadata) -> exp.CheckColumnConstraint:
         """A catalog CHECK as a table-level constraint of the declaration, so
         the parser reads it as one written in SQL: the same Enumerated
-        Domains, trusted as the dialect trusts CHECKs, or the same warning.
-        Text that does not parse stays opaque, which states no domain."""
+        Domains, trusted as the dialect trusts CHECKs, or the same warning,
+        which points at the catalog table. Text that does not parse stays
+        opaque, which states no domain."""
         try:
             parsed = sqlglot.parse_one(condition, read=self.fetcher.type_dialect).unnest()
         except SqlglotError:
             parsed = exp.var(condition)
-        return exp.CheckColumnConstraint(this=parsed)
+        check = exp.CheckColumnConstraint(this=parsed)
+        check.meta[ORIGIN_META] = _origin(metadata)
+        return check
 
     def _view(self, metadata: DatabaseRelationMetadata) -> exp.Create | None:
         """The view's definition with every Relation it reads named by canonical identity, memoized."""
