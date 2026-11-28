@@ -258,14 +258,17 @@ the hooks whose standard view is missing or incomplete there:
   `duckdb_indexes()`, which lists only those `CREATE INDEX` made (not the
   ones backing a key); one with an expression key part is skipped (its
   stored `CREATE INDEX` is parsed to tell). DuckDB has no partial indexes.
+  CHECKs come from `duckdb_constraints()`'s `expression`; DuckDB checks
+  every one, and cannot add one by `ALTER TABLE`.
 - Postgres: every hook reads `pg_catalog`, since `information_schema` shows a
   constraint only to a role with a privilege on its table other than SELECT,
   and a view's text only to its owner. It keeps only validated, enforced
-  (PostgreSQL 18), non-deferrable constraints, unique indexes over plain key
+  (PostgreSQL 18), non-deferrable constraints (CHECKs included, column- and
+  table-level alike, from `pg_get_expr`), unique indexes over plain key
   columns (not `INCLUDE` ones, no `WHERE`, no expression), no foreign key
   onto a table with row-level security (it may hide the referenced row). A
-  table others inherit from returns their rows, which its keys and NOT NULLs
-  do not cover, so it is columns only; so is a foreign table. A NOT NULL
+  table others inherit from returns their rows, which its keys, NOT NULLs
+  and CHECKs need not cover, so it is columns only; so is a foreign table. A NOT NULL
   added `NOT VALID` does not count. A column under a nondeterministic
   collation is reported untyped, since the default compares by identity and
   it does not.
@@ -275,7 +278,10 @@ the hooks whose standard view is missing or incomplete there:
   are on its search path (`t` and `"T"`: whether it was quoted decides).
 - MySQL: `COLUMN_TYPE` (an ENUM's members), unique indexes from `STATISTICS`
   with no functional key part, foreign keys from `KEY_COLUMN_USAGE`'s
-  `REFERENCED_*` columns (only enforcing engines keep them).
+  `REFERENCED_*` columns (only enforcing engines keep them), CHECKs from
+  `CHECK_CONSTRAINTS` whose `TABLE_CONSTRAINTS` row is `ENFORCED = 'YES'`
+  (its `CHECK_CLAUSE` escapes each quote and backslash once more, which is
+  undone).
 - Redshift: `current_schema()` only, and view text from `pg_get_viewdef`.
   Redshift has no indexes.
 - Snowflake: key columns from `SHOW PRIMARY / UNIQUE / IMPORTED KEYS`, as
@@ -286,11 +292,29 @@ the hooks whose standard view is missing or incomplete there:
   fetcher is given the project and default dataset. Foreign keys come from
   `CONSTRAINT_COLUMN_USAGE`, which does not order columns, so only
   single-column ones are read.
-- Databricks: the standard views, with `?` parameters.
+- Databricks: the standard views, with `?` parameters. A Delta table's
+  CHECKs come from its `SHOW TBLPROPERTIES` (`delta.constraints.<name>`),
+  since Unity Catalog's `CHECK_CONSTRAINTS` is reserved and empty; one table
+  whose properties cannot be read keeps its other facts. Unprobed.
 - Trino: each catalog's own `catalog.information_schema`, with `?`
   parameters; a name may be qualified by any catalog. It has no constraint
   views, and does not surface keys a connector's source enforces, so it
   reports NOT NULLs and no keys.
+
+Snowflake, BigQuery, Redshift and Trino have no CHECK constraints, so their
+fetchers read none.
+
+A CHECK is read only where the engine enforces it, as the text of its
+condition, and the hydration declares it with its table, so the parser reads
+it as the same CHECK written in SQL (ADR 0005): the same Enumerated Domains,
+the trust the dialect gives CHECKs (`check_constraints`), and the same
+`ignored-check-constraint` warning for a shape it does not read. The CHECK
+reading accepts the forms an engine stores a CHECK in: PostgreSQL's
+`col = ANY (ARRAY[...])` for `col IN (...)`, a literal cast to a type that
+keeps its value (`'x'::text`, `(2)::numeric`, `'-1'::integer`), a VARCHAR
+compared as TEXT (`(col)::text`), and MySQL's charset introducers
+(`_utf8mb4'x'`). A CHECK added `NOT VALID` or declared `NOT ENFORCED` is not
+read, as a key so declared is not.
 
 BigQuery, Databricks and Trino have no unique indexes either. A unique
 index is a Unique Set exactly as `CREATE UNIQUE INDEX` in the SQL is, a lax

@@ -120,6 +120,27 @@ def test_a_view_body_is_wrapped_in_create_view():
     assert _outcomes(fetcher, "databricks", trust=True, sql="SELECT id FROM paid /**ASSERT UNIQUE(id)**/") == [Outcome.PROVED]
 
 
+def test_databricks_reads_delta_check_constraints_from_table_properties():
+    answers = [
+        ("current_catalog()", [("main", "shop")]),
+        ("SHOW TBLPROPERTIES `main`.`shop`.`customers`", [
+            ("delta.minReaderVersion", "1"), ("delta.constraints.email_ok", "email IN ('a@x.io', 'b@x.io')"),
+        ]),
+        ("SHOW TBLPROPERTIES", []),
+        *_standard("main", "shop"),
+    ]
+    found = DatabricksKnowledgeFetcher(_Connection(answers)).fetch_relation_metadata(("customers", "orders"))
+
+    assert (found["customers"].checks, found["orders"].checks) == (("email IN ('a@x.io', 'b@x.io')",), ())
+    # Trusted as Databricks CHECKs written in SQL are: a Property Declaration by default.
+    sql = "SELECT email FROM customers /**ASSERT ENUM(email IN ('a@x.io', 'b@x.io'))**/"
+    assert _outcomes(DatabricksKnowledgeFetcher(_Connection(answers)), "databricks", trust=True, sql=sql) == [Outcome.PROVED]
+    assert _outcomes(DatabricksKnowledgeFetcher(_Connection(answers)), "databricks", sql=sql) == [Outcome.UNKNOWN]
+    # Unreadable properties lose the CHECKs only.
+    unreadable = DatabricksKnowledgeFetcher(_Connection([answers[0], *_standard("main", "shop")])).fetch_relation_metadata(("customers",))
+    assert unreadable["customers"].checks == () and unreadable["customers"].primary_key == ("id",)
+
+
 SNOWFLAKE: Answers = [
     ("CURRENT_DATABASE()", [("SHOP", "PUBLIC")]),
     ("FROM INFORMATION_SCHEMA.TABLES", [

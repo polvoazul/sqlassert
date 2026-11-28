@@ -7,12 +7,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlassert import Outcome, analyze_database
+from sqlassert import Outcome, analyze, analyze_database
 from sqlassert.discovery import DatabaseRelationKind
 from sqlassert.discovery.mysql import MySQLKnowledgeFetcher
 
 # CREATE TABLE customers (id INT PRIMARY KEY, email VARCHAR(50) NOT NULL UNIQUE,
 #     status ENUM('new', 'paid') NOT NULL, code VARCHAR(10) COLLATE utf8mb4_0900_bin,
+#     tier VARCHAR(5) CHECK (tier IN ('gold', 'it''s')), CHECK (id > 0), CHECK (tier = 'x') NOT ENFORCED,
 #     UNIQUE KEY lower_email ((lower(email))), UNIQUE KEY lower_code (code, (lower(email))));
 # CREATE UNIQUE INDEX email_again ON customers (email);
 # CREATE TABLE orders (id INT PRIMARY KEY, customer_id INT NOT NULL,
@@ -28,6 +29,7 @@ ANSWERS: dict[str, list[tuple[Any, ...]]] = {
         ("customers", "email", "NO", "varchar(50)"),
         ("customers", "status", "NO", "enum('new','paid')"),
         ("customers", "code", "YES", "varchar(10)"),
+        ("customers", "tier", "YES", "varchar(5)"),
         ("orders", "id", "NO", "int"),
         ("orders", "customer_id", "NO", "int"),
     ],
@@ -42,6 +44,10 @@ ANSWERS: dict[str, list[tuple[Any, ...]]] = {
     ],
     "SELECT TABLE_NAME, CONSTRAINT_NAME": [
         ("orders", "orders_ibfk_1", "customer_id", "def", "shop", "customers", "id"),
+    ],
+    # The enforced ones only, each quote and backslash escaped once more (as MySQL 8.4 returns them).
+    "SELECT t.TABLE_NAME, c.CHECK_CLAUSE": [
+        ("customers", r"(`tier` in (_utf8mb4\'gold\',_utf8mb4\'it\\\'s\'))"), ("customers", "(`id` > 0)"),
     ],
     "SELECT VIEW_DEFINITION": [
         ("select `shop`.`customers`.`id` AS `id`,`shop`.`customers`.`email` AS `email` from `shop`.`customers` "
@@ -86,7 +92,7 @@ def test_tables_have_columns_and_keys_over_plain_columns():
     # Columns have the dialect's default collation: per-column ones are not read.
     assert [(column.name, column.nullable, column.data_type) for column in customers.columns] == [
         ("id", False, "int"), ("email", False, "varchar(50)"), ("status", False, "enum('new','paid')"),
-        ("code", True, "varchar(10)"),
+        ("code", True, "varchar(10)"), ("tier", True, "varchar(5)"),
     ]
     reference, = orders.foreign_keys
     assert (reference.columns, reference.referenced, reference.referenced_columns) == (("customer_id",), "def.shop.customers", ("id",))
@@ -128,3 +134,17 @@ def test_an_enum_from_the_catalog_holds_only_its_members():
 
     assert outcome("'new', 'paid'") is Outcome.PROVED
     assert outcome("'new'") is Outcome.UNKNOWN
+
+
+def test_enforced_checks_are_read_unescaped_and_prove_as_in_the_sql():
+    customers = MySQLKnowledgeFetcher(_Connection()).fetch_relation_metadata(("customers",))["customers"]
+    assert customers.checks == ("(`tier` in (_utf8mb4'gold',_utf8mb4'it\\'s'))", "(`id` > 0)")
+
+    sql = "SELECT tier FROM customers /**ASSERT ENUM(tier IN ('gold', 'it''s'))**/ /**ASSERT ENUM(tier IN ('gold'))**/"
+    declared = analyze("CREATE TABLE customers (id INT PRIMARY KEY, tier VARCHAR(5) CHECK (tier IN ('gold', 'it''s')));" + sql, dialect="mysql")
+    report = analyze_database(sql, MySQLKnowledgeFetcher(_Connection()), dialect="mysql")
+
+    assert [assertion.outcome for assertion in report.assertions] == [assertion.outcome for assertion in declared.assertions] == [
+        Outcome.PROVED, Outcome.UNKNOWN,
+    ]
+    assert [warning.code for warning in report.warnings] == ["ignored-check-constraint"]  # CHECK (id > 0)

@@ -17,10 +17,29 @@ from typing import Any
 
 import pytest
 
-from sqlassert import Outcome, analyze_database
+from sqlassert import Outcome, analyze, analyze_database
 from sqlassert.discovery.postgres import PostgresKnowledgeFetcher
 
 PSQL = os.environ.get("SQLASSERT_PSQL")
+
+TICKETS = """
+CREATE TABLE tickets (
+    id INTEGER PRIMARY KEY, status VARCHAR(10) CHECK (status IN ('open', 'shut')), label TEXT CHECK (label = 'x'),
+    tier INTEGER CHECK (tier IN (-1, 2)), amount NUMERIC CHECK (amount IN (1.5, 2)), qty INTEGER CHECK (qty > 0),
+    kind CHAR(1), level BIGINT, CONSTRAINT kind_level CHECK (kind = 'a' AND level IN (1, 5000000000)), code TEXT
+);
+ALTER TABLE tickets ADD CONSTRAINT code_ok CHECK (code = 'c') NOT VALID;
+"""
+# What PostgreSQL 18 stores for the validated, enforced ones (by name): `col IN (...)`
+# becomes `col = ANY (ARRAY[...])`, a VARCHAR is compared as TEXT, literals are cast.
+CHECK_TEXTS = (
+    "((kind = 'a'::bpchar) AND (level = ANY (ARRAY[(1)::bigint, '5000000000'::bigint])))",
+    "(amount = ANY (ARRAY[1.5, (2)::numeric]))",
+    "(label = 'x'::text)",
+    "(qty > 0)",
+    "((status)::text = ANY ((ARRAY['open'::character varying, 'shut'::character varying])::text[]))",
+    "(tier = ANY (ARRAY['-1'::integer, 2]))",
+)
 # One schema per pytest-xdist worker, so workers never drop each other's.
 CATALOG_SCHEMA = f"sqlassert_catalog_{os.environ.get('PYTEST_XDIST_WORKER', 'main')}"
 
@@ -46,6 +65,8 @@ CREATE TABLE unenforced (id INTEGER, customer_id INTEGER REFERENCES customers (i
 CREATE TABLE parent (id INTEGER PRIMARY KEY);
 CREATE TABLE child () INHERITS (parent);
 CREATE VIEW customer_orders AS SELECT o.id, o.customer_id, c.email FROM orders o JOIN customers c ON c.id = o.customer_id;
+{TICKETS}
+ALTER TABLE tickets ADD CONSTRAINT code_off CHECK (code = 'd') NOT ENFORCED;
 """
 
 
@@ -147,6 +168,29 @@ def test_an_unscaled_numeric_from_the_catalog_is_not_compared_by_identity(fetche
     assert [assertion.outcome for assertion in analyze_database(sql, fetcher, dialect="postgres").assertions] == [Outcome.UNKNOWN]
 
 
+def test_checks_prove_what_the_same_checks_in_the_sql_prove(fetcher: PostgresKnowledgeFetcher):
+    tickets = fetcher.fetch_relation_metadata(("tickets",))["tickets"]
+
+    # Validated, enforced ones only, as PostgreSQL deparses them.
+    assert tickets.checks == CHECK_TEXTS
+    sql = """
+    SELECT status, label, tier, amount, kind, level, qty, code FROM tickets
+    /**ASSERT ENUM(status IN ('open', 'shut'))**/ /**ASSERT ENUM(label IN ('x'))**/ /**ASSERT ENUM(tier IN (-1, 2))**/
+    /**ASSERT ENUM(amount IN (1.5, 2))**/ /**ASSERT ENUM(kind IN ('a'))**/ /**ASSERT ENUM(level IN (1, 5000000000))**/
+    /**ASSERT ENUM(tier IN (2))**/ /**ASSERT ENUM(qty IN (1))**/ /**ASSERT ENUM(code IN ('c'))**/ /**ASSERT ENUM(code IN ('d'))**/
+    """
+    # Knowledge alike: in the SQL, the NOT VALID one is trusted only on request
+    # (SQLGlot cannot parse a NOT ENFORCED CHECK, so only the catalog has code_off).
+    declared = analyze(TICKETS + sql, dialect="postgres", trust_unenforced_keys=False)
+    report = analyze_database(sql, fetcher, dialect="postgres")
+
+    assert [assertion.outcome for assertion in report.assertions] == [assertion.outcome for assertion in declared.assertions] == (
+        [Outcome.PROVED] * 6 + [Outcome.UNKNOWN] * 4
+    )
+    assert [warning.code for warning in report.warnings] == ["ignored-check-constraint"]  # CHECK (qty > 0)
+    assert report.diagnostics == ()
+
+
 class _ScriptedCursor:
     """Answers each catalog query with the rows PostgreSQL 18 returns for a
     `customers` table, a `parent` other tables inherit from, and a foreign
@@ -170,6 +214,7 @@ class _ScriptedCursor:
         ]),
         ("k.contype IN ('f')", []),
         ("pg_catalog.pg_index", []),
+        ("k.contype = 'c'", [("customers", "(id = ANY (ARRAY[1, 2]))"), ("parent", "(id > 0)"), ("remote", "(id > 0)")]),
     ]
 
     def __init__(self, log: list[str]):
@@ -201,13 +246,14 @@ def test_scripted_catalog_rows_become_metadata():
 
     customers = found["customers"]
     assert customers.identity == "shop.public.customers" and customers.primary_key == ("id",)
+    assert customers.checks == ("(id = ANY (ARRAY[1, 2]))",)
     # A nondeterministic collation leaves the column untyped.
     assert [column.data_type for column in customers.columns] == ["integer", None]
     # An inheritance parent and a foreign table are columns only, all nullable.
     for name in ("public.parent", "remote"):
-        assert found[name].primary_key == () and found[name].unique_sets == ()
+        assert found[name].primary_key == () and found[name].unique_sets == () and found[name].checks == ()
         assert all(column.nullable for column in found[name].columns)
-    assert any("k.conenforced" in operation for operation in connection.log)  # PostgreSQL 18.
+    assert any("k.conenforced" in operation and "k.contype = 'c'" in operation for operation in connection.log)  # PostgreSQL 18.
 
 
 class _CaseCursor(_ScriptedCursor):
@@ -223,6 +269,7 @@ class _CaseCursor(_ScriptedCursor):
         ("k.contype IN ('p', 'u')", [("T", "p", ["id"], "shop", None, None, [])]),
         ("k.contype IN ('f')", []),
         ("pg_catalog.pg_index", []),
+        ("k.contype = 'c'", []),
     ]
 
 

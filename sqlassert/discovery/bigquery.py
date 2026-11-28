@@ -10,6 +10,7 @@ and columns come from `CONSTRAINT_COLUMN_USAGE`, which does not order them,
 so a foreign key over more than one column is skipped. BigQuery has no
 unique indexes (its search and vector indexes enforce nothing). Keys are not
 enforced: they hold only under `trust_unenforced_keys` (`dialects.py`).
+BigQuery has no CHECK constraints, so none are read.
 """
 
 from __future__ import annotations

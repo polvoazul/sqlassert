@@ -4,12 +4,16 @@ A `DatabaseKnowledgeFetcher` runs before the engine. It links the Program once
 without a connection to find the external Named Relations it reaches, asks
 its database-specific hooks for their catalog metadata and view definitions,
 and relinks the Program with that metadata turned into ordinary declarations:
-a fetched table becomes a column-only `CREATE TABLE`, a fetched view the
-`CREATE VIEW` the database stored. Each relink reveals the Relations the new
+a fetched table becomes a `CREATE TABLE` of its columns and the CHECK
+constraints the database enforces, a fetched view the `CREATE VIEW` the
+database stored. Each relink reveals the Relations the new
 view bodies read, so view expansion recurses until nothing new is reached; a
 cycle among views is left to the linker, which reports it.
 
-Catalog constraints never pass through those declarations. `bind` turns them
+A CHECK is declared as written, so the parser reads it as one in the SQL:
+the same Enumerated Domains, trusted as the dialect trusts CHECKs, and the
+same `ignored-check-constraint` warning for one it does not read. Other
+catalog constraints never pass through those declarations. `bind` turns them
 into Properties over the final IR's own Output Columns, so the engine sees
 Properties only, never a name, a catalog row, or a connection: Knowledge for
 what the dialect enforces, Property Declarations for unenforced keys the
@@ -31,6 +35,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
+import sqlglot
 from sqlglot import Expr, exp
 from sqlglot.errors import SqlglotError
 from sqlglot.optimizer.scope import traverse_scope
@@ -79,8 +84,10 @@ class DatabaseForeignKey:
 class DatabaseRelationMetadata:
     """One catalog Relation, identified canonically, with its complete enforced facts.
 
-    Columns, keys, unique sets, and foreign keys describe base tables only; a
-    view's are derived from its definition instead.
+    Columns, keys, unique sets, foreign keys and checks describe base tables
+    only; a view's are derived from its definition instead. `checks` are the
+    conditions of the CHECK constraints the database enforces, each as SQL
+    text in the fetcher's `type_dialect`.
     """
 
     catalog: str
@@ -91,6 +98,7 @@ class DatabaseRelationMetadata:
     primary_key: tuple[str, ...] = ()
     unique_sets: tuple[tuple[str, ...], ...] = ()
     foreign_keys: tuple[DatabaseForeignKey, ...] = ()
+    checks: tuple[str, ...] = ()
 
     @property
     def identity(self) -> str:
@@ -405,7 +413,12 @@ class _Hydration:
         target = _table(name)
         if metadata.kind is DatabaseRelationKind.TABLE:
             columns = [self._column_definition(column) for column in metadata.columns]
-            return exp.Create(kind="TABLE", this=exp.Schema(this=target, expressions=columns))
+            checks = [self._check(condition) for condition in metadata.checks]
+            declaration = exp.Create(kind="TABLE", this=exp.Schema(this=target, expressions=[*columns, *checks]))
+            # Its types and CHECKs were parsed from catalog text, whose lines are not the SQL's.
+            for node in declaration.walk():
+                node.meta.pop("line", None)
+            return declaration
         view = self._view(metadata)
         if view is None:
             return None
@@ -429,6 +442,17 @@ class _Hydration:
             return definition
         definition.set("kind", kind)
         return definition
+
+    def _check(self, condition: str) -> exp.CheckColumnConstraint:
+        """A catalog CHECK as a table-level constraint of the declaration, so
+        the parser reads it as one written in SQL: the same Enumerated
+        Domains, trusted as the dialect trusts CHECKs, or the same warning.
+        Text that does not parse stays opaque, which states no domain."""
+        try:
+            parsed = sqlglot.parse_one(condition, read=self.fetcher.type_dialect).unnest()
+        except SqlglotError:
+            parsed = exp.var(condition)
+        return exp.CheckColumnConstraint(this=parsed)
 
     def _view(self, metadata: DatabaseRelationMetadata) -> exp.Create | None:
         """The view's definition with every Relation it reads named by canonical identity, memoized."""

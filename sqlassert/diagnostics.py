@@ -5,10 +5,10 @@ Disproof and never an inference: it says that analysis stopped short, and why.
 
 A warning is a Diagnostic too, reported apart (`Report.warnings`): the program
 is supported, but a fact a connection would supply is missing, so analysis
-treats it as unknown (ADR 0005). So are a constraint the dialect does not
-enforce, a catalog foreign key onto a table the SQL declares that cannot be
-bound to that declaration, and, about the SQL itself (`SQL_WARNINGS`), a CHECK constraint
-that states no Enumerated Domain, a comparison that depends on something the
+treats it as unknown (ADR 0005). So are a catalog foreign key onto a
+table the SQL declares that cannot be bound to that declaration, and, about
+the SQL itself (`SQL_WARNINGS`), a constraint the dialect does not enforce,
+a CHECK constraint that states no Enumerated Domain, a comparison that depends on something the
 values do not show, like a zoned timestamp's zone (`dialects.py`), a
 comparison of composites whose elements may be NULL, a proved Property
 that holds only because a column it names is always NULL, a name that may
@@ -73,6 +73,9 @@ class Diagnostic:
 
 
 # Warnings about the SQL itself, which no connection answers: `analyze_database` keeps them.
+# An unenforced constraint among them is one a CREATE TABLE declares, the
+# Program's own or the declaration of a catalog table (its CHECKs).
 SQL_WARNINGS = frozenset({
-    ALWAYS_NULL_COLUMN, AMBIGUOUS_DUPLICATE_COLUMN, COMPOSITE_COMPARISON, IGNORED_CHECK_CONSTRAINT, UNKNOWN_FUNCTION, ZONED_TIMESTAMP_CAST,
+    ALWAYS_NULL_COLUMN, AMBIGUOUS_DUPLICATE_COLUMN, COMPOSITE_COMPARISON, IGNORED_CHECK_CONSTRAINT, UNENFORCED_CONSTRAINT, UNKNOWN_FUNCTION,
+    ZONED_TIMESTAMP_CAST,
 })

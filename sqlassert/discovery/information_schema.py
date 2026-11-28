@@ -21,6 +21,9 @@ What it reports, and what it leaves out:
   they hold only under `trust_unenforced_keys`.
 - A unique index with a `WHERE` or an expression key part is never a key.
   One over the same columns as another key is reported once.
+- CHECK constraints are reported only where the database enforces them, as
+  the text of their condition; the hydration declares them with the table,
+  so they mean what the same CHECK written in SQL means.
 """
 
 from __future__ import annotations
@@ -163,6 +166,13 @@ ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION
 """
         return foreign_keys_from_pairs(self._rows(sql, (schema, *tables)))
 
+    def checks(self, catalog: str, schema: str, tables: Sequence[str]) -> list[tuple[str, str]]:
+        """Each enforced CHECK constraint's condition, as SQL text in the
+        dialect, by table. None here: of the dialects on the standard views
+        alone, Snowflake, BigQuery, Redshift and Trino have no CHECK
+        constraints; a dialect that enforces them overrides this."""
+        return []
+
     def view_definition(self, relation: DatabaseRelationMetadata) -> str | None:
         """The view's stored text: its body, or a whole `CREATE VIEW`."""
         sql = f"SELECT VIEW_DEFINITION FROM {self.information_schema(relation.catalog, relation.schema)}.VIEWS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s"
@@ -199,6 +209,7 @@ ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION
         columns: dict[_Key, list[DatabaseColumn]] = {}
         keys: dict[_Key, list[Key]] = {}
         foreign_keys: dict[_Key, list[DatabaseForeignKey]] = {}
+        checks: dict[_Key, list[str]] = {}
         for (table_catalog, schema), group in tables.items():
             listed = sorted(group)
             for table, column in self.columns(table_catalog, schema, listed):
@@ -207,6 +218,8 @@ ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION
                 keys.setdefault((table_catalog, schema, key.table), []).append(key)
             for table, foreign_key in self.foreign_keys(table_catalog, schema, listed):
                 foreign_keys.setdefault((table_catalog, schema, table), []).append(foreign_key)
+            for table, condition in self.checks(table_catalog, schema, listed):
+                checks.setdefault((table_catalog, schema, table), []).append(condition)
 
         metadata: dict[str, DatabaseRelationMetadata] = {}
         for name, relation in resolved.items():
@@ -226,6 +239,7 @@ ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION
                 primary_key=primary_key,
                 unique_sets=_distinct_sets(primary_key, [key.columns for key in table_keys if not key.primary]),
                 foreign_keys=tuple(foreign_keys.get(path_key, ())),
+                checks=tuple(checks.get(path_key, ())),
             )
         return metadata
 

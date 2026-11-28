@@ -1,8 +1,9 @@
 """Amazon Redshift: the standard discovery, over any DB-API connection (redshift_connector, psycopg2).
 
 Redshift keeps PostgreSQL 8's `information_schema` and has no indexes, so
-there are no unique indexes to read. Its keys are not enforced: they hold
-only under `trust_unenforced_keys` (`dialects.py`). Overrides:
+there are no unique indexes to read, nor CHECK constraints, which it does
+not support. Its keys are not enforced: they hold only under
+`trust_unenforced_keys` (`dialects.py`). Overrides:
 
 - session: `current_database()` and `current_schema()`. An unqualified name
   is looked up in the current schema only, so a table found later on the

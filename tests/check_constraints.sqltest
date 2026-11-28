@@ -51,3 +51,41 @@ SELECT status FROM orders /**ASSERT ENUM(status IN ('new', 'paid'))**/  --~ PROV
 CREATE TABLE orders (id INTEGER, status STRING CHECK (status IN ('new', 'paid')));
 --~ unenforced-constraint "the check constraint ('status') of orders is not Knowledge, since bigquery does not enforce it"
 SELECT status FROM orders /**ASSERT ENUM(status IN ('new', 'paid'))**/  --~ UNKNOWN
+
+-- The forms an engine stores a CHECK in, which a catalog returns, read as
+-- the CHECK they came from: PostgreSQL's `= ANY (ARRAY[...])` for IN, casts
+-- that keep a literal's value, a VARCHAR compared as TEXT.
+
+-- case: postgres_stored_forms_are_enumerated_domains
+-- dialect: postgres
+CREATE TABLE tickets (
+    status VARCHAR(10) CHECK ((status)::text = ANY ((ARRAY['open'::character varying, 'shut'::character varying])::text[])),
+    tier INTEGER CHECK (tier = ANY (ARRAY['-1'::integer, 2])), amount NUMERIC CHECK (amount = ANY (ARRAY[1.5, (2)::numeric])),
+    kind CHAR(1) CHECK (kind = 'a'::bpchar), level BIGINT CHECK (level = ANY (ARRAY[(1)::bigint, '5000000000'::bigint]))
+);
+SELECT status, tier, amount, kind, level FROM tickets
+/**ASSERT ENUM(status IN ('open', 'shut'))**/  --~ PROVED
+/**ASSERT ENUM(tier IN (-1, 2))**/  --~ PROVED
+/**ASSERT ENUM(amount IN (1.5, 2))**/  --~ PROVED
+/**ASSERT ENUM(kind IN ('a'))**/  --~ PROVED
+/**ASSERT ENUM(level IN (1, 5000000000))**/  --~ PROVED
+
+-- case: a_mysql_charset_introducer_keeps_the_characters
+-- dialect: mysql
+CREATE TABLE tickets (status VARCHAR(10) CHECK (`status` in (_utf8mb4'open', _utf8mb4'shut')));
+SELECT status FROM tickets /**ASSERT ENUM(status IN ('open', 'shut'))**/  --~ PROVED
+
+-- case: a_cast_that_may_change_a_value_states_no_domain
+-- dialect: postgres
+CREATE TABLE tickets (
+    n INTEGER CHECK ((n)::text = ANY (ARRAY['1', '2'])),
+--~ ignored-check-constraint "CHECK (CAST((n) AS TEXT) = ANY(ARRAY['1', '2'])) of tickets is ignored"
+    code TEXT CHECK (code = 'abc'::varchar(2)),
+--~ ignored-check-constraint "CHECK (code = CAST('abc' AS VARCHAR(2))) of tickets is ignored"
+    tier INTEGER CHECK (tier = (1.5)::integer)
+--~ ignored-check-constraint "CHECK (tier = CAST((1.5) AS INT)) of tickets is ignored"
+);
+SELECT n, code, tier FROM tickets
+/**ASSERT ENUM(n IN ('1', '2'))**/  --~ UNKNOWN
+/**ASSERT ENUM(code IN ('ab'))**/  --~ UNKNOWN
+/**ASSERT ENUM(tier IN (2))**/  --~ UNKNOWN

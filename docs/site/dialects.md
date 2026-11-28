@@ -40,7 +40,9 @@ Pass `dialect=` (a SQLGlot dialect name) to `analyze`, `analyze_database` and
   like keys: Knowledge where the database checks them, a Property
   Declaration under `trust_unenforced_keys` in Snowflake, BigQuery,
   Redshift, Trino, Hive and Databricks / Spark. Any other CHECK is ignored
-  with an `ignored-check-constraint` warning.
+  with an `ignored-check-constraint` warning. A CHECK read from a catalog
+  means the same, in the form the engine stores it (PostgreSQL's
+  `col = ANY (ARRAY[...])`, casts that keep a literal's value).
 - **Text.** `VARCHAR` and `TEXT` are taken to compare by identity in
   DuckDB, PostgreSQL and Trino, whose shipped default collation is binary
   (Trino has no collations); a setting that changes it (DuckDB's

@@ -4,7 +4,8 @@ NULL, CHECK domains, REFERENCES)."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
@@ -237,7 +238,10 @@ class _Schema:
         # Each key's columns, its constraint, and whether it is a primary key.
         keys: list[tuple[tuple[str, ...], Expr, bool]] = []
         checks: list[exp.CheckColumnConstraint] = []
+        types: dict[str, exp.DataType] = {}
         for definition in statement.this.find_all(exp.ColumnDef):
+            if isinstance(kind := definition.args.get("kind"), exp.DataType):
+                types[definition.name.lower()] = kind
             domain = _enum_type_values(definition, self.semantics)
             if domain is not None and definition.name.lower() in columns:
                 self._knowledge.append(EnumeratedDomain(column=columns[definition.name.lower()], values=domain))
@@ -281,12 +285,14 @@ class _Schema:
             if trust is not None:
                 (self._knowledge if trust == "enforced" else self._declarations).append(UniqueSet(columns=frozenset(members)))
         for check in checks:
-            self._check_knowledge(check, symbol, columns)
+            self._check_knowledge(check, symbol, columns, types)
 
-    def _check_knowledge(self: IrParser, check: exp.CheckColumnConstraint, symbol: _Symbol, columns: dict[str, ir.OutputColumn]) -> None:
+    def _check_knowledge(
+        self: IrParser, check: exp.CheckColumnConstraint, symbol: _Symbol, columns: dict[str, ir.OutputColumn], types: dict[str, exp.DataType],
+    ) -> None:
         """A CHECK constraint's Enumerated Domains (`_check_domains`), or a
         warning that its shape states none sqlassert reads."""
-        domains = _check_domains(check.this, self.semantics)
+        domains = _check_domains(check.this, self.semantics, types)
         if domains is None or not all(name in columns for name, _ in domains):
             assert symbol.statement is not None
             self._warnings.append(Diagnostic(
@@ -481,34 +487,107 @@ def _enum_type_values(definition: exp.ColumnDef, meaning: DialectSemantics) -> f
     return frozenset(members)
 
 
-def _check_domains(condition: Expr, meaning: DialectSemantics) -> list[tuple[str, frozenset[ir.LiteralValue]]] | None:
+def _check_domains(
+    condition: Expr, meaning: DialectSemantics, types: Mapping[str, exp.DataType],
+) -> list[tuple[str, frozenset[ir.LiteralValue]]] | None:
     """The Enumerated Domains a CHECK condition states, by lower-cased
     column name, or None for a shape that states none sqlassert reads.
+    `types` are the table's declared column types, by lower-cased name.
 
     A CHECK passes a row unless its condition is FALSE, so NULL passes. Each
     AND-ed `col IN (v, ...)` or `col = v` over non-null literals is FALSE for
     a non-null value equal to no v, which makes the whole condition FALSE: so
     every non-null value of col equals one of them, exactly what ENUM states.
     A NULL among the values would make the IN NULL instead, and pass any row.
+
+    The same CHECK is read in the forms engines store it in, which a catalog
+    returns: `col = ANY (ARRAY[v, ...])` is PostgreSQL's IN (TRUE, FALSE and NULL
+    alike), a literal may carry a charset (`_check_literal`) or a cast that
+    keeps its value, and a column a cast that keeps its value
+    (`_check_column`).
     """
+    condition = condition.unnest()
     parts = list(condition.flatten()) if isinstance(condition, exp.And) else [condition]
     found = []
     for part in parts:
         match part.unnest():
-            case exp.EQ(this=exp.Column() as column, expression=value) | exp.EQ(this=value, expression=exp.Column() as column):
+            case exp.EQ(this=operand, expression=exp.Any(this=array)):
+                values = _array_values(array) or []
+            case exp.EQ(this=operand, expression=value) if _check_column(operand, types) is not None:
                 values = [value]
-            case exp.In(this=exp.Column() as column, expressions=list(values)) if values and part.unnest().args.get("query") is None:
+            case exp.EQ(this=value, expression=operand):
+                values = [value]
+            case exp.In(this=operand, expressions=list(values)):
                 pass
             case _:
                 return None
-        literals = [literal_value(value) for value in values]
-        if column.table or any(
+        column = _check_column(operand, types)
+        literals = [_check_literal(value) for value in values]
+        if column is None or not literals or any(
             literal is None or (meaning.empty_string_is_null and literal.type == "string" and literal.text == "")
             for literal in literals
         ):
             return None
-        found.append((column.name.lower(), frozenset(literal for literal in literals if literal is not None)))
+        found.append((column, frozenset(literal for literal in literals if literal is not None)))
     return found
+
+
+_TEXT_TYPES = frozenset({exp.DataType.Type.TEXT, exp.DataType.Type.VARCHAR, exp.DataType.Type.NVARCHAR, exp.DataType.Type.BPCHAR})
+_INTEGER_TYPES = frozenset({exp.DataType.Type.TINYINT, exp.DataType.Type.SMALLINT, exp.DataType.Type.INT, exp.DataType.Type.BIGINT})
+_SIGNED_INTEGER = re.compile(r"-?\d+")
+_SIGNED_DECIMAL = re.compile(r"-?(\d+\.?\d*|\.\d+)")
+
+
+def _check_column(operand: Expr, types: Mapping[str, exp.DataType]) -> str | None:
+    """The lower-cased name of the column a CHECK compares, or None: an
+    unqualified column, or a VARCHAR or TEXT one cast to TEXT, which keeps
+    its value (PostgreSQL stores a comparison of VARCHAR so)."""
+    operand = operand.unnest()
+    if isinstance(operand, exp.Cast) and operand.to.this == exp.DataType.Type.TEXT and not operand.to.expressions:
+        inner = operand.this.unnest()
+        declared = types.get(inner.name.lower()) if isinstance(inner, exp.Column) else None
+        if declared is None or declared.this not in (exp.DataType.Type.TEXT, exp.DataType.Type.VARCHAR):
+            return None
+        operand = inner
+    return operand.name.lower() if isinstance(operand, exp.Column) and not operand.table else None
+
+
+def _check_literal(value: Expr) -> ir.LiteralValue | None:
+    """The literal a CHECK compares with, or None: one written plainly, a
+    string given a charset (MySQL stores `_utf8mb4'x'`: the same
+    characters), or one cast to a type that keeps its value, as PostgreSQL
+    stores them: a string to unsized text (`'x'::text`, `'x'::bpchar`), or a
+    number, or a string spelling one, to an integer type or unsized NUMERIC
+    (`(2)::numeric`, `'-1'::integer`)."""
+    value = value.unnest()
+    if isinstance(value, exp.Introducer):
+        literal = literal_value(value.expression)
+        return literal if literal is not None and literal.type == "string" else None
+    if not isinstance(value, exp.Cast):
+        return literal_value(value)
+    literal = _check_literal(value.this)
+    to = value.to
+    if literal is None or literal.type == "boolean" or to.expressions:
+        return None
+    if to.this in _TEXT_TYPES:
+        return literal if literal.type == "string" else None
+    text = literal.text
+    if (to.this in _INTEGER_TYPES and _SIGNED_INTEGER.fullmatch(text)) or (to.this == exp.DataType.Type.DECIMAL and _SIGNED_DECIMAL.fullmatch(text)):
+        number = exp.Literal.number(text.removeprefix("-"))
+        return literal_value(exp.Neg(this=number) if text.startswith("-") else number)
+    return None
+
+
+def _array_values(array: Expr) -> list[Expr] | None:
+    """The elements of `ARRAY[v, ...]`, each under the cast of the array to
+    an array type (`(ARRAY['a'::varchar])::text[]`) as a cast of its own, or
+    None for any other operand of ANY."""
+    array = array.unnest()
+    if isinstance(array, exp.Cast):
+        to = array.to
+        values = _array_values(array.this) if to.this == exp.DataType.Type.ARRAY and len(to.expressions) == 1 else None
+        return None if values is None else [exp.Cast(this=value, to=to.expressions[0].copy()) for value in values]
+    return [value.copy() for value in array.expressions] if isinstance(array, exp.Array) else None
 
 
 def _engine(symbol: _Symbol) -> str | None:

@@ -25,6 +25,7 @@ fact is a false proof. This needs an account with credentials.
 - [ ] Document the setup (driver, connect arguments, env var) in
   `docs/dialects.md`, "Certifying facts".
 - [ ] Check `RELY` on Unity Catalog keys and that NOT NULL and CHECK are enforced.
+- [ ] Probe the fetcher's CHECK reading: a Delta table's `SHOW TBLPROPERTIES` lists each CHECK as `delta.constraints.<name>` with its condition's text, and Unity Catalog's `CHECK_CONSTRAINTS` stays empty.
 - [ ] Confirm on the engine the ANSI-mode facts issue 70 took from the docs (`checked_arithmetic`, `checked_division`, `casts_raise`; ANSI mode is the default, ADR 0006). Local Spark (`spark`) stays in 46.
 
 ## Done when

@@ -1,7 +1,8 @@
 """DuckDB: the standard discovery, with DuckDB's `duckdb_*()` catalog functions.
 
 Every hook reads `duckdb_tables()`, `duckdb_views()`, `duckdb_columns()`,
-`duckdb_constraints()` or `duckdb_indexes()`; it never scans a table. Any
+`duckdb_constraints()` (keys, foreign keys, CHECKs) or `duckdb_indexes()`;
+it never scans a table. Any
 DuckDB connection works (the `duckdb` module's, or one from any other client
 exposing `execute`), and sqlassert does not import a DuckDB driver.
 
@@ -55,6 +56,15 @@ _CONSTRAINTS = f"""
 SELECT table_name, constraint_type, constraint_column_names, referenced_table, referenced_column_names
 FROM duckdb_constraints()
 WHERE constraint_type IN ({{kinds}}) AND {_TABLES}
+ORDER BY table_name, constraint_index
+"""
+
+# DuckDB checks every CHECK on each write and cannot add one by ALTER TABLE
+# (probed, 2.0.1), so each was declared with its table and holds on every
+# row. `expression` is the condition as written, parenthesized.
+_CHECKS = f"""
+SELECT table_name, expression FROM duckdb_constraints()
+WHERE constraint_type = 'CHECK' AND {_TABLES}
 ORDER BY table_name, constraint_index
 """
 
@@ -139,6 +149,9 @@ class DuckDBKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
             for table, _, members, referenced, referenced_members
             in self._rows(_CONSTRAINTS.format(kinds="'FOREIGN KEY'"), (catalog, schema, list(tables)))
         ]
+
+    def checks(self, catalog: str, schema: str, tables: Sequence[str]) -> list[tuple[str, str]]:
+        return [(table, condition) for table, condition in self._rows(_CHECKS, (catalog, schema, list(tables)))]
 
     def view_definition(self, relation: DatabaseRelationMetadata) -> str | None:
         rows = self._rows(_VIEW, (relation.catalog, relation.schema, relation.name))

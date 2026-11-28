@@ -78,6 +78,15 @@ CASES = {
         ("SELECT handle FROM accounts /**ASSERT NOT NULL(handle)**/",
          "SELECT accounts.handle FROM logins JOIN accounts ON logins.account = accounts.handle /**ASSERT NOT NULL(handle)**/"),
     ),
+    "CHECK constraints": Case(
+        "CREATE TABLE accounts (id INTEGER PRIMARY KEY, status VARCHAR CHECK (status IN ('new', 'paid')), kind VARCHAR, "
+        "tier INTEGER, CONSTRAINT k CHECK (kind = 'a' AND tier IN (1, 2)));",
+        "CREATE TABLE logins (account INTEGER);",
+        ("SELECT status FROM accounts /**ASSERT ENUM(status IN ('new', 'paid'))**/",
+         "SELECT kind, tier FROM accounts /**ASSERT ENUM(kind IN ('a'))**/ /**ASSERT ENUM(tier IN (1, 2))**/",
+         "SELECT accounts.status FROM logins JOIN accounts ON logins.account = accounts.id "
+         "/**ASSERT ENUM(status IN ('new', 'paid'))**/"),
+    ),
 }
 
 

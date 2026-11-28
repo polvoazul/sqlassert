@@ -9,7 +9,8 @@ enforced: they hold only under `trust_unenforced_keys` (`dialects.py`); the
 the whole `CREATE VIEW`, and names inside it resolve in the view's own
 database and schema. Names qualified by another database are not looked up.
 Snowflake has no unique indexes: a hybrid table's indexes are not unique, and
-its UNIQUE constraints are read with the other keys.
+its UNIQUE constraints are read with the other keys. Snowflake has no CHECK
+constraints, so none are read.
 """
 
 from __future__ import annotations

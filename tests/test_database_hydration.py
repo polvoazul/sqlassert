@@ -9,10 +9,11 @@ ever sees IR-bound Properties.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 
 import pytest
 
-from sqlassert import Outcome
+from sqlassert import Outcome, analyze
 from sqlassert import ir
 from sqlassert.diagnostics import (
     CATALOG_METADATA_UNAVAILABLE,
@@ -301,3 +302,31 @@ def test_a_catalog_foreign_key_over_unlisted_columns_is_incomplete_metadata():
     report = analyze_database("SELECT * FROM payments", FakeFetcher((USERS, payments)))
 
     assert [d.code for d in report.diagnostics] == [INCOMPLETE_CATALOG_METADATA]
+
+
+@pytest.mark.parametrize(("dialect", "trust"), [("duckdb", False), ("snowflake", True), ("snowflake", False)])
+def test_a_catalog_check_is_trusted_and_warned_about_as_the_same_check_in_sql(dialect: str, trust: bool):
+    """Declared with its table, a catalog CHECK gets the trust the dialect
+    gives CHECKs (Knowledge, a Property Declaration, or a warning) and the
+    same warning when it states no domain."""
+    accounts = replace(table("accounts", "id", "tier", nullable=("id", "tier")), checks=("tier IN (1, 2)", "id > 0"))
+    sql = "SELECT tier FROM accounts /**ASSERT ENUM(tier IN (1, 2))**/"
+    declared = analyze("CREATE TABLE accounts (id INTEGER, tier INTEGER, CHECK (tier IN (1, 2)), CHECK (id > 0));" + sql,
+                       dialect=dialect, trust_unenforced_keys=trust)
+
+    report = analyze_database(sql, FakeFetcher((accounts,)), dialect=dialect, trust_unenforced_keys=trust)
+
+    assert [a.outcome for a in report.assertions] == [a.outcome for a in declared.assertions]
+    assert [(w.code, w.message) for w in report.warnings] == [(w.code, w.message) for w in declared.warnings]
+    assert report.diagnostics == ()
+
+
+def test_a_catalog_check_that_does_not_parse_warns_that_it_is_ignored():
+    accounts = replace(table("accounts", "id", "tier"), checks=("tier IN (1, 2", "tier IN (1, 2)"))
+
+    report = analyze_database("SELECT tier FROM accounts /**ASSERT ENUM(tier IN (1, 2))**/", FakeFetcher((accounts,)))
+
+    assert [a.outcome for a in report.assertions] == [Outcome.PROVED]
+    assert [(w.code, w.message.split(" is ignored")[0]) for w in report.warnings] == [
+        ("ignored-check-constraint", "CHECK (tier IN (1, 2) of accounts"),
+    ]

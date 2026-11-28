@@ -209,3 +209,31 @@ def test_a_column_of_a_user_defined_type_is_lowered():
     table, = IrParser("duckdb").parse(parsed).program.named_relations
 
     assert [column.typing is not None and column.typing.identity_comparison for column in table.output_columns] == [True, False]
+
+
+def test_check_constraints_are_read_as_their_condition_text(connection):
+    connection.execute("""
+    CREATE TABLE tickets (
+        id INTEGER PRIMARY KEY, status VARCHAR CHECK (status IN ('open', 'shut')), qty INTEGER CHECK (qty > 0),
+        kind VARCHAR, tier INTEGER, CONSTRAINT kind_tier CHECK (kind = 'a' AND tier IN (1, 2))
+    )
+    """)
+
+    tickets, = DuckDBKnowledgeFetcher(connection).fetch_relation_metadata(("tickets",)).values()
+
+    # Column-level and table-level alike, a multi-column one whole.
+    assert tickets.checks == ("(status IN ('open', 'shut'))", "(qty > 0)", "((kind = 'a') AND (tier IN (1, 2)))")
+    report = analyze_with(connection, """
+    SELECT status, qty, kind, tier FROM tickets
+    /**ASSERT ENUM(status IN ('open', 'shut'))**/ /**ASSERT ENUM(kind IN ('a'))**/ /**ASSERT ENUM(tier IN (1, 2))**/
+    /**ASSERT ENUM(qty IN (1))**/
+    """)
+    assert [assertion.outcome for assertion in report.assertions] == [Outcome.PROVED] * 3 + [Outcome.UNKNOWN]
+    # A CHECK stating no domain warns as the same CHECK written in SQL does,
+    # at no line of the SQL.
+    assert [warning.origin.line for warning in report.warnings if warning.origin is not None] == [None]
+    assert [(warning.code, warning.message) for warning in report.warnings] == [(
+        "ignored-check-constraint",
+        "CHECK (qty > 0) of tickets is ignored: only col IN (...) and col = v, with literal values, joined by AND, give a column's values",
+    )]
+    assert not report.diagnostics

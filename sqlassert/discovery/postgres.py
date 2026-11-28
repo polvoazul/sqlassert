@@ -5,13 +5,13 @@ its table or holds a privilege on it other than SELECT, and a view's text only
 to its owner, so a read-only role would see no keys. Every hook here reads
 `pg_catalog` instead, over any DB-API connection (psycopg, psycopg2).
 
-Only constraints that hold on every row are reported: validated, enforced
-(PostgreSQL 18 has NOT ENFORCED), not DEFERRABLE, and, for a foreign key,
-onto a table without row-level security, which may hide a referenced row
-from the reader. Unique indexes no constraint owns count, over their key
+Only constraints (keys, foreign keys, CHECKs) that hold on every row are
+reported: validated, enforced (PostgreSQL 18 has NOT ENFORCED), not
+DEFERRABLE, and, for a foreign key, onto a table without row-level
+security, which may hide a referenced row from the reader. Unique indexes no constraint owns count, over their key
 columns (not INCLUDE ones), when valid, immediate, with no `WHERE` and no
 expression. A table other tables inherit from returns their rows too, which
-its own keys and NOT NULLs do not cover, so it is columns only, as are
+its own keys, NOT NULLs and CHECKs need not cover, so it is columns only, as are
 foreign tables, whose constraints are never checked. A NOT NULL added NOT
 VALID does not count. A column under a nondeterministic collation is
 reported untyped: sqlassert supports the default collation only, and such a
@@ -85,6 +85,19 @@ WHERE i.indisunique AND i.indisvalid AND i.indimmediate AND i.indpred IS NULL AN
 ORDER BY c.relname, i.indexrelid
 """
 
+# A CHECK holds on every row once validated (one added NOT VALID has not
+# checked the rows already there) and, in PostgreSQL 18, enforced; it is
+# never deferrable. Column-level and table-level ones are alike here.
+# `pg_get_expr` deparses the stored condition: `col IN (...)` comes back as
+# `col = ANY (ARRAY[...])`, literals cast, which the CHECK reading accepts.
+_CHECKS = f"""
+SELECT c.relname, pg_catalog.pg_get_expr(k.conbin, k.conrelid)
+FROM pg_catalog.pg_constraint k
+JOIN {_RELATION} ON c.oid = k.conrelid
+WHERE k.contype = 'c' AND k.convalidated {{enforced}} AND {_TABLES}
+ORDER BY c.relname, k.conname
+"""
+
 VIEW = f"""
 SELECT pg_catalog.pg_get_viewdef(c.oid, true)
 FROM {_RELATION}
@@ -133,6 +146,10 @@ class PostgresKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
             for table, _, members, database, referenced_schema, referenced, referenced_members
             in self._rows(self._constraints("'f'"), (schema, list(tables)))
         ]
+
+    def checks(self, catalog: str, schema: str, tables: Sequence[str]) -> list[tuple[str, str]]:
+        sql = _CHECKS.format(enforced="AND k.conenforced" if self._enforced else "")
+        return [(table, condition) for table, condition in self._rows(sql, (schema, list(tables)))]
 
     def view_definition(self, relation: DatabaseRelationMetadata) -> str | None:
         rows = self._rows(VIEW, (relation.schema, relation.name))
