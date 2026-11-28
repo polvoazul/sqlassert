@@ -95,26 +95,60 @@ class RewriteKind(Enum):
     UNUSED_CTE = "Unused CTE"
 
 
+class CaveatKind(Enum):
+    """What a Caveat says may change in its column: its output `NAME`; its
+    `TYPE`; its arithmetic, run in a narrower type that may overflow or, for
+    a float, round (`OVERFLOW`); or its precision, the exact value where
+    avg's DOUBLE may round (`PRECISION`). All but `NAME` come with a change
+    of the column's type."""
+
+    NAME = "name"
+    TYPE = "type"
+    OVERFLOW = "overflow"
+    PRECISION = "precision"
+
+
+@dataclass(frozen=True)
+class Caveat:
+    """What a Rewrite may change in one place: `column`, a quoted output
+    name (or `HAVING`, a condition), at `position` among its Select
+    Expression's items (None for HAVING); `text` names it for the message."""
+
+    column: str
+    position: int | None
+    kind: CaveatKind
+    text: str
+
+    @property
+    def castable(self) -> bool:
+        """A cast of the column to the aggregate's wider type restores it."""
+        return self.position is not None and self.kind in {CaveatKind.TYPE, CaveatKind.OVERFLOW}
+
+
 @dataclass(frozen=True)
 class Rewrite:
     """A result-preserving rewrite of the SQL at one site, with its proof.
     `edits` make it, on the SQL it was found in (one is offered only with
     them: where its syntax cannot be placed from the tokens, there is none);
-    `message` says why, and what to do in a word. Its `suggest_type` is REWRITE_WITH_CAVEAT when a
-    column's type or precision may change, which the message names;
-    sqlassert has no result-type model per dialect, so such a change is
-    caveated."""
+    `message` says why, and what to do in a word. `caveats` name what it may
+    change in a column (its name, type or precision), which the message
+    says too; sqlassert has no result-type model per dialect, so such a
+    change is caveated, and makes it a Rewrite with Caveat."""
 
     site: AttachmentSite
     kind: RewriteKind
     message: str
     edits: tuple[Edit, ...]
     evidence: Result[bool]
-    suggest_type: SuggestType = SuggestType.REWRITE
+    caveats: tuple[Caveat, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.edits:
             raise ValueError(f"a {self.kind.value} Rewrite without edits")
+
+    @property
+    def suggest_type(self) -> SuggestType:
+        return SuggestType.REWRITE_WITH_CAVEAT if self.caveats else SuggestType.REWRITE
 
     def rewritten(self, sql: str) -> str:
         """`sql`, the SQL this Rewrite was found in, rewritten."""
@@ -667,7 +701,7 @@ def _grouping_is_projection(
     clause = source.tokens_of(span(node.args["group"])) if node.args.get("group") is not None else None
     if clause is None:
         return None
-    caveats: list[_Caveat] = []
+    caveats: list[Caveat] = []
     if having is None:
         edits = list(source.deletions([clause]))
     else:
@@ -677,10 +711,9 @@ def _grouping_is_projection(
         having_edits, having_caveats = moved
         edits = list(having_edits)
         caveats.extend(having_caveats)
-    for item in node.expressions:
-        tokens = None if isinstance(item, exp.Alias) else source.tokens_of(span(item))
-        name = quoted(item.alias if isinstance(item, exp.Alias) else source.text(*tokens) if tokens else written_sql(item, dialect))
-        rewritten = _one_row(item, name, dialect, types)
+    for position, item in enumerate(node.expressions):
+        name = quoted(item.alias if isinstance(item, exp.Alias) else _written(item, source, dialect))
+        rewritten = _one_row(item, name, position, dialect, types)
         if rewritten is None:
             return None
         replacements, item_caveats = rewritten
@@ -691,33 +724,50 @@ def _grouping_is_projection(
             edits.append(edit)
         caveats.extend(item_caveats)
         if replacements and not isinstance(item, exp.Alias):
-            # The engine names an unaliased item after its text, which changes.
-            caveats.append(_Caveat(name, (
-                f"{name} has no alias, so its output name changes: rename by hand whatever reads it by that name"
-            ), castable=False))
+            caveats.append(_renamed(name, position))
     names = quoted_all(written_sql(expression, dialect) for expression in expressions)
     message = (
         f"no two rows agree on ({names}), NULL equal to NULL, so every group is one row: "
         "drop GROUP BY and write each aggregate as its value over that row"
     ) + (", and move HAVING into WHERE" if having is not None else "")
+    return Rewrite(site, RewriteKind.GROUPING_PROJECTION, _caveated(message, caveats), tuple(edits), evidence, tuple(caveats))
+
+
+def _written(item: Expr, source: Source, dialect: str) -> str:
+    """`item` as written in the SQL, or else as SQLGlot writes it."""
+    tokens = source.tokens_of(span(item))
+    return source.text(*tokens) if tokens else written_sql(item, dialect)
+
+
+def _renamed(name: str, position: int) -> Caveat:
+    """The caveat of an unaliased item `name`, at `position`, whose text
+    changes: the engine names it after its text, and sqlassert does not
+    model those names (ADR 0010), so it cannot alias it to keep its name."""
+    return Caveat(name, position, CaveatKind.NAME, (
+        f"{name} has no alias, so its output name changes: rename by hand whatever reads it by that name"
+    ))
+
+
+def _caveated(message: str, caveats: list[Caveat]) -> str:
+    """`message`, followed by what `caveats` say may change, if any."""
     if not caveats:
-        return Rewrite(site, RewriteKind.GROUPING_PROJECTION, message, tuple(edits), evidence)
+        return message
     message += f". Caveat: {'; '.join(caveat.text for caveat in caveats)}"
     castable = len({caveat.column for caveat in caveats if caveat.castable})
     if castable:
         message += "; cast it if later arithmetic needs the wider type" if castable == 1 else "; cast them if later arithmetic needs the wider types"
-    return Rewrite(site, RewriteKind.GROUPING_PROJECTION, message, tuple(edits), evidence, SuggestType.REWRITE_WITH_CAVEAT)
+    return message
 
 
 def _having_into_where(
     node: exp.Select, having: exp.Having, group: tuple[int, int], source: Source, dialect: str, types: dict[str, str | None],
-) -> tuple[tuple[Edit, ...], list[_Caveat]] | None:
+) -> tuple[tuple[Edit, ...], list[Caveat]] | None:
     """GROUP BY (tokens `group`) and HAVING deleted, HAVING's condition, each
     aggregate call in it written as its one-row value as an item's is,
     ANDed into WHERE or written as a WHERE in GROUP BY's place; and what the
     replacements may change, as for an item (no column to cast)."""
     clause = source.tokens_of(span(having))
-    rewritten = _one_row(having.this, "HAVING", dialect, types)
+    rewritten = _one_row(having.this, "HAVING", None, dialect, types)
     if clause is None or rewritten is None or clause[0] + 1 > clause[1]:
         return None
     replacements, caveats = rewritten
@@ -731,7 +781,7 @@ def _having_into_where(
         inner.append(Edit(edit.start - start, edit.end - start, edit.replacement))
     condition = apply_edits(source.sql[start:source.end(last)], inner)
     # In WHERE, a changed value decides which rows pass: rare, and caveated.
-    caveats = [replace(caveat, text=f"{caveat.text}, so WHERE may keep other rows or fail", castable=False) for caveat in caveats]
+    caveats = [replace(caveat, text=f"{caveat.text}, so WHERE may keep other rows or fail") for caveat in caveats]
     moved = [(first, last)]
     where = node.args.get("where")
     adjacent = clause[0] == group[1] + 1
@@ -809,17 +859,6 @@ def _one_row_edit(value: _OneRowValue, source: Source, dialect: str) -> Edit | N
     return source.replace(first, last, argument if value.whole or atomic else f"({argument})", moved)
 
 
-@dataclass(frozen=True)
-class _Caveat:
-    """What a one-row replacement may change in `column`, a quoted output
-    name: its type or overflow (`castable`: a cast to the aggregate's wider
-    type restores it), or avg's precision."""
-
-    column: str
-    text: str
-    castable: bool
-
-
 # Argument types whose sum and average over one row are the argument's value,
 # and whose average, a DOUBLE in some dialects, holds it exactly (at most
 # 32-bit integers and floats): a BIGINT, HUGEINT, UBIGINT or DECIMAL average
@@ -835,8 +874,10 @@ _AVERAGED_EXACTLY = {
 }
 
 
-def _one_row(item: Expr, name: str, dialect: str, types: dict[str, str | None]) -> tuple[list[_OneRowValue], list[_Caveat]] | None:
-    """Each aggregate call in `item`, output as `name`, and its value over
+def _one_row(
+    item: Expr, name: str, position: int | None, dialect: str, types: dict[str, str | None],
+) -> tuple[list[_OneRowValue], list[Caveat]] | None:
+    """Each aggregate call in `item`, output as `name` at `position`, and its value over
     one row, and what each replacement may change in its type, overflow or
     precision; None when an aggregate has no such form here.
 
@@ -860,7 +901,7 @@ def _one_row(item: Expr, name: str, dialect: str, types: dict[str, str | None]) 
     columns, the outer query's."""
     if any(_within(call.find_ancestor(exp.Select), item) for call in item.find_all(exp.AggFunc)):
         return None
-    caveats: list[_Caveat] = []
+    caveats: list[Caveat] = []
     values: list[_OneRowValue] = []
     for call in list(item.find_all(exp.AggFunc)):
         target: Expr = call
@@ -896,10 +937,10 @@ def _one_row(item: Expr, name: str, dialect: str, types: dict[str, str | None]) 
                     return None
                 written = written_sql(argument, dialect)
                 if isinstance(call, exp.Avg) and kind not in _AVERAGED_EXACTLY:
-                    caveats.append(_Caveat(name, (
+                    caveats.append(Caveat(name, position, CaveatKind.PRECISION, (
                         f"{name} takes {written}'s exact value and type, where avg converts to DOUBLE in some dialects "
                         "and may lose precision (avg(9007199254740993) is 9007199254740992.0)"
-                    ), castable=False))
+                    )))
                     if whole:
                         narrowed_to = ""
                 if kind is not exp.DataType.Type.DOUBLE and narrowed_to is None:
@@ -912,13 +953,13 @@ def _one_row(item: Expr, name: str, dialect: str, types: dict[str, str | None]) 
                 return None
         aggregate = "count" if isinstance(call, exp.Count) else "sum" if isinstance(call, exp.Sum) else "avg"
         if narrowed_to and whole:
-            caveats.append(_Caveat(name, f"{name} changes from {aggregate}'s result type to {narrowed_to}", castable=True))
+            caveats.append(Caveat(name, position, CaveatKind.TYPE, f"{name} changes from {aggregate}'s result type to {narrowed_to}"))
         elif narrowed_to:
             risk = "lose precision" if kind in _FLOATS else "overflow"
-            caveats.append(_Caveat(name, (
+            caveats.append(Caveat(name, position, CaveatKind.OVERFLOW, (
                 f"{name} runs its arithmetic in {narrowed_to}, not {aggregate}'s result type, "
                 f"and may {risk} where the aggregate's did not"
-            ), castable=True))
+            )))
         values.append(_OneRowValue(target, call, form, whole, argument if form != "one" else None))
     return values, caveats
 
@@ -1161,6 +1202,7 @@ def _self_join(
         return None
     guard = " AND ".join(part for part in parts if part is not None) or None
     edits: list[Edit] = []
+    read_through: list[exp.Column] = []
     for column in select.find_all(exp.Column):
         if _within(column, node):
             continue
@@ -1178,6 +1220,7 @@ def _self_join(
         qualifier, name = _identifier_token(column.args.get("table"), source), _identifier_token(column.this, source)
         if read is None or not _pure(read, program) or qualifier is None or name is None:
             return None
+        read_through.append(column)
         if guard is not None and join.kind == "left":
             written_name = source.text(name, name)
             value = f"CASE WHEN {guard} THEN {reader}.{written_name} END"
@@ -1197,7 +1240,13 @@ def _self_join(
         f"each {mine} row matches itself on the key ({quoted_all(sorted(column.name for column in keys.values()))}), "
         f"so {theirs} is {mine}: delete the join and read {mine}'s columns"
     )
-    return Rewrite(site, RewriteKind.SELF_JOIN, message, tuple(edits), key)
+    # An unaliased item other than a column is named after its text, which changes.
+    caveats = [
+        _renamed(quoted(_written(item, source, dialect)), position)
+        for position, item in enumerate(select.expressions)
+        if not isinstance(item, exp.Alias | exp.Column) and any(_within(column, item) for column in read_through)
+    ]
+    return Rewrite(site, RewriteKind.SELF_JOIN, _caveated(message, caveats), tuple(edits), key, tuple(caveats))
 
 
 def _identifier_token(identifier: Expr | None, source: Source) -> int | None:

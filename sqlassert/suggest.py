@@ -30,7 +30,7 @@ from sqlassert import diagnostics as diag
 from sqlassert import ir
 from sqlassert.diagnostics import Diagnostic
 from sqlassert.edits import Edit
-from sqlassert.rewrites import Rewrite, SuggestType, RewriteKind, rewrites
+from sqlassert.rewrites import Caveat, CaveatKind, Rewrite, SuggestType, RewriteKind, rewrites
 from sqlassert.ir.convert import IrConversionResult, IrParser
 from sqlassert.ir.names import nameable
 from sqlassert.hazards import Concern, Hazard, hazards
@@ -52,7 +52,7 @@ DEFAULT_MAX_SIZE = 3
 MAX_ENUM_VALUES = 10
 
 __all__ = [
-    "Candidate", "Concern", "Edit", "Rewrite", "SuggestType", "RewriteKind", "Hazard", "Suggester", "Suggestion", "SuggestionReport",
+    "Candidate", "Caveat", "CaveatKind", "Concern", "Edit", "Rewrite", "SuggestType", "RewriteKind", "Hazard", "Suggester", "Suggestion", "SuggestionReport",
     "annotate", "candidates", "suggest", "suggest_parsed",
 ]
 

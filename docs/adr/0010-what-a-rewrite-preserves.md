@@ -9,4 +9,4 @@ Types and precision. sqlassert has no result-type model per dialect, so a change
 ## Consequences
 
 - The plain/caveat split is the user's signal: a plain Rewrite can be applied without reading further; a Rewrite with Caveat needs its message read.
-- The equivalence tests (`tests/test_suggest_rewrites.py`, `differing_instance`) compare rows as multisets only. Whether they should also compare column names and types, so that a plain Rewrite's stronger promise is tested too, is open and not decided here.
+- The equivalence tests (`tests/test_suggest_rewrites.py`) compare rows as multisets (`differing_instance`) and the output columns' names and types as DuckDB describes them (`column_differences`), so a plain Rewrite's stronger promise is tested too. A caveat exempts only what it names: each `Caveat` has a `CaveatKind` and the position of its column, a `NAME` caveat exempts that column's name and any other its type; rows are always compared.

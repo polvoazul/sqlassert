@@ -1,22 +1,25 @@
 """`suggest`, rewrites: native SQL rewrites justified by a proof.
 
-Every rewrite an rewrite proposes must preserve the program's result. The
-equivalence tests below run the original and the rewritten SQL on random tiny
-instances in DuckDB and compare the results as multisets.
+Every Rewrite must preserve the program's result. The equivalence tests
+below run the original and the rewritten SQL on random tiny instances in
+DuckDB and compare the results as multisets, and compare the output columns'
+names and types, but for what a Rewrite's caveats name (ADR 0010).
 """
 
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 
 import duckdb
 import pytest
+from sqlglot import exp
 
 from soundness_oracle import SearchResult, _Database
 from sqlassert import suggest
 from sqlassert.__main__ import main
-from sqlassert.sql_parse import SqlParser
-from sqlassert.suggest import SuggestType, RewriteKind
+from sqlassert.sql_parse import SqlParser, marker_position, span
+from sqlassert.suggest import Caveat, CaveatKind, Rewrite, SuggestType, RewriteKind
 
 SCHEMA = """
 CREATE TABLE users (id INTEGER PRIMARY KEY, email VARCHAR UNIQUE, name VARCHAR NOT NULL, nick VARCHAR);
@@ -660,6 +663,19 @@ def test_a_self_join_on_a_key_reads_the_same_row(query: str, rewritten: str):
     assert rewrite.rewritten(SCHEMA + query).endswith(rewritten)
 
 
+def test_a_self_join_renaming_an_unaliased_expression_is_a_rewrite_with_caveat():
+    # The engine names v.name || 'a' after its text, which now reads u: a
+    # plain column keeps its name, and an alias is kept.
+    query = "SELECT v.id, v.name || 'a', upper(v.nick) AS n FROM users u JOIN users v ON u.id = v.id"
+    rewrite = next(i for i in suggest(SCHEMA + query).rewrites if i.kind is RewriteKind.SELF_JOIN)
+    assert rewrite.rewritten(SCHEMA + query).endswith("SELECT u.id, u.name || 'a', upper(u.nick) AS n FROM users u")
+    assert [(caveat.kind, caveat.position) for caveat in rewrite.caveats] == [(CaveatKind.NAME, 1)]
+    assert rewrite.suggest_type is SuggestType.REWRITE_WITH_CAVEAT
+    assert rewrite.message.endswith(
+        "Caveat: 'v.name || 'a'' has no alias, so its output name changes: rename by hand whatever reads it by that name"
+    )
+
+
 def test_a_self_join_that_only_filters_reads_the_same_row_instead_of_exists():
     query = "SELECT u.id FROM users u JOIN users v ON u.id = v.id AND u.nick = v.nick"
     kinds = rewrites(SCHEMA + query)
@@ -1086,6 +1102,24 @@ EQUIVALENT = [
         "GROUP BY o.id",
         RewriteKind.GROUPING_PROJECTION,
     ),
+    # Unaliased items change their names, as their caveats say: their types and rows are kept or caveated too.
+    (
+        SCHEMA + "SELECT id, max(name), count(nick), count(*) + 1 FROM users GROUP BY id",
+        RewriteKind.GROUPING_PROJECTION,
+    ),
+    (
+        SCHEMA + "SELECT u.id, v.name || 'a', upper(v.nick) FROM users u JOIN users v ON u.id = v.id AND v.nick <> 'b'",
+        RewriteKind.SELF_JOIN,
+    ),
+    (
+        SCHEMA + "SELECT u.id, upper(v.name), v.nick FROM users u LEFT JOIN users v ON u.id = v.id AND v.nick <> 'b'",
+        RewriteKind.SELF_JOIN,
+    ),
+    # A name changed in a nested Select Expression the Root Select reads by position.
+    (
+        SCHEMA + "SELECT q.id FROM (SELECT id, max(name) FROM users GROUP BY id) q",
+        RewriteKind.GROUPING_PROJECTION,
+    ),
     # HAVING moved into WHERE, its aggregates written as their one-row values.
     (
         SCHEMA + "SELECT id, sum(id) AS s FROM users GROUP BY id HAVING count(*) > 1",
@@ -1158,18 +1192,68 @@ def differing_instance(original: str, rewritten: str) -> SearchResult:
     return database.search(differs, max_examples=400)
 
 
-def offered(original: str, kind: RewriteKind) -> list[str]:
-    """The SQL of each `kind` Rewrite `suggest` offers for `original`, its edits applied."""
+def column_differences(original: str, rewritten: str, caveats: tuple[Caveat, ...] = ()) -> list[str]:
+    """How the rewritten program's output columns differ from the
+    original's: their number, each one's name (as DuckDB's result
+    description gives it, case included) or type, in order. A caveat
+    exempts what it names in its column, by position among the Root
+    Select's items: a NAME caveat the column's name, any other its type."""
+    database = _Database(SqlParser("duckdb").parse(original))
+    try:
+        before, after = (
+            [(name, str(type_)) for name, type_, *_ in database.connection.execute(sql.rsplit(";", 1)[-1]).description]
+            for sql in (original, rewritten)
+        )
+    except duckdb.Error as error:
+        return [f"the rewritten query fails: {error}"]
+    if len(before) != len(after):
+        return [f"{len(before)} output columns become {len(after)}"]
+    renamed = {caveat.position for caveat in caveats if caveat.kind is CaveatKind.NAME}
+    retyped = {caveat.position for caveat in caveats if caveat.kind is not CaveatKind.NAME}
+    differences = []
+    for position, ((name, type_), (new_name, new_type)) in enumerate(zip(before, after, strict=True)):
+        if name != new_name and position not in renamed:
+            differences.append(f"column {position + 1} is renamed from {name!r} to {new_name!r}")
+        if type_ != new_type and position not in retyped:
+            differences.append(f"column {position + 1} ({name!r}) changes type from {type_} to {new_type}")
+    return differences
+
+
+def root_caveats(original: str, rewrite: Rewrite) -> tuple[Caveat, ...]:
+    """`rewrite`'s caveats, whose positions are its Select Expression's
+    items, when that is the Root Select: every edit is in it and in none of
+    the Select Expressions it nests. Elsewhere none, so that a caveat never
+    exempts a column of the Root Select it does not name."""
+    root = SqlParser("duckdb").parse(original).root_select
+    if not isinstance(root, exp.Select):
+        return ()
+    nested = []
+    for select in root.find_all(exp.Select):
+        start, end = span(select), marker_position(select)
+        if start is None or end is None:
+            return ()
+        nested.append((start[0], end[0]))
+    (root_start, root_end), *nested = nested
+    inside = all(
+        root_start <= edit.start <= edit.end <= root_end and not any(start < edit.end and edit.start < end for start, end in nested)
+        for edit in rewrite.edits
+    )
+    return rewrite.caveats if inside else ()
+
+
+def offered(original: str, kind: RewriteKind) -> list[tuple[Rewrite, str]]:
+    """Each `kind` Rewrite `suggest` offers for `original`, and its SQL, its edits applied."""
     report = suggest(original)
-    found = [rewrite.rewritten(report.sql) for rewrite in report.rewrites if rewrite.kind is kind]
+    found = [(rewrite, rewrite.rewritten(report.sql)) for rewrite in report.rewrites if rewrite.kind is kind]
     assert found, f"no {kind.value} rewrite offered"
-    assert original not in found, "a Rewrite whose edits change nothing"
+    assert original not in [sql for _, sql in found], "a Rewrite whose edits change nothing"
     return found
 
 
 @pytest.mark.parametrize(("original", "rewrite"), EQUIVALENT)
 def test_each_rewrite_preserves_the_result_on_random_instances(original: str, rewrite: RewriteKind):
-    for rewritten in offered(original, rewrite):
+    for offer, rewritten in offered(original, rewrite):
+        assert column_differences(original, rewritten, root_caveats(original, offer)) == [], rewritten
         search = differing_instance(original, rewritten)
         assert search.status == "no-counterexample", (rewritten, search)
         assert search.valid >= 100
@@ -1381,6 +1465,41 @@ def test_the_equivalence_check_finds_a_rewrite_that_changes_the_result():
     )
     assert search.status == "counterexample"
     assert search.instance is not None
+
+
+def test_the_column_check_finds_a_renamed_column_but_where_a_name_caveat_names_it():
+    original = SCHEMA + "SELECT id, max(name) FROM users GROUP BY id"
+    rewritten = SCHEMA + "SELECT id, name FROM users"
+    assert column_differences(original, rewritten) == ["column 2 is renamed from 'max(\"name\")' to 'name'"]
+    renamed = Caveat("'max(name)'", 1, CaveatKind.NAME, "")
+    assert column_differences(original, rewritten, (renamed,)) == []
+    # Only the column it names, and only its name.
+    assert column_differences(original, rewritten, (replace(renamed, position=0),)) != []
+    assert column_differences(original, rewritten, (replace(renamed, kind=CaveatKind.TYPE),)) != []
+    assert column_differences(original, SCHEMA + "SELECT id, name AS Name FROM users", (renamed,)) == []
+    assert column_differences(SCHEMA + "SELECT id AS k FROM users", SCHEMA + "SELECT id AS K FROM users") == [
+        "column 1 is renamed from 'k' to 'K'",
+    ]
+
+
+def test_the_column_check_finds_a_changed_type_but_where_a_type_caveat_names_it():
+    original = SCHEMA + "SELECT id, sum(id) AS s FROM users GROUP BY id"
+    rewritten = SCHEMA + "SELECT id, id AS s FROM users"
+    assert column_differences(original, rewritten) == ["column 2 ('s') changes type from HUGEINT to INTEGER"]
+    assert column_differences(original, rewritten, (Caveat("'s'", 1, CaveatKind.NAME, ""),)) != []
+    for kind in (CaveatKind.TYPE, CaveatKind.OVERFLOW, CaveatKind.PRECISION):
+        assert column_differences(original, rewritten, (Caveat("'s'", 1, kind, ""),)) == []
+    assert column_differences(original, SCHEMA + "SELECT id FROM users") == ["2 output columns become 1"]
+
+
+def test_a_caveat_exempts_only_a_rewrite_of_the_root_select():
+    sql = SCHEMA + "SELECT * FROM (SELECT id, max(name) FROM users GROUP BY id) q"
+    rewrite, = suggest(sql).rewrites
+    assert rewrite.caveats and root_caveats(sql, rewrite) == ()
+    assert column_differences(sql, rewrite.rewritten(sql)) == ["column 2 is renamed from 'max(\"name\")' to 'name'"]
+    sql = SCHEMA + "SELECT id, max(name) FROM users GROUP BY id"
+    rewrite, = suggest(sql).rewrites
+    assert root_caveats(sql, rewrite) == rewrite.caveats
 
 
 def test_the_equivalence_check_finds_except_all_over_duplicates():

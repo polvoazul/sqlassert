@@ -347,9 +347,11 @@ domain language in `CONTEXT.md` and the architecture decisions in
 - `rewrites.py` holds `suggest`'s Rewrites: result-preserving changes to
   the SQL. A Rewrite that may change an output column's type or precision,
   or overflow, is a Rewrite
-  with Caveat (`SuggestType.REWRITE_WITH_CAVEAT`, set per Rewrite, not per
-  `RewriteKind`): there is no result-type model per dialect, so the type
-  change is named, never cast away nor refused. None of their facts is a Property, so it reads rule
+  with Caveat (`SuggestType.REWRITE_WITH_CAVEAT`, per Rewrite, not per
+  `RewriteKind`: one with `caveats`): there is no result-type model per
+  dialect, so the type change is named, never cast away nor refused. So is
+  an unaliased item whose text changes, as the engine names it after that
+  text (a `CaveatKind.NAME` caveat). None of their facts is a Property, so it reads rule
   internals in the same arena -- null sources and null-rejected conjuncts
   for an outer join that cannot pad, the strict (`definite = ∅`) closure for
   `DISTINCT` and grouping columns, Enumerated Domains (`_domain`) and the
