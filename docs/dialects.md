@@ -7,6 +7,48 @@ produced (Builtin flags, column comparison types, Knowledge and Property
 Declarations). This page argues each entry and says how soundness is judged
 for dialects the oracle does not run.
 
+## Support levels
+
+Not every dialect is fully supported. Each fact a dialect states (a flag, a
+Builtin fact, a result type, a table function) has a provenance in
+`docs/dialect-provenance.json`: probed on the engine, read in its docs, or
+**tentative**, written from memory and not yet checked. A tentative fact can
+be wrong, and a proof that rests on a wrong fact is wrong, so in a dialect
+with tentative facts a PROVED assertion can be a mistake. The rule:
+
+- **High support:** no tentative fact.
+- **Low support:** at least one tentative fact.
+
+| Dialect | Support |
+|---|---|
+| DuckDB | high |
+| SQLite | high |
+| PostgreSQL | low |
+| MySQL | low |
+| ClickHouse | low |
+| Trino | low |
+| Spark | low |
+| Databricks | low |
+| Snowflake | low |
+| BigQuery | low |
+| Redshift | low |
+| Hive | low |
+| Oracle | low |
+
+The table is as of this commit. Probing a dialect's tentative facts
+(`scripts/certify_dialects.py`, "Certifying facts" below), or citing the
+engine's docs for them, moves the dialect to high support. Count the
+tentative facts per dialect with
+
+```sh
+jq -r 'to_entries[] | "\(.key) \([.value[] | select(has("tentative"))] | length)"' docs/dialect-provenance.json
+```
+
+The level covers recorded facts only. A few claims below that hold "in every
+dialect" (how a CASE or a recursive CTE is typed, "Types of computed
+expressions") are probed on DuckDB alone and from memory elsewhere, SQLite
+included.
+
 ## The rule for every flag
 
 A flag claims what the dialect's latest release does under its default
@@ -25,10 +67,10 @@ declared with one is untyped, so nothing about its values is proved through
 equality or domains (its nullability and keys still hold). On a legacy version or a permissive setting a result may not
 be sound. SQL that standard SQL rejects is not given a meaning because a
 flavor accepts it (SQLite's column neither grouped nor inside an aggregate):
-it is opaque and warns `unsupported-construct`. A flag stays weak where the
-default behaviour is not established (not certified on the engine, nor stated
-in its docs): the analysis then loses a proof, never gains a wrong one. A
-dialect not listed gets `DialectSemantics()`:
+it is opaque and warns `unsupported-construct`. Where the default behaviour
+is not established (not certified on the engine, nor stated in its docs), the
+fact is written from memory and recorded tentative, which makes the dialect
+low support ("Support levels"). A dialect not listed gets `DialectSemantics()`:
 cautious arithmetic, collation and `||`, and enforced keys (the behaviour
 before dialects were listed; see "Not done").
 
@@ -270,13 +312,14 @@ The mapping: every rule is dialect-independent and already judged by the
 DuckDB oracle. A dialect changes only the inputs the rules read, through the
 flags above, so a dialect's analysis is sound when (a) the rules are, which
 the oracle checks, and (b) each flag it sets is true of that dialect. (b) is
-certified fact by fact (next section): on the engine where one runs locally,
+established fact by fact ("Certifying facts"): on the engine where one runs locally,
 from vendor documentation otherwise (BigQuery, Redshift, Spark and Databricks
 `checked_arithmetic`, and Snowflake, BigQuery, Redshift and Databricks
 `checked_division`: overflow and division by zero raise, in Spark and
 Databricks under ANSI mode, their default;
 `TRY_`, `SAFE_` and `DIV0` variants are separate functions SQLGlot parses
-apart).
+apart), and not at all for a tentative fact. So (b) is established only in a
+high-support dialect ("Support levels").
 
 Where a flag is *weaker* than DuckDB's (MySQL, Spark, warehouse text,
 keys), the dialect proves a subset of what DuckDB would, so the DuckDB
@@ -637,8 +680,9 @@ Anything added to `sqlassert/dialects.py` (a flag, a Builtin fact, a result
 type, a table function) is added for every modelled dialect where the
 construct exists, in the same change, not only for the engine at hand. What
 is not probed or read in the docs yet goes in from memory, `{"tentative":
-why}`: being wrong there is fine, leaving an engine out is not, and a probe
-promotes it later. A dialect is left out only where the function or construct
+why}`: leaving an engine out is not an option, a wrong guess can make that
+dialect's proofs wrong (it is low support, "Support levels"), and a probe
+promotes the fact later. A dialect is left out only where the function or construct
 does not exist in it, with a comment saying so.
 
 `scripts/certify_dialects.py` (not part of the package) generates one probe

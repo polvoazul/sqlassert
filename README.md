@@ -20,7 +20,7 @@ sqlassert suggest my_query.sql    # what can already be proved, and what looks w
 
 Using dbt? [`sqlassert-dbt`](https://github.com/polvoazul/sqlassert/tree/main/integrations/dbt#readme) proves your `unique`, `not_null`, `accepted_values` and `relationships` tests from the compiled SQL and **skips the ones that can't fail**, so `dbt build` runs fewer warehouse queries.
 
-_Alpha: the markers (`/**ASSERT ...**/`, `/**DECLARE ...**/`) are the stable contract; the Python API may change. Tested with DuckDB, PostgreSQL, MySQL, Snowflake, BigQuery, Databricks / Spark, Redshift and Trino SQL (see [Dialects](#dialects)); only DuckDB programs are checked by the soundness oracle._
+_Alpha: the markers (`/**ASSERT ...**/`, `/**DECLARE ...**/`) are the stable contract; the Python API may change. Tested with DuckDB, PostgreSQL, MySQL, Snowflake, BigQuery, Databricks / Spark, Redshift and Trino SQL (see [Dialects](#dialects)); only DuckDB programs are checked by the soundness oracle, and only DuckDB and SQLite are high support: elsewhere some dialect facts are unprobed, so a proof can be wrong._
 
 ## Pitfalls it catches
 
@@ -161,16 +161,21 @@ Every marker is a SQL comment (`/**ASSERT ...**/`), so annotated SQL still runs 
 | [`sqlassert suggest`](#suggesting-markers) | Lists provable markers, proved rewrites, and hazards (fan traps, chasm traps, arbitrary LIMIT, ...). |
 | [`sqlassert-dbt`](https://github.com/polvoazul/sqlassert/tree/main/integrations/dbt#readme) | Checks a dbt project from its manifest and skips the tests the SQL proves. |
 
-| Dialect | Key constraints | Catalog fetcher | Dialect facts certified on a real engine |
+| Dialect | Key constraints | Catalog fetcher | Support |
 |---|---|---|---|
-| DuckDB | enforced | yes | yes, plus the soundness oracle |
-| PostgreSQL | enforced | yes | yes |
-| MySQL 8.4+ (strict `sql_mode`) | enforced | yes | yes |
-| Snowflake | unenforced, `RELY` | yes | – |
-| BigQuery | unenforced | yes | – |
-| Databricks / Spark | unenforced, `RELY` | yes | – |
-| Redshift | unenforced | yes | – |
-| Trino | none | yes (NOT NULL only) | – |
+| DuckDB | enforced | yes | high, plus the soundness oracle |
+| PostgreSQL | enforced | yes | low |
+| MySQL 8.4+ (strict `sql_mode`) | enforced | yes | low |
+| Snowflake | unenforced, `RELY` | yes | low |
+| BigQuery | unenforced | yes | low |
+| Databricks / Spark | unenforced, `RELY` | yes | low |
+| Redshift | unenforced | yes | low |
+| Trino | none | yes (NOT NULL only) | low |
+
+A low-support dialect has dialect facts written from memory and not yet
+probed on the engine, so its analysis can contain mistakes: a PROVED
+assertion there can be wrong. A dialect with no such fact is high support
+(DuckDB, SQLite); see [Support levels](https://github.com/polvoazul/sqlassert/blob/main/docs/dialects.md#support-levels).
 
 Unenforced keys are trusted as declarations by default; `trust_unenforced_keys=False` keeps only those marked `RELY` (see [Dialects](#dialects)).
 
