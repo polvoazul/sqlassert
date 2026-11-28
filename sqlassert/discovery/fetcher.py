@@ -14,7 +14,11 @@ into Properties over the final IR's own Output Columns, so the engine sees
 Properties only, never a name, a catalog row, or a connection: Knowledge for
 what the dialect enforces, Property Declarations for unenforced keys the
 caller trusts (`trust_unenforced_keys`), as `ir/convert/` decides for keys
-written in SQL. The parser is still told each fetched table's primary key
+written in SQL. A catalog foreign key onto a table the SQL declares binds to
+that declaration, the table the query reads by that name (ADR 0005): the
+hydration asks the catalog which of the SQL's tables are its target, and
+`bind` warns `unbound-foreign-key` when the declaration lacks a referenced
+column or the SQL declares the target twice. The parser is still told each fetched table's primary key
 (`IrParser.catalog_primary_keys`): a column-less `REFERENCES` in the SQL pairs
 with it, and a GROUP BY that includes it determines the table's other columns,
 as for a key declared in SQL.
@@ -106,10 +110,14 @@ class DatabaseMetadataError(Exception):
 
 @dataclass(frozen=True)
 class DatabaseHydration:
-    """The final linked Program and the catalog tables declared into it, by declared name."""
+    """The final linked Program and the catalog tables declared into it, by
+    declared name. `declared_targets` names, for each canonical identity
+    (lower-cased) a catalog foreign key references and no catalog table here
+    has, the tables the SQL declares that the catalog resolves to it."""
 
     conversion: IrConversionResult
     tables: Mapping[str, DatabaseRelationMetadata] = field(default_factory=dict)
+    declared_targets: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     diagnostics: tuple[Diagnostic, ...] = ()
     dialect: str = "duckdb"
     trust_unenforced_keys: bool = True
@@ -169,7 +177,9 @@ class DatabaseKnowledgeFetcher(ABC):
         where the dialect enforces them; elsewhere, as for SQL declarations,
         they are Property Declarations under `trust_unenforced_keys`, and
         otherwise left out with a warning (`docs/dialects.md`). A foreign key
-        binds only when the Program reaches its referenced Relation.
+        binds only when the Program reaches its referenced Relation: a
+        catalog table, or a table the SQL declares (`declared_targets`) and
+        declares once, with every referenced column; otherwise it warns.
         """
         meaning = semantics(hydration.dialect)
         knowledge: list[Property] = []
@@ -189,6 +199,7 @@ class DatabaseKnowledgeFetcher(ABC):
                     _origin(metadata),
                 ))
 
+        declared = {relation.name.lower(): relation for relation in program.named_relations if relation.role is ir.RelationRole.TABLE}
         tables = [
             (relation, metadata) for relation in program.named_relations
             if relation.role is ir.RelationRole.TABLE and (metadata := hydration.tables.get(relation.name.lower())) is not None
@@ -208,9 +219,31 @@ class DatabaseKnowledgeFetcher(ABC):
                     facts.extend(NonNullColumn(column=columns[name.lower()]) for name in unique_set if name.lower() not in non_null)
                 place(facts, keys_enforced, "primary key" if primary else "unique key", unique_set, metadata)
             for foreign_key in metadata.foreign_keys:
-                for target, target_metadata in by_identity.get(foreign_key.referenced.lower(), ()):
-                    if _incomplete_reference(foreign_key, target_metadata):
-                        continue  # Never seen from a consistent catalog; no fact is safer than a wrong one.
+                identity = foreign_key.referenced.lower()
+                targets = [target for target, target_metadata in by_identity.get(identity, ())
+                           # Never seen from a consistent catalog; no fact is safer than a wrong one.
+                           if not _incomplete_reference(foreign_key, target_metadata)]
+                names = hydration.declared_targets.get(identity, ())
+                unbound = f"the foreign key ({quoted_all(foreign_key.columns)}) of {metadata.identity} references {foreign_key.referenced}"
+                if len(names) > 1:
+                    warnings.append(Diagnostic(
+                        diag.UNBOUND_FOREIGN_KEY,
+                        f"{unbound}, which the SQL declares more than once ({', '.join(names)}): it is not bound; declare it once",
+                        _origin(metadata),
+                    ))
+                elif names and (target := declared.get(names[0].lower())) is not None:
+                    present = {column.name.lower() for column in target.output_columns}
+                    missing = [name for name in foreign_key.referenced_columns if name.lower() not in present]
+                    if missing:
+                        warnings.append(Diagnostic(
+                            diag.UNBOUND_FOREIGN_KEY,
+                            f"{unbound} ({quoted_all(foreign_key.referenced_columns)}), but the SQL declares {names[0]} without "
+                            f"the column{'s' if len(missing) > 1 else ''} {quoted_all(missing)}: it is not bound",
+                            _origin(metadata),
+                        ))
+                    else:
+                        targets.append(target)
+                for target in targets:
                     referenced = {column.name.lower(): column for column in target.output_columns}
                     place([ReferentialCoverage(
                         columns=tuple(columns[name.lower()] for name in foreign_key.columns),
@@ -271,6 +304,11 @@ class _Hydration:
         self.trust_unenforced_keys = trust_unenforced_keys
         self.required_relations = required_relations
         self.sql_declared = {_qualified_name(table).lower() for table in map(_created_table, ast.create_statements) if table is not None}
+        self.sql_tables = {
+            _qualified_name(table).lower(): table for statement in ast.create_statements
+            if isinstance(statement, exp.Create) and (statement.kind or "").upper() == "TABLE"
+            and (table := _created_table(statement)) is not None
+        }
         self.resolved: dict[str, DatabaseRelationMetadata | None] = {}
         self.views: dict[str, exp.Create | None] = {}
         self.declarations: dict[str, exp.Create] = {}
@@ -289,12 +327,39 @@ class _Hydration:
                 relation.name for relation in conversion.program.named_relations if self._is_external(relation)
             ))
             if not pending:
+                targets = self._declared_targets()
                 return DatabaseHydration(
-                    conversion, dict(self.tables), tuple(dict.fromkeys(self.diagnostics)), self.dialect, self.trust_unenforced_keys,
+                    conversion, dict(self.tables), targets, tuple(dict.fromkeys(self.diagnostics)), self.dialect, self.trust_unenforced_keys,
                 )
             self.resolved.update(self._resolve(tuple(name for name in pending if name.lower() not in self.resolved), None))
             for name in pending:
                 self._declare(name, self.resolved[name.lower()])
+
+    def _declared_targets(self) -> dict[str, tuple[str, ...]]:
+        """Each identity a catalog foreign key references that no fetched
+        table has, with the tables the SQL declares that the catalog resolves
+        to it, as it resolves any name. Only a declaration with the target's
+        bare name is asked about."""
+        fetched = {table.identity.lower() for table in self.tables.values()}
+        wanted = {key.referenced.lower() for table in self.tables.values() for key in table.foreign_keys} - fetched
+        bare = {identity.split(".", 2)[-1] for identity in wanted}
+        names = tuple(_qualified_name(table) for table in self.sql_tables.values() if table.name.lower() in bare)
+        if not names:
+            return {}
+        try:
+            found = self.fetcher.fetch_relation_metadata(names, None)
+        except DatabaseMetadataError as error:
+            self.diagnostics.append(Diagnostic(
+                diag.CATALOG_METADATA_UNAVAILABLE,
+                f"the catalog could not resolve {', '.join(names)}, declared in the SQL, so catalog foreign keys onto them are not bound: {error}",
+            ))
+            return {}
+        targets: dict[str, tuple[str, ...]] = {}
+        for name in names:
+            metadata = found.get(name)
+            if metadata is not None and metadata.identity.lower() in wanted:
+                targets[metadata.identity.lower()] = (*targets.get(metadata.identity.lower(), ()), name)
+        return targets
 
     def _is_external(self, relation: ir.NamedRelation) -> bool:
         key = relation.name.lower()

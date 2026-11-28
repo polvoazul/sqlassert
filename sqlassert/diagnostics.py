@@ -6,7 +6,8 @@ Disproof and never an inference: it says that analysis stopped short, and why.
 A warning is a Diagnostic too, reported apart (`Report.warnings`): the program
 is supported, but a fact a connection would supply is missing, so analysis
 treats it as unknown (ADR 0005). So are a constraint the dialect does not
-enforce, and, about the SQL itself (`SQL_WARNINGS`), a CHECK constraint
+enforce, a catalog foreign key onto a table the SQL declares that cannot be
+bound to that declaration, and, about the SQL itself (`SQL_WARNINGS`), a CHECK constraint
 that states no Enumerated Domain, a comparison that depends on something the
 values do not show, like a zoned timestamp's zone (`dialects.py`), a
 comparison of composites whose elements may be NULL, a proved Property
@@ -49,6 +50,7 @@ RECURSIVE_VIEW_DEFINITION = "recursive-view-definition"
 SQL_PARSE_FAILED = "sql-parse-failed"
 UNANALYZED_ASSERTION = "unanalyzed-assertion"
 UNATTACHED_MARKER = "unattached-marker"
+UNBOUND_FOREIGN_KEY = "unbound-foreign-key"
 UNDECLARED_TABLE = "undeclared-table"
 UNENFORCED_CONSTRAINT = "unenforced-constraint"
 UNKNOWN_ASSERTED_COLUMN = "unknown-asserted-column"

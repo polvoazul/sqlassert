@@ -306,7 +306,10 @@ domain language in `CONTEXT.md` and the architecture decisions in
   Properties over the final IR: `Accepted` Knowledge where the dialect
   enforces them, Property Declarations for unenforced keys under
   `trust_unenforced_keys` (on by default), otherwise an `unenforced-constraint` warning. SQL declarations win over catalog objects of the same name and
-  are never fetched. A missing object, an unreadable catalog, or incomplete
+  are never fetched; a catalog foreign key onto one binds to it, once the
+  catalog resolves the declared name to the key's target
+  (`_Hydration._declared_targets`), and warns `unbound-foreign-key` when the
+  declaration lacks a referenced column or the SQL declares the target twice. A missing object, an unreadable catalog, or incomplete
   metadata is a Diagnostic, and the Relation stays opaque. Subclasses own one
   database's catalog boundary: name resolution and metadata queries.
   `discovery/information_schema.py` reads the standard
