@@ -83,7 +83,10 @@ from sqlglot import exp
 
 from sqlassert.diagnostics import quoted, quoted_all
 from sqlassert import ir
-from sqlassert.ir.convert import HIDDEN_GROUPING, IrConversionResult, _aggregates, _constant_partition_keys, _projection_star
+from sqlassert.ir.convert import IrConversionResult
+from sqlassert.ir.convert.aggregation import HIDDEN_GROUPING
+from sqlassert.ir.convert.shared import _projection_star
+from sqlassert.ir.convert.windows import _aggregates, _constant_partition_keys
 from sqlassert.rewrites import SuggestType
 from sqlassert.provenance import AttachmentSite
 from sqlassert.python_engine import Arena, Result

@@ -70,7 +70,7 @@ below), **different** (on purpose), **missing** (issue 45 item, the open ones no
 
 | Calcite | Behavior | Ours | Cases (keys) | Verdict |
 |---|---|---|---|---|
-| FD#getTableScanFD | Each key determines all columns | `ir/convert._table_knowledge`, `rules/uniqueness._functional_dependencies` | fd_inner_join, uk_nullable_unique_column | agrees; nullable UNIQUE is lax (different) |
+| FD#getTableScanFD | Each key determines all columns | `ir/convert/schema._table_knowledge`, `rules/uniqueness._functional_dependencies` | fd_inner_join, uk_nullable_unique_column | agrees; nullable UNIQUE is lax (different) |
 | FD#getProjectionFD | Input FDs whose determinant is projected; computed column tied to single inputs | `uniqueness._row_preserving`, `_computed`, `_one_to_one` | fd_project_expression, fd_composite_key_expression, fd_complex_expressions | ours stronger (composite determinants, injective reverse) |
 | FD#getProjectionFD | Identical expressions determine each other | `uniqueness._inverse`: an input column maps back to every output passing it | fd_identical_expressions | agrees (18) |
 | FD#getProjectionFD | Columns determine literals | literal is `∅ -> c` | fd_constants | agrees, ours stronger |
@@ -102,7 +102,7 @@ below), **different** (on purpose), **missing** (issue 45 item, the open ones no
 
 | Calcite | Behavior | Ours | Cases (nulls unless noted) | Verdict |
 |---|---|---|---|---|
-| Strong#createPolicyMap, #isNull | ANY policy: comparisons, LIKE, NOT, arithmetic, CAST, TRIM, FLOOR, ITEM, GREATEST | `ir/model.strict_inputs`, `ir/convert.dialect_builtins` | strong_right_join_through_arithmetic, strong_nondeterministic_conjunct_still_rejects, strong_nullif_first_argument, strong_trim_and_floor, strong_item_of_a_list, strong_item_of_a_list_may_be_null, strong_item_of_a_list_not_modelled | agrees for modelled Builtins (13); ITEM only where certified (DuckDB, PostgreSQL) |
+| Strong#createPolicyMap, #isNull | ANY policy: comparisons, LIKE, NOT, arithmetic, CAST, TRIM, FLOOR, ITEM, GREATEST | `ir/model.strict_inputs`, `ir/convert/builtins.dialect_builtins` | strong_right_join_through_arithmetic, strong_nondeterministic_conjunct_still_rejects, strong_nullif_first_argument, strong_trim_and_floor, strong_item_of_a_list, strong_item_of_a_list_may_be_null, strong_item_of_a_list_not_modelled | agrees for modelled Builtins (13); ITEM only where certified (DuckDB, PostgreSQL) |
 | Strong#isNotTrue | AND: any part; OR: every part | `rules/nullability._null_rejected` | strong_and_rejects_padded_side_through_one_part, strong_or_with_a_preserved_part, strong_not_is_not_null_keeps_padding | agrees per column |
 | RelOptUtil#simplifyJoin | Whole padded side NULL at once | per padding: `nullability._rejected_paddings` | strong_or_of_two_padded_columns, strong_or_of_is_not_null_on_padded_columns, strong_coalesce_of_padded_columns, strong_or_of_columns_two_joins_pad, strong_coalesce_of_columns_two_joins_pad, strong_or_with_a_nullable_preserved_part | agrees (9) |
 | RelOptUtil#simplifyJoin | FULL becomes LEFT/RIGHT one side at a time | `nullability.Padding` keyed by join and side | strong_full_join_where_rejects_its_own_side; `calcite_audit` full_join_* | fixed (bug 3) |

@@ -13,7 +13,7 @@ Catalog constraints never pass through those declarations. `bind` turns them
 into Properties over the final IR's own Output Columns, so the engine sees
 Properties only, never a name, a catalog row, or a connection: Knowledge for
 what the dialect enforces, Property Declarations for unenforced keys the
-caller trusts (`trust_unenforced_keys`), as `ir/convert.py` decides for keys
+caller trusts (`trust_unenforced_keys`), as `ir/convert/` decides for keys
 written in SQL. The parser is still told each fetched table's primary key
 (`IrParser.catalog_primary_keys`): a column-less `REFERENCES` in the SQL pairs
 with it, and a GROUP BY that includes it determines the table's other columns,

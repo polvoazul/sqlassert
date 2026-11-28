@@ -39,7 +39,7 @@ domain language in `CONTEXT.md` and the architecture decisions in
   rejects a searched CASE and any `WHEN` value that is not a distinct
   non-null literal (`literal_value`), and the join and Select rules reject the
   token where they meet it, so a misplaced marker is an unattached marker
-  rather than a bare parse failure. `ir/convert.py` lowers every simple CASE
+  rather than a bare parse failure. `ir/convert/` lowers every simple CASE
   to `ir.SimpleCase` and states `ExhaustiveCase` once per marked CASE it
   lowers; one inside an aggregate, window or subquery (an `ir.OpaqueExpression`) is reported unanalyzed.
   `DECLARE EXHAUSTIVE` is not a marker: exhaustiveness is only ever proved.
@@ -109,8 +109,13 @@ domain language in `CONTEXT.md` and the architecture decisions in
   for that), and its ORDER BY is not modelled. OFFSET needs no
   separate node: it is the same subset boundary. Input facts follow retained
   rows; incoming Referential Coverage stops at this boundary.
-- `ir/convert.py` is the only boundary that reads SQLGlot ASTs and lowers them
-  into that model. Schema statements are read in program order:
+- `ir/convert/` is the only boundary that reads SQLGlot ASTs and lowers them
+  into that model. Its driver, `parser.IrParser`, inherits one mixin per part
+  of the SQL it lowers (`schema`, `scopes`, `queries`, `sources`, `joins`,
+  `selects`, `subqueries`, `aggregation`, `windows`, `expressions`,
+  `value_types`, `markers`); each mixin method annotates `self: IrParser`, so
+  calls across mixins type-check. Helpers more than one of them reads are in
+  `shared`, the dialect Builtins in `builtins`. Schema statements are read in program order:
   `ALTER TABLE` and `CREATE UNIQUE INDEX` append table-level constraints, shaped
   like `CREATE TABLE`'s own, to the table an earlier `CREATE TABLE` declared,
   so one `_table_constraints` view feeds Unique Sets, primary keys, and
@@ -186,7 +191,7 @@ domain language in `CONTEXT.md` and the architecture decisions in
   recursive arm read the CTE: `_is_recursion`) has the base column's type
   whatever the recursive arm computes, in `_column_typing` and `_type_loss`;
   any other set operation is typed only where its arms agree.
-- Every relation `ir/convert.py` lowers opaque because it does not model a
+- Every relation `ir/convert/` lowers opaque because it does not model a
   construct is recorded in `Program.unsupported` with that construct's name: a
   SELECT form, a FROM source or modifier, a join kind, a set operation form or
   a query body that is not a SELECT. A missing fact (a table with no `CREATE`,
@@ -237,14 +242,14 @@ domain language in `CONTEXT.md` and the architecture decisions in
   A new node then fails `ty` wherever it is not handled, and
   `tests/test_ir_unions.py` fails until the unions name it. A wildcard is for
   shape-pickers only, where it means "not this shape".
-- `ir/convert.py` lowers `WHERE` and `ON` into `Filter.conjuncts` and
+- `ir/convert/` lowers `WHERE` and `ON` into `Filter.conjuncts` and
   `Join.conjuncts`: `=`, `IS NOT DISTINCT FROM`, `IN (...)`, `IS NULL`, and `IS NOT NULL` are recognized nodes, and
   any other conjunct is kept as an ordinary (usually opaque) scalar expression,
   so the tuple is always the whole condition. A `LIKE` whose pattern is a
   string literal with no `%`, `_`, or backslash, and no `ESCAPE`, lowers to
   `=` when the dialect's text compares byte for byte and the column is a
   declared `VARCHAR` or `TEXT` read without passing a set operation.
-- `ir/convert.py` lowers a table function or UNNEST in FROM to an
+- `ir/convert/` lowers a table function or UNNEST in FROM to an
   `OpaqueRelation` (rows nothing is known of) under the columns the dialect
   fixes for it (`DialectSemantics.table_functions`; `_lower_table_function`),
   so the schema is complete and the other join input's names, types and facts
@@ -256,7 +261,7 @@ domain language in `CONTEXT.md` and the architecture decisions in
   left input sets `Join.lateral` (`_reads_left`: plain columns only, none in a
   subquery or lambda): each of its rows belongs to one left row, so
   `one_to_many_join` holds, while the left rows it repeats keep no key.
-- `ir/convert.py` lowers a QUALIFY or DISTINCT ON that is not over groups or
+- `ir/convert/` lowers a QUALIFY or DISTINCT ON that is not over groups or
   `DISTINCT` as the select's projection, and then by what it can prove of the
   clause. A QUALIFY conjunct `row_number() OVER (PARTITION BY k...) = 1` (no
   partition: one row in all; the first such conjunct when there are several)
@@ -279,7 +284,7 @@ domain language in `CONTEXT.md` and the architecture decisions in
   `GROUP BY ALL` groups by the select items that contain no aggregate or window
   (`sql_parse.grouping`), so with only aggregates it is one group; beside a star
   or a subquery its keys are unknown and the select is opaque (`GROUP BY ALL`).
-- `ir/convert.py` states one more fact of a window: a select item that is
+- `ir/convert/` states one more fact of a window: a select item that is
   exactly `row_number() OVER (PARTITION BY k...)` (no named window, not inside
   an expression) is Knowledge, `NonNullColumn(rn)` and the Unique Set
   `(k..., rn)` of the relation that computes it, when every key is a selected
@@ -318,7 +323,7 @@ domain language in `CONTEXT.md` and the architecture decisions in
   depend on (`DialectSemantics`): which Builtins raise rather than return
   NULL, which text compares by identity, what `||`, `concat()`, `greatest()`
   and subscripts do with NULL, and which keys
-  are enforced, keys and CHECK constraints alike. Only `ir/convert.py` reads it, and `discovery/` for catalog
+  are enforced, keys and CHECK constraints alike. Only `ir/convert/` reads it, and `discovery/` for catalog
   keys. `rewrites.py` also reads which set operations the dialect can write.
   Analysis Functions see its effect in the IR. A flag claims only what holds under every setting of the dialect, and a
   dialect not listed gets cautious defaults. An unenforced key is never

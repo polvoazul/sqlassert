@@ -1,7 +1,7 @@
 # Dialects
 
 `sqlassert/dialects.py` holds one `DialectSemantics` per SQLGlot dialect name:
-what that dialect means by the constructs the rules depend on. `ir/convert.py`
+what that dialect means by the constructs the rules depend on. `ir/convert/`
 reads it while lowering; the rules never see a dialect, only the IR it
 produced (Builtin flags, column comparison types, Knowledge and Property
 Declarations). This page argues each entry and says how soundness is judged
@@ -295,7 +295,7 @@ Postgres, is reported untyped, so it is never taken to compare by identity.
 Keys are reported as declared: there is no per-constraint trust field, and
 `RELY` in a warehouse catalog is not read. Whether a catalog key is
 Knowledge is the dialect's `unique_keys` / `foreign_keys` flag, applied by
-`DatabaseKnowledgeFetcher.bind` as `ir/convert.py` applies it to keys
+`DatabaseKnowledgeFetcher.bind` as `ir/convert/` applies it to keys
 written in SQL: Knowledge where enforced, a Property Declaration under
 `trust_unenforced_keys` (the default), otherwise an `unenforced-constraint`
 warning. So a warehouse key proves what it states unless the caller opts out;
@@ -660,7 +660,7 @@ would replace that check if another dialect is modelled.
 ## Certifying facts
 
 Every claim a dialect's flags make, every Builtin fact
-(`strict(op)`, `total(op)`, `skips_null(op)`) `ir/convert.dialect_builtins`
+(`strict(op)`, `total(op)`, `skips_null(op)`) `ir/convert/builtins.dialect_builtins`
 derives from them, and every function result type (`result_type(Node)=TYPE`,
 from `DialectSemantics.result_types`, `result_type(Node,ARGTYPE)=TYPE`, from `argument_result_types`, `values_type(KIND)=TYPE`, from `values_types`, `literal_type(KIND)=TYPE`, from `literal_types`, and `table_function(NAME)=COLUMNS`, from `table_functions`) has a provenance in `docs/dialect-provenance.json`:
 `{"engine": [versions]}` when probed on a real engine, `{"doc": url, "read":

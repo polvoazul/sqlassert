@@ -1,4 +1,4 @@
-"""What DuckDB and SQLite do with the names `ir/convert.py` assumes of a star
+"""What DuckDB and SQLite do with the names `ir/convert/` assumes of a star
 over a USING join and of a derived table's repeated names (docs/dialects.md,
 "Stars and names"). Probed here on the in-process engines, as
 `scripts/certify_dialects.py` does for the dialect flags."""

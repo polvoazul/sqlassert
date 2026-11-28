@@ -17,7 +17,7 @@ from yaml import safe_dump, safe_load
 from sqlassert_dbt.expectations import Expectation, expectations
 from sqlassert_dbt.manifest import Catalog, CatalogTable, Column, load_manifest
 from sqlassert import ir
-from sqlassert.ir.convert import _unsupported_source
+from sqlassert.ir.convert.sources import _unsupported_source
 from sqlassert.properties import NonNullColumn, NonNullColumns, UniqueSet
 from sqlassert.python_engine import Engine
 from sqlassert.rules.join_cardinality import many_to_one_join, one_to_many_join, unproved_join

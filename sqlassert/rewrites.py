@@ -290,7 +290,7 @@ def _on_conjuncts(node: exp.Join, source: Source) -> tuple[list[tuple[Expr, int,
 
 def _conjunct_tokens(condition: Expr, first: int, last: int, source: Source) -> list[tuple[Expr, int, int]] | None:
     """Each conjunct of `condition`, written from token `first` to `last`,
-    as the IR reads them (`ir.convert._conjuncts`: top-level ANDs, parentheses
+    as the IR reads them (`ir.convert.shared._conjuncts`: top-level ANDs, parentheses
     removed), with its first and last token, parentheses around it included.
     None when the tokens do not line up with the AST."""
     found: list[tuple[Expr, int, int]] = []

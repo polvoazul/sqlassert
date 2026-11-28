@@ -221,7 +221,7 @@ FD survives. The new columns:
   `QUALIFY rn = 1` then makes `g` a key (`QualifyByPartition`); so does a
   later `WHERE rn = 1` over a subquery or CTE that computes `rn`, as the
   closure over the constant `rn` and the Unique Set `{g, rn}`, which
-  `ir/convert.py` states as Knowledge (`_state_row_numbers`) when every `g` is
+  `ir/convert/` states as Knowledge (`_state_row_numbers`) when every `g` is
   a selected column.
 - `rank()` / `dense_rank()`: ties repeat, so no key.
 - A window aggregate without `ORDER BY` (`sum(x) over (partition by g)`) is

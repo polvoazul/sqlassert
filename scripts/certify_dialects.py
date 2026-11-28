@@ -1,7 +1,7 @@
 """Certify sqlassert's dialect facts against a real engine.
 
 Every claim `sqlassert/dialects.py` makes about a dialect, and every Builtin
-fact `ir/convert.dialect_builtins` derives from it, is a Fact here, with a
+fact `ir/convert/builtins.dialect_builtins` derives from it, is a Fact here, with a
 probe generated from it: SQL whose result confirms or refutes the claim on an
 engine. `docs/dialect-provenance.json` records where each fact comes from:
 `{"engine": [versions it passed on]}`, `{"undefined": [versions that cannot
@@ -54,7 +54,7 @@ sys.path.insert(0, str(ROOT))
 
 from sqlassert.dialects import MODELLED_DIALECTS, DialectSemantics, semantics  # noqa: E402
 from sqlassert.ir import model as ir  # noqa: E402
-from sqlassert.ir.convert import _HASH_NAMES, dialect_builtins  # noqa: E402
+from sqlassert.ir.convert.builtins import _HASH_NAMES, dialect_builtins  # noqa: E402
 from sqlassert.sql_parse import sqlassert_dialect  # noqa: E402
 
 PROVENANCE = ROOT / "docs" / "dialect-provenance.json"
@@ -229,7 +229,7 @@ _DIVISION = {"/", "//", "%"}
 _TEXT = {
     "||": "pipes=None", "concat": "concat=None", "concat_ws": "concat_ws=None",
     "trim": "empty_string_is_null=True",
-    **{name: f"make {name} non-total in ir/convert.dialect_builtins" for name in ("lower", "upper", "length")},
+    **{name: f"make {name} non-total in ir/convert/builtins.dialect_builtins" for name in ("lower", "upper", "length")},
 }
 
 
@@ -292,7 +292,7 @@ def _builtin_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
         strict_positions = [i for i, flag in enumerate(strict) if flag]
         if strict_positions:
             checks = tuple(check for i in strict_positions for check in probe(null_at(ordinary, [i]), "true"))
-            weaken = "greatest=None" if label in ("greatest", "least") else f"make {label} non-strict in ir/convert.dialect_builtins"
+            weaken = "greatest=None" if label in ("greatest", "least") else f"make {label} non-strict in ir/convert/builtins.dialect_builtins"
             yield Fact(f"strict({label})", weaken, checks)
         if total is not None:
             free = [i for i, flag in enumerate(total) if not flag]
