@@ -95,8 +95,11 @@ integration_tests:
 - Vars that default to `does_table_exist()` resolve differently at parse
   and compile time (lineage names one table, the SQL reads another); pin
   them to their documented defaults.
-- Columns the synthetic seeds lack still compile as `cast(null as ...)`.
-  Do not count joins on those columns as proved.
+- Columns the synthetic seeds lack compile as `cast(null as ...)`, and a
+  join on a NULL key looks proved. Add the missing columns, empty, to the
+  seed CSVs (diff the compiled `cast(null as ...) as <col>` list against
+  each CSV header) and keep the change as a patch next to the repo's facts.
+  A column the macro names wrongly stays NULL: that is a package bug.
 - Fivetran publishes each connector's ERD with types and primary keys at
   `fivetran.com/docs/connectors/applications/<x>/connector-schema.md`; key
   facts by source id, and skip keys on history-mode tables.
