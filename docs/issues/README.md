@@ -1,6 +1,6 @@
 # Issues
 
-Open work, one file per issue. Finished issues move to [`done/`](done/) instead of being deleted. Issues 11 and 14 were migrated from GitHub issues (polvoazul/sqlassert) on 2026-11-01; 16–25 from `TODO.md` and the README Ideas list. 26 and 27 were split out of 16 and 11.
+Open work, one file per issue. Finished issues move to [`done/`](done/) instead of being deleted. Closing an issue that changes what users see (a marker, Diagnostic code, CLI option or dialect fact) documents it in the same commit: on the docs site once it exists, in the README until then. Issues 11 and 14 were migrated from GitHub issues (polvoazul/sqlassert) on 2026-11-01; 16–25 from `TODO.md` and the README Ideas list. 26 and 27 were split out of 16 and 11.
 
 - [11. Fuzz-test analyze against a real-world SQL corpus](0011-fuzz-test-analyze-against-a-real-world-sql-corpus.md) — open
 - [27. Soundness oracle against DuckDB](0027-soundness-oracle-against-duckdb.md) — open (Part 1 done: `pytest --soundness-oracle`; Part 2 open)
