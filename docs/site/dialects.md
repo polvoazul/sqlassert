@@ -67,6 +67,18 @@ Pass `dialect=` (a SQLGlot dialect name) to `analyze`, `analyze_database` and
   non-null operands is non-null, arithmetic is not taken as checked. A CAST from JSON may be NULL everywhere (JSON `null`). `||` and
   `concat()` follow each dialect's NULL handling.
 - **MySQL `||`** is OR, as under the default `sql_mode` (no `PIPES_AS_CONCAT`).
+- **Casts.** A `CAST` keeps a key, and binds a join key, wherever it keeps
+  different values different: into a wider integer or decimal, into text
+  from an integer, decimal, boolean or date, a DATE into a timestamp, the
+  same type (`CAST(id AS TEXT)` over a text key). A narrowing cast, text
+  into a number, a float, or a cast into a `VARCHAR(n)` that truncates
+  (PostgreSQL) keeps none. Implicit casts in a comparison follow the same
+  table. Only DuckDB's entries are probed so far.
+- **Star modifiers.** `* EXCLUDE`/`REPLACE`/`RENAME` (DuckDB, Snowflake),
+  `* EXCEPT`/`REPLACE` (BigQuery, ClickHouse) and `* EXCEPT` (Databricks,
+  Spark) expand into the columns they select. Snowflake's `ILIKE`,
+  ClickHouse's `APPLY` and `COLUMNS(...)` stay opaque and warn
+  `unsupported-construct`.
 
 
 Each dialect fact is argued, with its sources and probe results, in [docs/dialects.md](https://github.com/polvoazul/sqlassert/blob/main/docs/dialects.md).

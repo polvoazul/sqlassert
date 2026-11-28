@@ -1,12 +1,12 @@
 # 80. Builtin properties as functions of their arguments, one cast table per dialect
 
-- **State:** open
+- **State:** done (2026-11-28)
 - **Priority:** P2 (ready): Keys are lost through every cast, in every clause; Fivetran-style staging casts every id, so whole join chains go UNKNOWN in public dbt audits.
 - **Theme:** lowering
 - **Created:** 2026-11-28
-- **Source:** M11 public dbt audits (dbt_stripe, stellar, dbt-ga4); takes over [39](0039-smaller-lowering-gaps.md)'s cast and multiplication item
+- **Source:** M11 public dbt audits (dbt_stripe, stellar, dbt-ga4); takes over [39](../0039-smaller-lowering-gaps.md)'s cast and multiplication item
 
-Decided in [ADR 0011](../adr/0011-builtin-properties-are-functions-of-their-arguments.md).
+Decided in [ADR 0011](../../adr/0011-builtin-properties-are-functions-of-their-arguments.md).
 
 `SELECT CAST(id AS VARCHAR) AS k FROM t` over `id VARCHAR PRIMARY KEY` is
 UNKNOWN for UNIQUE(k), and `ON CAST(t.id AS VARCHAR) = f.tid` binds
@@ -82,3 +82,11 @@ Snowflake's star modifiers leave the select opaque although DuckDB's expand.
 
 The cases above prove in `.sqltest` files for every dialect where the
 construct exists, the soundness oracle passes, and the M11 audits rerun.
+
+## Result (2026-11-28)
+
+Full suite 3,438 passed; soundness oracle 3,438 passed. Audit rerun: dbt_stripe
+one more MANY TO ONE join, Lina indicators one more test and four more
+ONE TO ONE joins; other public repos unchanged. Their remaining UNKNOWNs
+are not casts: dbt-ga4's stars read the opaque incremental
+`base_ga4__events`, stripe's price-plan joins an opaque relation.
