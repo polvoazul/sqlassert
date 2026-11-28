@@ -45,6 +45,9 @@ type ConcatMeaning = Literal["strict", "skips-null"] | None
 # is ("skips-null"); None when not modelled.
 type GreatestMeaning = Literal["strict", "skips-null"] | None
 
+# A modifier of a star (`DialectSemantics.star_modifiers`).
+type StarModifier = Literal["except", "replace", "rename"]
+
 
 @dataclass(frozen=True)
 class DialectSemantics:
@@ -103,6 +106,25 @@ class DialectSemantics:
     # columns first, but in the left input's column order (MySQL: probed).
     # docs/dialects.md, "Stars and names".
     using_star_order: Literal["standard", "left_position", "left_order"] = "standard"
+    # The modifiers a star (`*`, `t.*`) takes, each meaning what DuckDB's
+    # does: "except" (`* EXCEPT (c)`, DuckDB's and Snowflake's EXCLUDE) drops
+    # the named columns, "replace" (`* REPLACE (e AS c)`) puts the expression
+    # in its column's place under its name, "rename" (`* RENAME (c AS d)`)
+    # renames a column in place; every other column keeps its position. Each
+    # names a column of the star's own input, and a star whose modifiers name
+    # a column twice, or a name that is no single column, stays opaque, so the
+    # order engines apply them in (Snowflake: EXCLUDE, REPLACE, RENAME) and an
+    # unmatched name (an error, or ignored by ClickHouse) never matter. A
+    # modifier not listed (Snowflake's ILIKE, ClickHouse's APPLY and
+    # COLUMNS('re'), DuckDB's COLUMNS) leaves the select opaque, as does any
+    # modifier in PostgreSQL, MySQL, SQLite, Trino, Redshift, Hive and Oracle,
+    # which have none. Certified as `star_modifier(KIND)`. docs/dialects.md,
+    # "Stars and names".
+    star_modifiers: tuple[StarModifier, ...] = ()
+    # Identifiers are case-sensitive (ClickHouse). Only star modifiers read
+    # it: a name that matches a column only up to case is ignored there, not
+    # an error, so the modifier must spell its column exactly.
+    case_sensitive_names: bool = False
     unique_keys: KeyTrust = "enforced"
     foreign_keys: KeyTrust = "enforced"
     # CHECK constraints. Where the dialect has none (Snowflake, BigQuery,
@@ -262,6 +284,9 @@ _SPARK = DialectSemantics(
     hash_functions=("MD5", "SHA"),
     values_types=(("string", "string"), ("integer", "int"), ("bigint", "bigint"), ("decimal", "decimal")),
     literal_types=(("decimal", "DECIMAL"), ("exponent", "DOUBLE")),
+    # `* EXCEPT (c)`, and `* EXCEPT (s.f)` drops the field f of a struct s
+    # (probed by hand on Spark 4.3); no REPLACE or RENAME.
+    star_modifiers=("except",),
     # Tentative. `range(n)` has the one column `id`, whatever its alias. Not
     # `explode`, `posexplode` or `inline`: an array, a map or a struct gives
     # different columns, and the SQL alone does not say which it reads.
@@ -288,6 +313,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         subscript_strict=True,
         using_star_order="left_position",
         set_operations_all=True,
+        star_modifiers=("except", "replace", "rename"),
         result_types=(
             *((node, "VARCHAR") for node in (
                 "MD5", "SHA", "SHA2", "Lower", "Upper", "Trim", "Replace", "Left", "Right", "Substring", "ConcatWs", "Dayname", "Monthname",
@@ -429,6 +455,8 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         literal_types=(("decimal", "DECIMAL"), ("exponent", "DOUBLE")),
     ),
     "snowflake": DialectSemantics(
+        # Tentative (docs/dialect-provenance.json); ILIKE is opaque.
+        star_modifiers=("except", "replace", "rename"),
         # Tentative: a DATE beside a TIMESTAMP_NTZ (TIMESTAMP and DATETIME by
         # default) is its midnight. Not TIMESTAMP_TZ: it keeps the zone. Not a
         # time or timestamp as text: the default output formats drop digits
@@ -469,6 +497,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         literal_types=(("decimal", "NUMBER"), ("exponent", "NUMBER")),
     ),
     "bigquery": DialectSemantics(
+        star_modifiers=("except", "replace"),  # Tentative.
         # Tentative: a DATE beside a DATETIME is its midnight. A cast into
         # STRING(n) raises for a longer value.
         casts=(*_CASTS, _SIZED_TEXT_KEEPS),
@@ -605,6 +634,10 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     # for a Nullable argument: a type that follows the argument, so no result
     # type is claimed.
     "clickhouse": DialectSemantics(
+        # EXCEPT and REPLACE without STRICT ignore a name no column has
+        # (probed); APPLY and COLUMNS('re') are opaque.
+        star_modifiers=("except", "replace"),
+        case_sensitive_names=True,
         # Tentative: a Date beside a DateTime or DateTime64 is its midnight.
         casts=(*_CASTS, _UUID_TO_TEXT),
         concat_ws="strict", unique_keys="unenforced", foreign_keys="unenforced", hash_functions=("MD5Digest", "SHA", "SHA2"),

@@ -1,4 +1,4 @@
--- A star (`*`, `a.*`, with DuckDB's EXCLUDE, REPLACE and RENAME) selects the
+-- A star (`*`, `a.*`, with the dialect's star modifiers) selects the
 -- columns of its input, in order, alone or beside other items, in a plain,
 -- DISTINCT, DISTINCT ON or QUALIFY select. One expansion serves all of them,
 -- once every input column is known; each column resolves to exactly its own
@@ -543,12 +543,159 @@ FROM f
     SELECT * FROM ext QUALIFY row_number() OVER (PARTITION BY k ORDER BY v) = 1  --~ undeclared-table
 ) AS s ON s.k = f.k
 
--- A modifier is DuckDB's: another dialect leaves the select opaque.
--- case: a_modified_star_in_another_dialect_stays_opaque
+-- Each dialect's own star modifiers (`DialectSemantics.star_modifiers`) expand
+-- like DuckDB's: BigQuery's EXCEPT and REPLACE, Snowflake's EXCLUDE, REPLACE and
+-- RENAME, Spark's and Databricks's EXCEPT, ClickHouse's EXCEPT and REPLACE.
+-- case: bigquery_except_keeps_the_key
 -- dialect: bigquery
-CREATE TABLE t (k INT64, v INT64, z INT64);
+CREATE TABLE t (k INT64, v INT64, z INT64, PRIMARY KEY (k) NOT ENFORCED);
 CREATE TABLE f (k INT64, g INT64);
 SELECT f.g
 FROM f
-/**ASSERT MANY TO ONE**/ JOIN (SELECT * EXCEPT (z), 1 AS w FROM t) AS s ON s.k = f.k  --~ UNKNOWN
+/**ASSERT MANY TO ONE**/ JOIN (SELECT * EXCEPT (z), 1 AS w FROM t) AS s ON s.k = f.k  --~ PROVED
+
+-- case: bigquery_except_in_a_cte_keeps_the_key_downstream
+-- dialect: bigquery
+CREATE TABLE t (id INT64, a STRING, b INT64, PRIMARY KEY (id) NOT ENFORCED);
+WITH c AS (SELECT * EXCEPT (b) FROM t)
+SELECT id, a FROM c /**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- case: bigquery_replace_keeps_the_key_on_another_column
+-- dialect: bigquery
+CREATE TABLE t (id INT64, a STRING, b INT64, PRIMARY KEY (id) NOT ENFORCED);
+SELECT * REPLACE (upper(a) AS a) FROM t /**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- case: bigquery_has_no_rename
+-- dialect: bigquery
+CREATE TABLE t (id INT64, a STRING, PRIMARY KEY (id) NOT ENFORCED);
+CREATE TABLE f (k INT64, g INT64);
+SELECT f.g
+FROM f
+/**ASSERT MANY TO ONE**/ JOIN (SELECT * RENAME (id AS k) FROM t) AS s ON s.k = f.k  --~ UNKNOWN
+--~ unsupported-construct "a modified star projection"
+
+-- case: snowflake_exclude_keeps_the_key
+-- dialect: snowflake
+CREATE TABLE t (id INT, a VARCHAR, b INT, CONSTRAINT pk PRIMARY KEY (id) RELY);
+SELECT * EXCLUDE (b) FROM t /**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- case: snowflake_exclude_in_a_cte_keeps_the_key_downstream
+-- dialect: snowflake
+CREATE TABLE t (id INT, a VARCHAR, b INT, CONSTRAINT pk PRIMARY KEY (id) RELY);
+WITH c AS (SELECT * EXCLUDE b FROM t)
+SELECT id, a FROM c /**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- case: snowflake_replace_keeps_the_key_on_another_column
+-- dialect: snowflake
+CREATE TABLE t (id INT, a VARCHAR, b INT, CONSTRAINT pk PRIMARY KEY (id) RELY);
+SELECT * REPLACE (upper(a) AS a) FROM t /**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- case: snowflake_rename_moves_the_key_to_its_new_name
+-- dialect: snowflake
+CREATE TABLE t (id INT, a VARCHAR, b INT, CONSTRAINT pk PRIMARY KEY (id) RELY);
+SELECT k, a FROM (SELECT * EXCLUDE (b) RENAME (id AS k) FROM t) AS s /**ASSERT UNIQUE(k)**/  --~ PROVED
+
+-- Snowflake's ILIKE picks columns by a pattern: opaque.
+-- case: snowflake_ilike_stays_opaque
+-- dialect: snowflake
+CREATE TABLE t (id INT, a VARCHAR, CONSTRAINT pk PRIMARY KEY (id) RELY);
+CREATE TABLE f (k INT, g INT);
+SELECT f.g
+FROM f
+/**ASSERT MANY TO ONE**/ JOIN (SELECT * ILIKE 'i%' FROM t) AS s ON s.id = f.k  --~ UNKNOWN
+--~ unsupported-construct "a modified star projection"
+
+-- case: databricks_except_keeps_the_key
+-- dialect: databricks
+CREATE TABLE t (id INT, a STRING, b INT, CONSTRAINT pk PRIMARY KEY (id) RELY);
+SELECT * EXCEPT (b) FROM t /**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- case: spark_except_in_a_cte_keeps_the_key_downstream
+-- dialect: spark
+CREATE TABLE t (id INT, a STRING, b INT, CONSTRAINT pk PRIMARY KEY (id) RELY);
+WITH c AS (SELECT t.* EXCEPT (b) FROM t)
+SELECT id, a FROM c /**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- Spark's `* EXCEPT (s.f)` drops the field f of a struct column s: not a
+-- column of the table s, even where one is named f.
+-- case: spark_except_of_a_name_qualified_by_a_column_stays_opaque
+-- dialect: spark
+CREATE TABLE s (id INT, s STRUCT<f: INT>, f INT, CONSTRAINT pk PRIMARY KEY (id) RELY);
+CREATE TABLE g (k INT, v INT);
+SELECT g.v
+FROM g
+/**ASSERT MANY TO ONE**/ JOIN (SELECT * EXCEPT (s.f) FROM s) AS x ON x.id = g.k  --~ UNKNOWN
+--~ unsupported-construct "a modified star projection"
+
+-- case: spark_has_no_replace
+-- dialect: spark
+CREATE TABLE t (id INT, a STRING, CONSTRAINT pk PRIMARY KEY (id) RELY);
+CREATE TABLE f (k INT, g INT);
+SELECT f.g
+FROM f
+/**ASSERT MANY TO ONE**/ JOIN (SELECT * REPLACE (upper(a) AS a) FROM t) AS s ON s.id = f.k  --~ UNKNOWN
+--~ unsupported-construct "a modified star projection"
+
+-- case: clickhouse_except_keeps_the_key
+-- dialect: clickhouse
+CREATE TABLE t (id Int64, a String, b Int64, PRIMARY KEY (id));
+SELECT * EXCEPT (b) FROM t /**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- case: clickhouse_except_in_a_cte_keeps_the_key_downstream
+-- dialect: clickhouse
+CREATE TABLE t (id Int64, a String, b Int64, PRIMARY KEY (id));
+WITH c AS (SELECT * EXCEPT b FROM t)
+SELECT id, a FROM c /**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- case: clickhouse_replace_keeps_the_key_on_another_column
+-- dialect: clickhouse
+CREATE TABLE t (id Int64, a String, b Int64, PRIMARY KEY (id));
+SELECT * REPLACE (upper(a) AS a) FROM t /**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- ClickHouse's names are case-sensitive, and EXCEPT ignores a name no column
+-- has: `EXCEPT (B)` keeps b, so the select's columns are not known.
+-- case: clickhouse_except_of_a_name_in_another_case_stays_opaque
+-- dialect: clickhouse
+CREATE TABLE t (id Int64, b Int64, PRIMARY KEY (id));
+CREATE TABLE f (k Int64, g Int64);
+SELECT f.g
+FROM f
+/**ASSERT MANY TO ONE**/ JOIN (SELECT * EXCEPT (B) FROM t) AS s ON s.id = f.k  --~ UNKNOWN
+--~ unsupported-construct "a modified star projection"
+
+-- APPLY and COLUMNS('re') select columns by function or pattern: opaque.
+-- case: clickhouse_apply_stays_opaque
+-- dialect: clickhouse
+CREATE TABLE t (id Int64, a String, PRIMARY KEY (id));
+CREATE TABLE f (k Int64, g Int64);
+SELECT f.g
+FROM f
+/**ASSERT MANY TO ONE**/ JOIN (SELECT * APPLY(toString) FROM t) AS s ON s.id = f.k  --~ UNKNOWN
+--~ unsupported-construct "a modified star projection"
+
+-- case: clickhouse_columns_stays_opaque
+-- dialect: clickhouse
+CREATE TABLE t (id Int64, a String, PRIMARY KEY (id));
+CREATE TABLE f (k Int64, g Int64);
+SELECT f.g
+FROM f
+/**ASSERT MANY TO ONE**/ JOIN (SELECT COLUMNS('id') FROM t) AS s ON s.id = f.k  --~ UNKNOWN
+--~ unsupported-construct "a modified star projection"
+
+-- case: duckdb_columns_stays_opaque
+CREATE TABLE t (id INTEGER PRIMARY KEY, a VARCHAR);
+CREATE TABLE f (k INTEGER, g INTEGER);
+SELECT f.g
+FROM f
+/**ASSERT MANY TO ONE**/ JOIN (SELECT COLUMNS('id') FROM t) AS s ON s.id = f.k  --~ UNKNOWN
+--~ unsupported-construct "a modified star projection"
+
+-- A dialect without star modifiers leaves a modified star opaque.
+-- case: a_modified_star_in_a_dialect_without_modifiers_stays_opaque
+-- dialect: trino
+CREATE TABLE t (k INTEGER PRIMARY KEY, z INTEGER);
+CREATE TABLE f (k INTEGER, g INTEGER);
+SELECT f.g
+FROM f
+/**ASSERT MANY TO ONE**/ JOIN (SELECT * EXCEPT (z) FROM t) AS s ON s.k = f.k  --~ UNKNOWN
 --~ unsupported-construct "a modified star projection"

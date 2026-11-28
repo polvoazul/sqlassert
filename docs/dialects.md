@@ -619,6 +619,36 @@ supply; this one is about the SQL, which a connection cannot answer, so
 `analyze_database` keeps it. A reference that is an error in an engine
 needs no meaning there.
 
+**Star modifiers.** `DialectSemantics.star_modifiers` lists the modifiers a
+star (`*`, `t.*`) takes, each with DuckDB's meaning: EXCEPT drops the named
+columns, REPLACE puts its expression in its column's place under its name,
+RENAME renames a column in place; the other columns keep their order.
+
+| | EXCEPT (EXCLUDE) | REPLACE | RENAME | opaque |
+|---|---|---|---|---|
+| DuckDB | `* EXCLUDE (c)` | yes | yes | `COLUMNS(...)` |
+| Snowflake | `* EXCLUDE (c)` | yes | yes | `ILIKE` |
+| BigQuery | `* EXCEPT (c)` | yes | no | |
+| Spark, Databricks | `* EXCEPT (c)` | no | no | |
+| ClickHouse | `* EXCEPT (c)` | yes | no | `APPLY(f)`, `COLUMNS('re')`, `EXCEPT STRICT` |
+| PostgreSQL, MySQL, SQLite, Trino, Redshift, Hive, Oracle | no | no | no | |
+
+Probed (`star_modifier(KIND)`, a UNION with the row expected and the columns
+read by name, for `*` and `s.*`) on DuckDB 2.0.1 and ClickHouse 26.10.3.7,
+and by hand on Spark 4.3.0; from memory for Snowflake, BigQuery and
+Databricks. A modifier the dialect does not have, `ILIKE`, `APPLY`, and any
+`COLUMNS(...)` (which and how many columns the data's names decide) make the
+select opaque and warn `unsupported-construct`, as does a star whose
+modifiers name a column twice or a name that is not exactly one column of the
+star's input. So engine differences never matter: the order Snowflake applies
+them in (EXCLUDE, REPLACE, RENAME), whether an unknown name is an error (most
+engines) or ignored (ClickHouse without STRICT), and Spark's `EXCEPT (s.f)`,
+which drops the field f of a struct column s (a name qualified by a column of
+the star stays opaque). ClickHouse names are case-sensitive and EXCEPT
+ignores `B` where the column is `b`, so there a modifier must spell its
+column exactly (`case_sensitive_names`); elsewhere names match regardless of
+case (probed with `B` on DuckDB and Spark).
+
 ## Table functions
 
 A table function or UNNEST in FROM has the columns the dialect fixes for it
@@ -735,7 +765,7 @@ would replace that check if another dialect is modelled.
 Every claim a dialect's flags make, every Builtin fact
 (`strict(op)`, `total(op)`, `skips_null(op)`) `ir/convert/builtins.dialect_builtins`
 derives from them, and every function result type (`result_type(Node)=TYPE`,
-from `DialectSemantics.result_types`, `result_type(Node,ARGTYPE)=TYPE`, from `argument_result_types`, `values_type(KIND)=TYPE`, from `values_types`, `literal_type(KIND)=TYPE`, from `literal_types`, `table_function(NAME)=COLUMNS`, from `table_functions`, and `cast(T->U)=KIND`, from `casts`) has a provenance in `docs/dialect-provenance.json`:
+from `DialectSemantics.result_types`, `result_type(Node,ARGTYPE)=TYPE`, from `argument_result_types`, `values_type(KIND)=TYPE`, from `values_types`, `literal_type(KIND)=TYPE`, from `literal_types`, `table_function(NAME)=COLUMNS`, from `table_functions`, `cast(T->U)=KIND`, from `casts`, and `star_modifier(KIND)`, from `star_modifiers`) has a provenance in `docs/dialect-provenance.json`:
 `{"engine": [versions]}` when probed on a real engine, `{"doc": url, "read":
 version or date}` when read in the engine's documentation, and
 `{"tentative": why}` when stated from memory,
@@ -809,7 +839,7 @@ docker run -d --rm --name sqlassert-spark -p 50000:10000 -e SPARK_NO_DAEMONIZE=t
     /opt/spark/sbin/start-thriftserver.sh --master 'local[2]' --hiveconf hive.server2.authentication=NOSASL \
     --conf spark.sql.warehouse.dir=/tmp/wh --conf spark.driver.extraJavaOptions=-Dderby.system.home=/tmp/derby
 python scripts/certify_dialects.py spark --driver pyhive.hive \
-    --only 'checked_sum,skips_null(greatest),skips_null(least),strict([])' \
+    --only 'checked_sum,skips_null(greatest),skips_null(least),strict([]),star_modifier(except)' \
     --connect '{"host": "127.0.0.1", "port": 50000, "auth": "NOSASL", "username": "probe"}'
 ```
 

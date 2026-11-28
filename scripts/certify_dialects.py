@@ -122,7 +122,7 @@ def facts(dialect: str, meaning: DialectSemantics | None = None) -> tuple[Fact, 
     found = [
         *_builtin_facts(dialect, meaning), *_flag_facts(dialect, meaning), *_result_type_facts(dialect, meaning),
         *_values_type_facts(dialect, meaning), *_literal_type_facts(dialect, meaning), *_table_function_facts(dialect, meaning),
-        *_cast_facts(dialect, meaning),
+        *_cast_facts(dialect, meaning), *_star_modifier_facts(dialect, meaning),
     ]
     return tuple(sorted(found, key=lambda fact: fact.name))
 
@@ -835,6 +835,35 @@ def _table_function_check(dialect: str, source: str, expected: str) -> Check:
         f"SELECT CASE WHEN ({columns}) = '{expected}' THEN 1 ELSE 0 END", "true",
         setup=(f"CREATE TABLE {table} AS SELECT * FROM {source}",), tables=(table,),
     )
+
+
+# Each star modifier over `(a, b, c)` = `(1, 2, 3)`: the modifier, the row it
+# selects and the columns it names, each with its value.
+_STAR_MODIFIERS = {
+    "except": ("EXCEPT ({b})", "1, 3", {"a": 1, "c": 3}),
+    "replace": ("REPLACE (a + 10 AS {b})", "1, 11, 3", {"a": 1, "b": 11, "c": 3}),
+    "rename": ("RENAME ({b} AS z)", "1, 2, 3", {"a": 1, "z": 2, "c": 3}),
+}
+
+
+def _star_modifier_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
+    """Each claimed star modifier selects the columns it should, in place and
+    under their names, for `*` and `s.*`: a UNION DISTINCT with the row
+    expected is one row (a different width is an error), whose columns read
+    by name hold their values. Where names are not case-sensitive, a modifier
+    spelling its column in upper case means the same."""
+    for kind in meaning.star_modifiers:
+        modifier, row, named = _STAR_MODIFIERS[kind]
+        spellings = ("b",) if meaning.case_sensitive_names else ("b", "B")
+        conditions = " AND ".join(["count(*) = 1", *(f"min({name}) = {value}" for name, value in named.items())])
+        checks = tuple(
+            Check(_query(
+                f"SELECT CASE WHEN {conditions} THEN 1 ELSE 0 END FROM (SELECT {star} {modifier.format(b=spelled)} "
+                f"FROM (SELECT 1 AS a, 2 AS b, 3 AS c) AS s UNION DISTINCT SELECT {row}) AS u", dialect,
+            ), "true")
+            for star in ("*", "s.*") for spelled in spellings
+        )
+        yield Fact(f"star_modifier({kind})", f"drop {kind!r} from star_modifiers in dialects.py", checks)
 
 
 def _flag_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:

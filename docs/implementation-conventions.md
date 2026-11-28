@@ -154,10 +154,11 @@ domain language in `CONTEXT.md` and the architecture decisions in
 - Each star of a select list expands on its own (`_expand_stars`): one that
   cannot (`_star_expansion`: a column that cannot be named unambiguously) stays
   one opaque item beside the others' columns, and is recorded as unsupported
-  when the input's columns are all known. A modified one (EXCLUDE, REPLACE,
-  RENAME) that cannot makes the select opaque, since its modifiers cannot be
-  honoured and the names it leaves out or adds are those another item may
-  repeat.
+  when the input's columns are all known. A modified one (EXCEPT, REPLACE,
+  RENAME, as the dialect's `star_modifiers` allow) that cannot, or one with a
+  modifier the dialect lacks, makes the select opaque, since its modifiers
+  cannot be honoured and the names it leaves out or adds are those another
+  item may repeat. So do ClickHouse's APPLY and any COLUMNS(...).
 - Table columns carry a `typing` (`ir.ValueTyping`: comparison type, text by
   identity, identity comparison, exact numeric, floating) when their declared
   type has value equality without collation. `rules/value_typing.py` decides

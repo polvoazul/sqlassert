@@ -63,10 +63,20 @@ Snowflake's star modifiers leave the select opaque although DuckDB's expand.
     TIMESTAMP, as DATETIME) stay lossy.
   - Decimal precision without parameters (DuckDB's DECIMAL is (18,3)) is
     not claimed per dialect, so such a decimal casts only to itself.
-- [ ] **Star modifiers in every dialect.** BigQuery, Databricks, Spark and
+- [x] **Star modifiers in every dialect.** BigQuery, Databricks, Spark and
   ClickHouse `* EXCEPT`/`REPLACE`, Snowflake `* EXCLUDE`/`REPLACE`/`RENAME`
   expand like DuckDB's; `ILIKE`, ClickHouse `APPLY` and `COLUMNS('re')` stay
   opaque.
+  Done: `DialectSemantics.star_modifiers` replaces the DuckDB-only gate
+  (DuckDB, Snowflake: except/replace/rename; BigQuery, ClickHouse:
+  except/replace; Spark, Databricks: except; the rest none), and
+  `case_sensitive_names` (ClickHouse, whose EXCEPT ignores a name in another
+  case). Facts `star_modifier(KIND)`: probed on DuckDB 2.0.1, ClickHouse
+  26.10.3.7, Spark 4.3.0 (by hand); tentative for Snowflake, BigQuery,
+  Databricks. A modifier name qualified by a column of the star (Spark's
+  struct field `EXCEPT (s.f)`), APPLY and any COLUMNS(...) (DuckDB's too)
+  make the select opaque. Overlapping modifiers (Snowflake's REPLACE then
+  RENAME of one column) stay opaque, as in DuckDB.
 
 ## Done when
 

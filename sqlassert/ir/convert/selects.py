@@ -23,8 +23,8 @@ if TYPE_CHECKING:
 
 class _Selects:
     def _expand_stars(self: IrParser, items: list[Expr], lowered: _Lowered, *, grouped: bool) -> tuple[list[Expr], str | None] | None:
-        """`items` with each star (`*`, `t.*`, with DuckDB's EXCLUDE, REPLACE
-        and RENAME) as the columns it selects, when every input column is
+        """`items` with each star (`*`, `t.*`, with the dialect's
+        `star_modifiers`) as the columns it selects, when every input column is
         known (`_star_expansion`); and why a star stayed one item although
         they are, which the caller reports. Each star expands on its own: one
         that cannot is an opaque item beside the others' columns. Not a
@@ -33,7 +33,8 @@ class _Selects:
         name another item may repeat) is unknown, and the select is opaque
         (None). A star in a GROUP BY select is left as it is."""
         stars = [star for item in items if (star := _projection_star(item)) is not None]
-        if any(any(star.args.values()) for star in stars) and (self.dialect != "duckdb" or grouped or not lowered.relation.is_schema_complete):
+        modifiers = {_MODIFIERS.get(key, key) for star in stars for key, value in star.args.items() if value}
+        if modifiers and (not modifiers <= set(self.semantics.star_modifiers) or grouped or not lowered.relation.is_schema_complete):
             return None
         if not lowered.relation.is_schema_complete:
             return items, None  # Connection Warnings say which columns are missing.
@@ -44,7 +45,7 @@ class _Selects:
         renamed = False
         for item in items:
             star = _projection_star(item)
-            columns = None if star is None else _star_expansion(item, star, lowered)
+            columns = None if star is None else _star_expansion(item, star, lowered, exact=self.semantics.case_sensitive_names)
             if columns is None:
                 expanded.append(item)
             elif isinstance(columns, str):
@@ -69,6 +70,12 @@ class _Selects:
         keys = grouping(select)
         items = select.expressions
         unexpanded = None
+        if any(isinstance(item, exp.Apply) or item.find(exp.Columns) for item in items):
+            # ClickHouse's `* APPLY(f)` and COLUMNS('re'), DuckDB's COLUMNS(...):
+            # which columns, and how many, the data's names decide.
+            opaque = self._opaque_relation(select)
+            self._unsupported.append((opaque, "a modified star projection"))
+            return opaque
         if any(_projection_star(item) is not None for item in items):
             expansion = self._expand_stars(items, lowered, grouped=keys is not None)
             if expansion is None:
@@ -245,6 +252,8 @@ def _unsupported_select(select: exp.Select, items: list[Expr], star: str | None)
     if any(_projection_star(item) is not None for item in select.expressions):
         clauses.append("*")
     return f"this SELECT form ({', '.join(clauses)})" if clauses else "this SELECT form"
+# A star's modifier by its SQLGlot argument (`DialectSemantics.star_modifiers`).
+_MODIFIERS = {"except_": "except"}
 # The constructs a star that stays one select item is reported as.
 _UNNAMEABLE_STAR = "a star whose columns cannot each be named unambiguously"
 _GROUPED_STAR = "a star in a GROUP BY select"
@@ -277,15 +286,18 @@ def _carrying(column: ir.OutputColumn, scope: ir.RelationExpr) -> ir.OutputColum
     return found[0] if len(found) == 1 else None
 
 
-def _star_expansion(item: Expr, star: exp.Star, lowered: _Lowered) -> tuple[list[Expr], bool] | str:
+def _star_expansion(item: Expr, star: exp.Star, lowered: _Lowered, *, exact: bool = False) -> tuple[list[Expr], bool] | str:
     """The select items a star stands for, one per column in the input's
     order, and whether any is renamed; else why it stays one item.
 
     Each item is written as its column's qualified name and carries the
     column itself (`_Carried`), which its lowering binds: a derived table's
     repeat, which no name reaches, is carried on to the next relation so.
-    Modifiers (DuckDB's) act on the star's own columns, each named by exactly
-    one of them, never by a name an engine may have given a repeat."""
+    Modifiers act on the star's own columns, each named by exactly one of
+    them (spelled exactly as declared where names are case-sensitive,
+    `exact`), never by a name an engine may have given a repeat, nor by
+    `q.c` where `q` also names one of them (Spark's `* EXCEPT (s.f)` drops a
+    field of the struct `s`)."""
     bindings = lowered.bindings
     if isinstance(item, exp.Column):
         # `a.*` selects all of a's columns, a USING column's own side included.
@@ -297,17 +309,20 @@ def _star_expansion(item: Expr, star: exp.Star, lowered: _Lowered) -> tuple[list
     if not bindings or any(b.name == "*" for b in bindings) or not all(column in covered for column in lowered.relation.output_columns):
         return _UNNAMEABLE_STAR
 
-    def find(name: str, qualifier: str = "", schema: str = "") -> int | None:
-        if _renamed(bindings, qualifier, schema, name) is not None:
-            return None  # May be a name the engine gave a repeated column.
+    def find(spelled: str, qualifier: str = "", schema: str = "") -> int | None:
+        name = spelled.lower()
+        if _renamed(bindings, qualifier, schema, name) is not None or (qualifier and any(b.name == qualifier for b in bindings)):
+            return None  # May be a name the engine gave a repeated column, or a struct's field.
         found = [index for index, b in enumerate(bindings) if _named((b,), qualifier or b.qualifier, name, schema)]
-        return found[0] if len(found) == 1 else None
+        if len(found) != 1 or (exact and bindings[found[0]].column.name != spelled):
+            return None
+        return found[0]
 
     def star_column(column: Expr) -> int | None:
-        return find(column.name.lower(), column.table.lower(), _schema_path(column)) if isinstance(column, exp.Column) else None
+        return find(column.name, column.table.lower(), _schema_path(column)) if isinstance(column, exp.Column) else None
 
     excluded = {star_column(column) for column in star.args.get("except_") or ()}
-    replaced = {find(alias.alias.lower()): alias for alias in star.args.get("replace") or ()}
+    replaced = {find(alias.alias): alias for alias in star.args.get("replace") or ()}
     renamed = {star_column(alias.this): alias.args.get("alias") for alias in star.args.get("rename") or ()}
     if (
         star.args.get("ilike") or None in excluded or None in replaced or None in renamed
