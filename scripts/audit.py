@@ -280,6 +280,7 @@ def audit_cells(projects):
         return [status, *["—"] * (len(AUDIT_HEADERS) - 1)]
     data = [fact["data"] for fact in analyzed]
     proved = sum(result["tests"]["proved"] for result in data)
+    eligible = sum(result["tests"]["eligible"] for result in data)
     total = sum(result["tests"]["total"] for result in data)
     tables = Counter()
     for result in data:
@@ -288,7 +289,7 @@ def audit_cells(projects):
     dates = sorted(fact["created"][:10] for fact in analyzed)
     # Proofs that assume warn-severity tests pass are conditional: say so.
     assumed = " (warn tests trusted)" if any(fact["key"]["settings"].get("trust_warn_tests") for fact in analyzed) else ""
-    return [f"{status}{assumed}", f"{proved:,}/{total:,}", breakdown(data, "by_type"), breakdown(data, "by_cardinality") + unknown_reasons(data),
+    return [f"{status}{assumed}", f"{proved:,}/{eligible:,} eligible ({total:,} total)", breakdown(data, "by_type"), breakdown(data, "by_cardinality") + unknown_reasons(data),
             *base_table_cells(tables), opaque_cell(data), f"`{', '.join(sqlassert)}` {dates[-1]}"]
 
 
@@ -360,9 +361,11 @@ def render_html(repositories, rows):
     analyzed = [facts["analyze"]["data"] for name in public for facts in rows[name][1].values()
                 if facts["analyze"] and facts["analyze"]["status"] == "ok"]
     proved = sum(result["tests"]["proved"] for result in analyzed)
+    eligible = sum(result["tests"]["eligible"] for result in analyzed)
     total = sum(result["tests"]["total"] for result in analyzed)
-    headline = (f"Across {len(analyzed)} analyzed public dbt projects, sqlassert proves {proved:,} of {total:,} data tests"
-                f" ({100 * proved / total:.1f}%)." if total else "No analyzed dbt projects with data tests yet.")
+    headline = (f"Across {len(analyzed)} analyzed public dbt projects, sqlassert proves {proved:,} of {eligible:,} eligible"
+                f" data tests ({100 * proved / eligible:.1f}%), out of {total:,} in all ({100 * proved / total:.1f}%)."
+                if eligible else "No analyzed dbt projects with eligible data tests yet.")
     failure_items = "".join(
         f"<li><code>{name}{' / ' + project if project else ''}</code> {step}: {escape(error)}</li>"
         for name, project, step, error in failures(rows)
@@ -441,7 +444,9 @@ def render_html(repositories, rows):
       <dd>dbt projects analyzed out of those configured for this repository at the displayed commit.
         "warn tests trusted" means the analysis assumes warn-severity tests pass, so proofs based on them are conditional.</dd>
       <dt>Tests proved</dt>
-      <dd>Data tests sqlassert proves from the compiled manifest, so dbt can skip them, out of all project tests.
+      <dd>Data tests sqlassert proves from the compiled manifest, so dbt can skip them, out of the eligible
+        tests (those it can express as a Property: unique, not_null, accepted_values, relationships,
+        unique_combination_of_columns), with all project tests in parentheses.
         By default, upstream tests are facts only when their failure stops the build (severity error).</dd>
       <dt>Join forms and cardinality</dt>
       <dd>Counts pooled over analyzed projects, with separate totals for SQL forms and sqlassert proof sites.</dd>
