@@ -1,3 +1,4 @@
+import sys
 from dataclasses import replace
 
 import pytest
@@ -129,6 +130,18 @@ def test_the_stratum_check_also_guards_a_cached_fact():
         assert any(key[0].__name__ == "_high" for key in arena.cache)
         with pytest.raises(AssertionError, match="own or a lower stratum"):
             _low(join, join)
+
+
+def test_a_long_chain_of_views_is_analyzed_and_the_recursion_limit_restored():
+    # About 25 frames per view: Python's default limit stopped a chain of 40.
+    views = "\n".join(f"CREATE VIEW t{i} AS SELECT a.id, a.v FROM t{i - 1} AS a LEFT JOIN t0 AS b ON b.id = a.v;" for i in range(1, 121))
+    sql = f"CREATE TABLE t0 (id INTEGER PRIMARY KEY, v INTEGER);\n{views}\nSELECT id FROM t120 /**ASSERT UNIQUE(id)**/"
+    limit = sys.getrecursionlimit()
+
+    report = analyze(sql)
+
+    assert [assertion.outcome.name for assertion in report.assertions] == ["PROVED"]
+    assert sys.getrecursionlimit() == limit
 
 
 def test_any_analysis_function_accepts_declarations_without_a_rule_branch(monkeypatch):

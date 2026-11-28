@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -151,10 +152,7 @@ def cache(function):
         if key in arena.cache:
             return arena.cache[key]
         if key in arena.evaluating:
-            raise RuntimeError(
-                f"cyclic property dependency: {cached.__name__}. This is an internal sqlassert bug, "
-                "not a problem with the analyzed SQL: an analysis broke the Stratum order"
-            )
+            raise _cycle(cached.__name__)
         arena.evaluating.add(key)
         try:
             result = function(*args, **kwargs)
@@ -164,6 +162,13 @@ def cache(function):
             arena.evaluating.remove(key)
 
     return cached
+
+
+def _cycle(name: str) -> RuntimeError:
+    return RuntimeError(
+        f"cyclic property dependency: {name}. This is an internal sqlassert bug, "
+        "not a problem with the analyzed SQL: an analysis broke the Stratum order"
+    )
 
 
 class Stratum(IntEnum):
@@ -206,33 +211,38 @@ def analysis(stratum: Stratum, evaluates: type[Property] | None = None):
     def decorate(function):
         parameters = signature(function)
 
-        @cache
-        @wraps(function)
-        def evaluate(*args, **kwargs):
-            bound = parameters.bind(*args, **kwargs)
-            bound.apply_defaults()
-            accepted = current_arena().accepted.get(evaluates(**bound.arguments), ()) if evaluates is not None else ()
-            result = any_of(accepted) if accepted else function(*args, **kwargs)
-            return Result(result.value, function.__name__, tuple(bound.arguments.values()), [result], "claim", result.members)
-
-        # The Stratum check sits outside the cache, so a cached result cannot bypass it.
+        # One frame per call, the Stratum check before the cache lookup, so a
+        # cached result cannot bypass it and deep chains of views stay within
+        # Python's recursion limit.
         @wraps(function)
         def checked(*args, **kwargs):
             bound = parameters.bind(*args, **kwargs)
             bound.apply_defaults()
             arena = current_arena()
-            relation = _subject_relation(arena.program, bound.arguments.values())
+            arguments = tuple(bound.arguments.values())
+            relation = _subject_relation(arena.program, arguments)
             if relation is not None:
                 for active, active_stratum, name in arena.active:
                     assert active is not relation or stratum <= active_stratum, (
                         f"{function.__name__} ({stratum.name}) called from {name} ({active_stratum.name}) "
                         "about the same relation: a fact may only use facts at its own or a lower stratum"
                     )
+            key = (function, arguments)
+            if key in arena.cache:
+                return arena.cache[key]
+            if key in arena.evaluating:
+                raise _cycle(function.__name__)
+            arena.evaluating.add(key)
             arena.active.append((relation, stratum, function.__name__))
             try:
-                return evaluate(*args, **kwargs)
+                accepted = arena.accepted.get(evaluates(**bound.arguments), ()) if evaluates is not None else ()
+                result = any_of(accepted) if accepted else function(*args, **kwargs)
+                claim = Result(result.value, function.__name__, arguments, [result], "claim", result.members)
+                arena.cache[key] = claim
+                return claim
             finally:
                 arena.active.pop()
+                arena.evaluating.remove(key)
 
         checked.stratum = stratum  # ty: ignore[missing-attribute]
         if evaluates is not None:
@@ -301,6 +311,10 @@ class Arena:
         return evaluators[type(property)](**{field.name: getattr(property, field.name) for field in fields(property)})
 
 
+# Deep enough for a chain of thousands of views or CTEs (`Engine.session`).
+_RECURSION_LIMIT = 100_000
+
+
 class Engine:
     @contextmanager
     def session(self, program: ir.Program, knowledge: tuple[Property, ...] = ()) -> Generator[Arena]:
@@ -310,9 +324,16 @@ class Engine:
 
         arena = Arena(program, knowledge)
         token = _active.set(arena)
+        # An analysis recurses through every relation below the one it is about,
+        # about 25 frames per view or CTE, so Python's default limit of 1000 stops
+        # a chain of about 40. Python 3.13 keeps pure-Python calls off the C stack
+        # and guards the C recursion separately, so a high limit is safe.
+        limit = sys.getrecursionlimit()
+        sys.setrecursionlimit(max(limit, _RECURSION_LIMIT))
         try:
             yield arena
         finally:
+            sys.setrecursionlimit(limit)
             _active.reset(token)
 
     def run(
