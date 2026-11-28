@@ -32,6 +32,19 @@ jobs:
       - run: ty check sqlassert tests
       - run: python -m pytest --soundness-oracle -q
 
+  # The docs site builds with no broken link or anchor (published by pages.yml).
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install "mkdocs-material>=9.6"
+      - run: mkdocs build --strict
+        env:
+          NO_MKDOCS_2_WARNING: "1"
+
   # The dbt plugin (integrations/dbt) against this checkout's sqlassert, with
   # dbt-duckdb to compile its test project.
   dbt-plugin:

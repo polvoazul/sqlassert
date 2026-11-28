@@ -22,6 +22,6 @@ How to work on issues. The issues themselves are in [list.md](list.md).
 - Move the file to [`done/`](done/) instead of deleting it; set **State:** `done (<date>)`.
   In [list.md](list.md), move its line to "Done" and add it to the "Done:" line.
 - If it changes what users see (a marker, Diagnostic code, CLI option or
-  dialect fact), document it in the same commit: on the docs site once it
-  exists, in the README until then.
+  dialect fact), document it in the same commit, on the docs site
+  (`docs/site/`, built by `mkdocs build --strict`).
 - After pushing, update the local tracker (AGENTS.md, "Testing workflow").

@@ -28,6 +28,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/polvoazul/sqlassert"
+Documentation = "https://polvoazul.github.io/sqlassert/"
 Issues = "https://github.com/polvoazul/sqlassert/issues"
 
 [project.scripts]
@@ -42,6 +43,9 @@ test = [
 ]
 dev = [
   "ty>=0.0.104",
+]
+docs = [
+  "mkdocs-material>=9.6",
 ]
 
 [tool.setuptools]
