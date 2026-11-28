@@ -27,12 +27,11 @@ Open work, one file per issue. Finished issues move to [`done/`](done/) instead 
 - [70. Hidden Join Fanout: decide whether many-to-many joins should be a Hazard by default](0070-decide-whether-to-warn-on-hidden-join-fanout-by-default.md) — open (P2, blocked by M11)
 - [68. Name suggestion types by what they mean to the user](0068-name-suggestion-types-by-severity.md) — not planned (P4: a hazard reads softer than it is)
 - [73. Pending lowering and classification decisions](0073-pending-lowering-and-classification-decisions.md) — open (P3, needs decisions: QUALIFY and windows, VALUES, computed types, table functions, set operations, join keys, Unproved Join Reason)
-- [75. Make `--explain` lead to the cause](0075-make-explain-lead-to-the-cause.md) — open (P3: Causes for every marker done; `unknown-function` and the type reason left)
 - [46. Certify dialect facts against real engines](0046-certify-dialect-facts.md) — open (probes, runner and provenance done; DuckDB, SQLite, Postgres, MySQL, ClickHouse, Trino certified; Spark 4.3 partly: CAST and zoned-timestamp probes left)
 
 ## Order
 
-Done: 14, 16, 17, 18, 19, 20, 21, 22, 24, 26, 28, 29, 27 Part 1, 30, 31, 32, 33, 34, 35, 36, 38, 40, 41, 44, 47, 48, 50, 55, 56, 15, 23, 45, 70, 71. Closed: 25 (its targets were deleted by 24; the oracle covers soundness). Run
+Done: 14, 16, 17, 18, 19, 20, 21, 22, 24, 26, 28, 29, 27 Part 1, 30, 31, 32, 33, 34, 35, 36, 38, 40, 41, 44, 47, 48, 50, 55, 56, 15, 23, 45, 70, 71, 75. Closed: 25 (its targets were deleted by 24; the oracle covers soundness). Run
 `pytest --soundness-oracle` and the full suite before every push (AGENTS.md, "Testing workflow").
 
 Priorities (each issue's **Priority** bullet, `P<n> (<status>): <why>`, holds the
@@ -43,7 +42,7 @@ reasoning; its **Theme** and **Blocked by** bullets place it on the local tracke
   public dbt projects, VeriEQL's LeetCode pairs, run through the oracle
   unchanged), which unblocks #11
   and #27 Part 2.
-- **P3:** #39 (smaller lowering gaps), #75 (`--explain` leads to the cause).
+- **P3:** #39 (smaller lowering gaps).
 - **P3, needs decisions:** #73 (pending lowering and classification
   decisions, each with alternatives).
 - **P3, provisional (not prioritized yet):** #60-67.
@@ -108,3 +107,4 @@ reasoning; its **Theme** and **Blocked by** bullets place it on the local tracke
 - [71. Rewrites carry exact edits](done/0071-rewrites-carry-exact-edits.md)
 - [72. Type computed select items from certified function result types](done/0072-type-computed-select-items.md)
 - [74. ADR: when an equality compares exactly (integer arithmetic and implicit casts)](done/0074-adr-on-integer-comparisons-and-implicit-casts.md)
+- [75. Make `--explain` lead to the cause](done/0075-make-explain-lead-to-the-cause.md)

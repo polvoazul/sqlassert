@@ -58,7 +58,7 @@ SELECT a FROM t UNION ALL BY NAME SELECT b FROM t /**ASSERT UNIQUE(b)**/ --~ UNK
 
 -- case: separate_sequence_calls_can_produce_different_values
 CREATE TABLE t(a INT);
-SELECT nextval('s') AS n, count(*) FROM t HAVING nextval('s') = 1 /**ASSERT ENUM(n IN (1))**/ --~ UNKNOWN
+SELECT nextval('s') AS n, count(*) FROM t HAVING nextval('s') = 1 /**ASSERT ENUM(n IN (1))**/ --~ UNKNOWN, unknown-function "nextval()", unknown-function "nextval()"
 
 -- case: mixed_comparison_can_match_two_bigint_keys
 CREATE TABLE l(k DOUBLE NOT NULL);

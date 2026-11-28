@@ -29,10 +29,10 @@ SELECT m FROM t WHERE m = 1 AND n = 1 || m = 2 /**ASSERT NOT NULL(m)**/  --~ PRO
 SELECT n FROM t WHERE id = 1 AND (n = 1 OR m = 2) /**ASSERT UNIQUE(n)**/  --~ PROVED
 
 -- case: concat_is_null_when_an_argument_is
-SELECT concat(s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
+SELECT concat(s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN, unknown-function "concat()"
 
 -- case: concat_of_non_null_arguments_is_non_null
-SELECT concat(n, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
+SELECT concat(n, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED, unknown-function "concat()"
 
 -- case: a_comparison_of_non_null_operands_is_non_null
 SELECT n > 0 AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
@@ -90,7 +90,7 @@ SELECT n, s FROM t GROUP BY n /**ASSERT UNIQUE(n)**/  --~ PROVED
 SELECT n, sum(n) AS s, avg(n) AS a FROM t GROUP BY n /**ASSERT NOT NULL(s, a)**/  --~ PROVED
 
 -- case: greatest_rejects_a_null_argument
-SELECT m FROM t WHERE greatest(m, 1) > 0 AND least(m, n) < 9 /**ASSERT NOT NULL(m)**/  --~ PROVED
+SELECT m FROM t WHERE greatest(m, 1) > 0 AND least(m, n) < 9 /**ASSERT NOT NULL(m)**/  --~ PROVED, unknown-function "greatest()", unknown-function "least()"
 
 -- case: greatest_of_non_null_arguments_is_not_modelled_as_non_null
-SELECT greatest(n, 1) AS g FROM t /**ASSERT NOT NULL(g)**/  --~ UNKNOWN
+SELECT greatest(n, 1) AS g FROM t /**ASSERT NOT NULL(g)**/  --~ UNKNOWN, unknown-function "greatest()"

@@ -123,10 +123,10 @@ SELECT n, m FROM t WHERE CASE WHEN n IS NULL THEN 1 END = 1 /**ASSERT NOT NULL(n
 --~ UNKNOWN
 
 -- case: a_conjunct_true_on_a_null_rejects_nothing__concat_n_a_a
-SELECT n, m FROM t WHERE concat(n, 'a') = 'a' /**ASSERT NOT NULL(n)**/  --~ UNKNOWN
+SELECT n, m FROM t WHERE concat(n, 'a') = 'a' /**ASSERT NOT NULL(n)**/  --~ UNKNOWN, unknown-function "concat()"
 
 -- case: a_conjunct_true_on_a_null_rejects_nothing__greatest_n_5_5
-SELECT n, m FROM t WHERE greatest(n, 5) = 5 /**ASSERT NOT NULL(n)**/  --~ UNKNOWN
+SELECT n, m FROM t WHERE greatest(n, 5) = 5 /**ASSERT NOT NULL(n)**/  --~ UNKNOWN, unknown-function "greatest()"
 
 -- case: a_conjunct_true_on_a_null_rejects_nothing__oracle_s_x_x
 -- dialect: oracle

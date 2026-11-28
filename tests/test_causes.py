@@ -486,4 +486,18 @@ def test_an_untyped_key_names_where_its_type_is_lost():
         "SELECT s.id FROM (SELECT id, json_extract(doc, '$.c') AS code FROM a) AS s\nJOIN b ON b.code = s.code\n/**ASSERT UNIQUE(id)**/"
     )
     assert causes(sql) == [(4, "sqlassert", "untyped-key (computed)", "JOIN b ON b.code = s.code is not many-to-one")]
-    assert details(sql) == ["'code' = doc -> '$.c' (line 3) has no type sqlassert knows"]
+    assert details(sql) == ["'code' = doc -> '$.c' (line 3) has no type sqlassert knows: no result type is known for its function"]
+
+
+@pytest.mark.parametrize(("key", "why"), [
+    ("CASE WHEN id > 0 THEN concat(doc, 'a') ELSE 'b' END", "CONCAT(doc, 'a') has no result type sqlassert knows"),
+    ("greatest(id, 2) + 1", "GREATEST(id, 2) has no result type sqlassert knows"),
+    ("my_udf(doc)", "sqlassert does not model it"),
+])
+def test_an_untyped_key_says_why_its_type_is_unknown(key: str, why: str):
+    sql = (
+        "CREATE TABLE a (id INTEGER PRIMARY KEY, doc JSON);\nCREATE TABLE b (code VARCHAR PRIMARY KEY);\n"
+        f"SELECT s.id FROM (SELECT id, {key} AS code FROM a) AS s\nJOIN b ON b.code = s.code\n/**ASSERT UNIQUE(id)**/"
+    )
+    [detail] = details(sql)
+    assert detail.endswith(f"has no type sqlassert knows: {why}"), detail

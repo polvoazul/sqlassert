@@ -84,7 +84,7 @@ FROM badges
 
 -- case: regexp_extract_stays_untyped
 -- A list of group names makes it a STRUCT.
-WITH codes AS (SELECT DISTINCT regexp_extract(code, '[0-9]+') AS c FROM people)
+WITH codes AS (SELECT DISTINCT regexp_extract(code, '[0-9]+') AS c FROM people)  --~ unknown-function "regexp_extract()"
 SELECT *
 FROM badges
 /**ASSERT MANY TO ONE**/ JOIN codes ON badges.code = codes.c  --~ UNKNOWN
@@ -116,8 +116,8 @@ FROM dim
 -- case: a_dialect_that_claims_no_result_type_leaves_md5_untyped
 -- Oracle has no md5 function: SQLGlot parses one, but nothing is claimed.
 -- dialect: oracle
-WITH keys AS (SELECT DISTINCT md5(name) AS k FROM people),
-     wanted AS (SELECT md5(code) AS k FROM badges)
+WITH keys AS (SELECT DISTINCT md5(name) AS k FROM people),  --~ unknown-function "md5()"
+     wanted AS (SELECT md5(code) AS k FROM badges)  --~ unknown-function "md5()"
 SELECT *
 FROM wanted
 /**ASSERT MANY TO ONE**/ JOIN keys ON wanted.k = keys.k  --~ UNKNOWN
@@ -133,12 +133,12 @@ FROM wanted
 -- case: mysql_hashes_of_non_null_values_are_non_null
 -- MySQL claims md5 and sha1 strict and total, but not sha2: its length is free.
 -- dialect: mysql
-SELECT md5(COALESCE(code, '')) AS k1, sha1(COALESCE(code, '')) AS k2 FROM badges
+SELECT md5(COALESCE(code, '')) AS k1, sha1(COALESCE(code, '')) AS k2 FROM badges  --~ unknown-function "md5()", unknown-function "sha()"
 /**ASSERT NOT NULL(k1, k2)**/  --~ PROVED
 
 -- case: mysql_sha2_of_a_non_null_value_is_not_known_non_null
 -- dialect: mysql
-SELECT sha2(COALESCE(code, ''), 256) AS k FROM badges
+SELECT sha2(COALESCE(code, ''), 256) AS k FROM badges  --~ unknown-function "sha2()"
 /**ASSERT NOT NULL(k)**/  --~ UNKNOWN
 
 -- case: trino_digests_of_non_null_values_are_non_null
@@ -443,3 +443,9 @@ WITH sizes AS (SELECT DISTINCT length(name) AS n FROM people)
 SELECT *
 FROM events
 /**ASSERT MANY TO ONE**/ JOIN sizes ON events.big = sizes.n  --~ PROVED
+
+-- case: a_function_with_no_known_result_type_is_warned_where_it_is_written
+CREATE TABLE a (id INTEGER PRIMARY KEY, s VARCHAR);
+CREATE TABLE b (code VARCHAR PRIMARY KEY);
+SELECT k.id FROM (SELECT id, concat(s, 'x') AS code FROM a) AS k  --~ unknown-function "concat()" "duckdb" "CAST it"
+JOIN b ON b.code = k.code /**ASSERT UNIQUE(id)**/  --~ UNKNOWN

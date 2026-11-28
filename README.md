@@ -531,7 +531,7 @@ Options:
 
 Every `UNKNOWN` assertion lists its Causes under the finding, with or without `--explain`: where the Property is lost, at `path:line:column`, tagged with who can act (`[sql]`: the query as written loses it; `[declare]`: a key, `NOT NULL`, Foreign Key or domain the tables do not declare; `[sqlassert]`: something sqlassert does not see through). By marker:
 
-- `UNIQUE`, `PRIMARY KEY`, `DETERMINES`, and the join markers: a join that repeats rows (with why it is not many-to-one in that direction, or where its key's type is lost), a UNION no asserted column separates, a computed column, or a table, `GROUP BY` or `DISTINCT` whose keys the columns miss, with the closest minimal keys and what each lacks.
+- `UNIQUE`, `PRIMARY KEY`, `DETERMINES`, and the join markers: a join that repeats rows (with why it is not many-to-one in that direction, or where its key's type is lost and why: a call sqlassert knows no result type for also warns `unknown-function` where it is written, and a `CAST` to the type it returns fixes it), a UNION no asserted column separates, a computed column, or a table, `GROUP BY` or `DISTINCT` whose keys the columns miss, with the closest minimal keys and what each lacks.
 - `NOT NULL` (and the `NULL` half of `PRIMARY KEY` and `EXACTLY ONE`): the join that pads the column, the nullable table column where it is read, a `CASE` with no `ELSE`, a `NULL` literal.
 - `FOREIGN KEY` (and `EXACTLY ONE`'s match): the table with no Foreign Key, where it is read; a relation that drops referenced rows; a computed referencing column.
 - `ENUM`, `EXHAUSTIVE`: the column with no domain, where it is read; or the values not listed, each with the literal, `CHECK` or `DECLARE ENUM` it comes from.

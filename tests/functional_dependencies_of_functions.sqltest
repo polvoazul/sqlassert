@@ -59,7 +59,7 @@ SELECT a, b, CASE WHEN a > b THEN a END AS k FROM f /**ASSERT DETERMINES(a, b ->
 SELECT a, b, a = b AS k FROM f /**ASSERT DETERMINES(a, b -> k)**/  --~ PROVED
 
 -- case: a_deterministic_function_is_determined_by_its_arguments__unmodelled_function
-SELECT s, concat(s, 'x') AS k FROM f /**ASSERT DETERMINES(s -> k)**/  --~ PROVED
+SELECT s, concat(s, 'x') AS k FROM f /**ASSERT DETERMINES(s -> k)**/  --~ PROVED, unknown-function "concat()"
 
 -- case: a_deterministic_function_is_determined_by_its_arguments__nested
 SELECT a, b, coalesce(a + 1, CASE b WHEN 2 THEN a END) AS k
@@ -67,7 +67,7 @@ FROM f
 /**ASSERT DETERMINES(a, b -> k)**/  --~ PROVED
 
 -- case: a_deterministic_function_is_determined_by_its_arguments__user_defined_function_inside_coalesce
-SELECT a, coalesce(my_udf(a), 0) AS k FROM f /**ASSERT DETERMINES(a -> k)**/
+SELECT a, coalesce(my_udf(a), 0) AS k FROM f /**ASSERT DETERMINES(a -> k)**/  --~ unknown-function "my_udf()"
 --~ UNKNOWN
 
 -- case: a_deterministic_function_is_determined_by_its_arguments__window_inside_case
@@ -77,7 +77,7 @@ FROM f
 --~ unsupported-construct "a window function"
 
 -- case: a_deterministic_function_is_determined_by_its_arguments__user_defined_function
-SELECT a, my_udf(a) AS k, count(*) AS c
+SELECT a, my_udf(a) AS k, count(*) AS c  --~ unknown-function "my_udf()"
 FROM f
 GROUP BY a, my_udf(a)
 /**ASSERT UNIQUE(a)**/  --~ UNKNOWN
@@ -92,7 +92,7 @@ GROUP BY a, a + random()
 -- dialect: mysql
 -- MySQL's default collation ignores case: 'a' = 'A', yet concat tells them apart.
 CREATE TABLE ci (n VARCHAR(10));
-SELECT n, concat(n, '') AS k, count(*) AS c FROM ci GROUP BY n, concat(n, '') /**ASSERT UNIQUE(n)**/
+SELECT n, concat(n, '') AS k, count(*) AS c FROM ci GROUP BY n, concat(n, '') /**ASSERT UNIQUE(n)**/  --~ unknown-function "concat()"
 --~ UNKNOWN
 
 -- case: a_deterministic_function_is_determined_by_its_arguments__double
@@ -228,7 +228,7 @@ SELECT a, b FROM f WHERE b = a % 2 /**ASSERT DETERMINES(b -> a)**/  --~ UNKNOWN
 SELECT a, d FROM f WHERE d = a + 1 /**ASSERT DETERMINES(d -> a)**/  --~ UNKNOWN
 
 -- case: a_column_equal_to_a_function_is_determined_by_its_arguments__user_defined_function
-SELECT a, b FROM f WHERE b = my_udf(a) /**ASSERT DETERMINES(a -> b)**/  --~ UNKNOWN
+SELECT a, b FROM f WHERE b = my_udf(a) /**ASSERT DETERMINES(a -> b)**/  --~ UNKNOWN, unknown-function "my_udf()"
 
 -- case: a_column_equal_to_a_function_is_determined_by_its_arguments__random
 SELECT a, b FROM f WHERE b = a + random() /**ASSERT DETERMINES(a -> b)**/  --~ UNKNOWN

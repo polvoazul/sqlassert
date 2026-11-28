@@ -70,7 +70,7 @@ SELECT concat_ws(s, sep) AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
 SELECT upper(s) AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
 
 -- case: concat_skips_nulls_in_duckdb
-SELECT concat(s, m) AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
+SELECT concat(s, m) AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED, unknown-function "concat()"
 
 -- case: pipes_of_non_null_operands_are_non_null_in_duckdb
 SELECT sep || 'x' AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED

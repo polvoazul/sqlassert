@@ -37,6 +37,7 @@ from sqlassert.reporting import CauseTag, Step
 from sqlassert.rules.column_set import Attribute, Closure, RowIdentity
 from sqlassert.rules.equality import _constant_value, _typed_arms
 from sqlassert.rules.join_cardinality import Side, _unsupported_under, many_to_one_join, one_to_many_join, unproved_join
+from sqlassert.rules.value_typing import untyped_source
 from sqlassert.rules.uniqueness import _closure, _definite, _distinct_tags, _functional_dependencies, _one_to_one, _padded_with
 
 # Who can act on each Unproved Join Reason. A cascade is no Cause of its own:
@@ -373,8 +374,11 @@ def _type_lost(column: ir.OutputColumn, loss: str | None) -> str:
         case "table":
             name = owner.name if isinstance(owner, ir.NamedRelation) else "its table"
             return f"{quoted(column.name)} has no type: {name} is not declared with CREATE TABLE, or not in the catalog"
-        case "computed":
-            return f"{quoted(column.name)} = {brief(column.origin.detail.rsplit(' AS ', 1)[0])}{where} has no type sqlassert knows"
+        case "computed" | "opaque-relation" if not isinstance(owner, ir.OpaqueRelation):
+            computed = f"{quoted(column.name)} = {brief(column.origin.detail.rsplit(' AS ', 1)[0])}{where}"
+            if (source := untyped_source(column.scalar_expr)) is None:
+                return f"{computed} has a type whose equal values need not be identical"
+            return f"{computed} has no type sqlassert knows: {_untyped(source, column.scalar_expr.closed)}"
         case "values":
             return f"{quoted(column.name)} of a VALUES list{where} has no type that compares by identity"
         case "set-operation":
@@ -383,6 +387,25 @@ def _type_lost(column: ir.OutputColumn, loss: str | None) -> str:
             return f"{quoted(column.name)} comes from a relation sqlassert does not model"
         case _:
             return f"{quoted(column.name)} does not compare with the other key without a lossy coercion"
+
+
+def _untyped(source: Result, top: ir.ScalarExpr) -> str:
+    """Why a computed key has no type, from the expression in it that loses
+    the type (`untyped_source`): the key's own, or one nested in it, named."""
+    subject = source.subjects[0]
+    match subject:
+        case ir.Call() | ir.OpaquePureFunction():
+            why = ("no result type is known for its function", "has no result type sqlassert knows")
+        case ir.OpaqueExpression():
+            why = ("sqlassert does not model it", "is not modelled by sqlassert")
+        case ir.Constant():
+            why = ("no type is claimed for the literal in this dialect", "has no type claimed in this dialect")
+        case _:
+            reason = source.reason[0].lower() + source.reason[1:]
+            why = (reason, f"has no type: {reason}")
+    if subject is top or not isinstance(subject, ir.ScalarExpr):
+        return why[0]
+    return f"{brief(subject.origin.detail)} {why[1]}"
 
 
 def side_place(side: ir.RelationExpr, join: ir.Join) -> _Place:
