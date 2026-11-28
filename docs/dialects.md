@@ -120,7 +120,9 @@ argument in every dialect; so is `trim`, except where `''` is NULL (Oracle:
 `trim(' ')` is NULL). `abs`, `floor` and `ceil` are strict, and never NULL
 for a non-null argument only where `checked_arithmetic` holds: they read text
 as a number, which SQLite turns into NULL (`floor('x')`) although its
-comparisons raise. `nullif(a, b)` is strict in `a` only. A call with more
+comparisons raise. `/`, `//` and `%` by a non-zero literal are never NULL
+for a non-null dividend where `checked_arithmetic` holds, even without
+`checked_division` (DuckDB's `n % 2`). `nullif(a, b)` is strict in `a` only. A call with more
 arguments (`trim(x, chars)`, `floor(x, 2)`) is not modelled.
 `set_operations_all` only gates suggesting `EXCEPT ALL` and `INTERSECT ALL`
 (`suggest`): a wrong value suggests SQL the engine rejects, never a wrong
@@ -467,8 +469,11 @@ each `o` row, if the comparison fixes `c` (`fixes`, `rules/join_cardinality.py`,
 `_bound_columns`). `f` is any deterministic expression (`ir.determinants`:
 no volatile or user-defined function, aggregate, window or subquery); it
 need not be injective, nor `x` compared by identity, since it is one row.
-`-m.c = o.y` or `m.c + 1 = o.y` fixes `c` too, only because the matched side
-is injective in one exact column (`Builtin.injective`, in every dialect: values
+`-m.c = o.y`, `m.c + 1 = o.y` or `m.c * 2 = o.y` fixes `c` too, only because
+the matched side is one-to-one in one column (`reflected_column`: each
+Builtin's property function says which argument it reflects equality in,
+[ADR 0011](adr/0011-builtin-properties-are-functions-of-their-arguments.md);
+`+`, `-` and negation over exact numbers, `*` by a non-zero literal, in every dialect: values
 are assumed to stay in range, [ADR 0007](adr/0007-exact-comparisons-assume-values-in-range.md),
 so an engine that wraps or turns to a float on overflow is read as one that
 does not).
@@ -747,8 +752,11 @@ decides. `--list` prints the probes without a connection; `--only` probes
 and records the facts it names, leaving the others' provenance as it is. A probe that expects an error
 (overflow, a failed cast, division by zero) declares the message it accepts as
 a regex; any other error fails. Injectivity is no fact: values are assumed
-to stay in range (ADR 0007), so `+`, `-` and negation are injective in every
-dialect and nothing is probed for it.
+to stay in range (ADR 0007), so `+`, `-` and negation over exact numbers,
+and `*` by a non-zero literal, are injective in every dialect and nothing is
+probed for it. Nor is a division by a non-zero literal being never NULL where
+arithmetic is checked: it follows from `checked_arithmetic`, the only other
+way a division gives NULL being a zero divisor.
 
 Certification is one-off: rerun it when adding a dialect, changing a fact, or
 supporting a new major version. The engines it was run on:

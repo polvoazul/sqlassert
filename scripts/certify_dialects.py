@@ -244,11 +244,13 @@ def _total_flag(name: str) -> str:
 def _builtin_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
     for node, (builtin, keys) in dialect_builtins(meaning).items():
         shape = _shape(builtin.name, dialect)
-        variadic = isinstance(builtin, ir.BuiltinVariadic)
+        variadic = builtin.variadic
         count = len(shape.ordinary) + (1 if variadic else 0)  # two repetitions
         ordinary = shape.ordinary + (shape.ordinary[-1:] if variadic else ())
-        strict = builtin.strict_flags(count)
-        total = builtin.total_flags(count)
+        # Facts of the Builtin itself, so of its arguments unknown: no literal divisor.
+        properties = builtin.properties((ir.Argument(),) * count, None)
+        strict = properties.strict
+        total = properties.total
 
         def call(arguments: Sequence[Expr]) -> Expr:
             args: dict[str, Any] = dict(shape.extra)

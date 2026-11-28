@@ -32,7 +32,7 @@ from sqlassert.properties import FunctionalDependency, NonNullUniqueSet, UniqueS
 from sqlassert.python_engine import Result, Stratum, all_of, analysis, any_of, current_arena, unknown
 from sqlassert.rules.column_set import Attribute, Closure, RowIdentity
 from sqlassert.rules.equality import _constant_value, _equal_columns, _predicate_constants, _predicate_equalities, _same_set_types, _typed_arms
-from sqlassert.rules.value_typing import _binary_text, _boolean, _identity_comparison, _signed_integer, exact_comparison, exact_numeric, fixes, scalar_typing
+from sqlassert.rules.value_typing import _binary_text, _boolean, _identity_comparison, _signed_integer, exact_comparison, fixes, reflected_column, reflected_operand, scalar_typing
 from sqlassert.rules.nullability import Padding, _null_sources, _padded_sides, non_null_column, non_null_columns
 
 
@@ -438,13 +438,13 @@ def _pass_through(relation: ir.RelationExpr, source: ir.RelationExpr) -> dict[ir
 
 def _one_to_one(relation: ir.RelationExpr, source: ir.RelationExpr) -> dict[ir.OutputColumn, ir.OutputColumn]:
     """Each output column that is an input column, or a one-to-one function
-    of an integer or decimal one (`a + 1`), with that column: equal on one,
-    equal on the other."""
+    of one (`a + 1` over integers: `reflected_column`), with that column:
+    equal on one, equal on the other."""
     passed = _pass_through(relation, source)
     mapping: dict[ir.OutputColumn, ir.OutputColumn] = {}
     for column in relation.output_columns:
-        upstream = ir.injective_input(column.scalar_expr)
-        if column not in passed and upstream in source.output_columns and exact_numeric(upstream).value:
+        upstream = reflected_column(column.scalar_expr).value
+        if column not in passed and upstream in source.output_columns:
             mapping[column] = upstream
     return mapping | passed
 
@@ -520,19 +520,13 @@ def _picked(aggregate: ir.Aggregate, base: _Delegation) -> list[_Delegation]:
 def _picked_input(expression: ir.ScalarExpr) -> ir.OutputColumn | None:
     """The input column whose value on the row an AnyAggregate picks
     `expression` is a one-to-one function of: the AnyAggregate of that
-    column, or one with an injective Builtin inside it or around it
-    (`max(empno + 1)`, `max(empno) + 1`) when the column is an integer or
-    decimal (`ir.injective_input`)."""
-    match expression.closed:
-        case ir.AnyAggregate(input=ir.ColumnRef(column=column)):
-            return column
+    column, or one with a one-to-one function inside it or around it
+    (`max(empno + 1)`, `max(empno) + 1` over integers: `reflected_operand`)."""
+    match reflected_operand(expression).value.closed:
         case ir.AnyAggregate(input=value):
-            column = ir.injective_input(value)
-        case ir.Call(injective_argument=ir.ScalarExpr() as argument):
-            column = _picked_input(argument)
+            return reflected_column(value).value
         case _:
             return None
-    return column if column is not None and exact_numeric(column).value else None
 
 
 def _computed(relation: ir.RelationExpr, source: ir.RelationExpr) -> dict[Attribute, frozenset[Attribute]]:
@@ -749,9 +743,9 @@ def _equality_dependencies(conjuncts: tuple[ir.ScalarExpr, ...], outputs: dict[i
                     inputs = _identity_inputs(value, tuple(outputs))
                     if inputs is not None:
                         yield tuple(outputs[column] for column in inputs), outputs[target.column], evidence
-                    # One-to-one: `b = a + 1` also gives b -> a, when both are exact.
-                    source = ir.injective_input(value)
-                    if source in outputs and exact_numeric(source).value and exact_numeric(target.column).value:
+                    # One-to-one: `b = a + 1` also gives b -> a, the comparison fixing each side.
+                    source = reflected_column(value).value
+                    if source in outputs:
                         yield (outputs[target.column],), outputs[source], evidence
             case _:
                 pass  # Other conjuncts only remove rows.

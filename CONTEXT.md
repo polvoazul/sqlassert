@@ -42,8 +42,9 @@ where the type is lost: `values`, `computed`, `opaque-relation`,
 `set-operation`, `table`, `type-mismatch`), `expression-key` (every equality
 compares an expression that binds no column: a deterministic function of one
 input's columns binds the other's column when the comparison fixes it, and
-an injective one of a column (`-x`, `x + 1`) binds that column; a product, a
-float, a cast to another type, a volatile function does not),
+a one-to-one function of a column (`-x`, `x + 1`, `x * 2` over exact numbers) binds
+that column; a product of columns, a remainder, a float, a cast to another
+type, a volatile function does not),
 `no-unique-set` (the bound columns reach the Row Identity of neither input),
 with who can act, the first that applies: `cascade` (an input has a join with
 no proved Join Cardinality or an unsupported construct below it, so fixing that

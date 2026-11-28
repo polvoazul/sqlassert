@@ -1,8 +1,11 @@
 """The Builtins a dialect's functions and operators lower to
-(`dialect_builtins`): strictness, totality and injectivity."""
+(`dialect_builtins`), each with its property function (ADR 0011):
+strictness, totality and which arguments it is one-to-one in."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+from decimal import Decimal, InvalidOperation
 from functools import cache
 from typing import assert_never
 
@@ -31,16 +34,19 @@ def dialect_builtins(meaning: DialectSemantics) -> dict[type[Expr], tuple[ir.Bui
     in Hive `1 < 'x'` is NULL). Arithmetic and CAST only
     where they raise an error rather than return NULL (`checked_arithmetic`:
     SQLite turns a NaN into NULL, MySQL a bad date CAST), and division and
-    remainder only where division by zero raises too (`checked_division`).
+    remainder only where division by zero raises too (`checked_division`),
+    or where arithmetic is checked and the divisor is a non-zero literal.
     A CAST from JSON is not total anywhere (`convert._is_json`): JSON `null`
-    is a value that casts to NULL. `+`, `-` and negation are injective in every
-    dialect: values are assumed to stay in range (ADR 0007). `||`, `concat()`, `concat_ws()`, `greatest()`, `least()` and
+    is a value that casts to NULL. `+`, `-` and negation are one-to-one in
+    each operand over exact numbers, `*` in one operand when the other is a
+    non-zero literal, in every dialect: values are assumed to stay in range
+    (ADR 0007). `||`, `concat()`, `concat_ws()`, `greatest()`, `least()` and
     subscripts (`xs[1]`) as each dialect treats NULL (MySQL's `||` is OR)."""
     checked = meaning.checked_arithmetic
     casts = meaning.casts_raise
 
-    def builtin(name: str, arity: int, *, total: bool = True, injective: bool = False) -> ir.Builtin:
-        return ir.Builtin(name=name, strict=(True,) * arity, total=(True,) * arity if total else None, injective=injective)
+    def builtin(name: str, arity: int, *, total: bool = True) -> ir.Builtin:
+        return ir.Builtin.constant(name, (True,) * arity, (True,) * arity if total else None)
 
     binary = {
         exp.NEQ: "<>", exp.GT: ">", exp.GTE: ">=", exp.LT: "<", exp.LTE: "<=", exp.Like: "LIKE", exp.ILike: "ILIKE",
@@ -49,15 +55,15 @@ def dialect_builtins(meaning: DialectSemantics) -> dict[type[Expr], tuple[ir.Bui
     division = {exp.Div: "/", exp.IntDiv: "//", exp.Mod: "%"}
     builtins: dict[type[Expr], tuple[ir.Builtin, tuple[str, ...]]] = {
         **{node: (builtin(name, 2, total=casts), ("this", "expression")) for node, name in binary.items()},
-        exp.Mul: (builtin("*", 2, total=checked), ("this", "expression")),
-        **{node: (builtin(name, 2, total=meaning.checked_division), ("this", "expression")) for node, name in division.items()},
-        **{node: (builtin(name, 2, total=checked, injective=True), ("this", "expression")) for node, name in {exp.Add: "+", exp.Sub: "-"}.items()},
-        exp.Neg: (builtin("unary -", 1, total=checked, injective=True), ("this",)),
+        exp.Mul: (_product(checked), ("this", "expression")),
+        **{node: (_division(name, meaning), ("this", "expression")) for node, name in division.items()},
+        **{node: (_sum(name, 2, checked), ("this", "expression")) for node, name in {exp.Add: "+", exp.Sub: "-"}.items()},
+        exp.Neg: (_sum("unary -", 1, checked), ("this",)),
         exp.Not: (builtin("NOT", 1, total=casts), ("this",)),
         exp.BitwiseNot: (builtin("~", 1, total=casts), ("this",)),
         exp.Cast: (builtin("CAST", 1, total=checked), ("this",)),
         # `1 BETWEEN NULL AND 0` is FALSE.
-        exp.Between: (ir.Builtin(name="BETWEEN", strict=(True, False, False), total=(True, True, True) if casts else None, injective=False), ("this", "low", "high")),
+        exp.Between: (ir.Builtin.constant("BETWEEN", (True, False, False), (True, True, True) if casts else None), ("this", "low", "high")),
         # Text functions take any value as text, so no cast fails. `trim(' ')`
         # is '', which is NULL where '' is.
         exp.Lower: (builtin("lower", 1), ("this",)),
@@ -70,7 +76,7 @@ def dialect_builtins(meaning: DialectSemantics) -> dict[type[Expr], tuple[ir.Bui
         exp.Floor: (builtin("floor", 1, total=checked), ("this",)),
         exp.Ceil: (builtin("ceil", 1, total=checked), ("this",)),
         # NULL when its arguments are equal; NULL only through the first otherwise.
-        exp.Nullif: (ir.Builtin(name="nullif", strict=(True, False), total=None, injective=False), ("this", "expression")),
+        exp.Nullif: (ir.Builtin.constant("nullif", (True, False), None), ("this", "expression")),
     }
     for node in meaning.hash_functions:
         builtins[getattr(exp, node)] = (builtin(_HASH_NAMES[node], 1), ("this",))
@@ -78,7 +84,7 @@ def dialect_builtins(meaning: DialectSemantics) -> dict[type[Expr], tuple[ir.Bui
         case "strict":
             builtins[exp.DPipe] = (builtin("||", 2), ("this", "expression"))
         case "lenient":
-            builtins[exp.DPipe] = (ir.Builtin(name="||", strict=(False, False), total=(True, True), injective=False), ("this", "expression"))
+            builtins[exp.DPipe] = (ir.Builtin.constant("||", (False, False), (True, True)), ("this", "expression"))
         case None:
             pass
         case _:
@@ -86,12 +92,12 @@ def dialect_builtins(meaning: DialectSemantics) -> dict[type[Expr], tuple[ir.Bui
     match meaning.concat:
         case "strict":
             builtins[exp.Concat] = (
-                ir.BuiltinVariadic(name="concat", strict=(), total=(), injective=False, repeated_strict=True, repeated_total=True), ("expressions",),
+                ir.Builtin.constant("concat", (), (), repeated=(True, True)), ("expressions",),
             )
         case "skips-null":
             # `concat(NULL)` is ''.
             builtins[exp.Concat] = (
-                ir.BuiltinVariadic(name="concat", strict=(), total=(), injective=False, repeated_strict=False, repeated_total=False), ("expressions",),
+                ir.Builtin.constant("concat", (), (), repeated=(False, False)), ("expressions",),
             )
         case None:
             pass
@@ -102,16 +108,14 @@ def dialect_builtins(meaning: DialectSemantics) -> dict[type[Expr], tuple[ir.Bui
             # NULL only when every argument is: `greatest(NULL, 1)` is 1.
             for node, name in {exp.Greatest: "greatest", exp.Least: "least"}.items():
                 builtins[node] = (
-                    ir.BuiltinVariadic(
-                        name=name, strict=(False,), total=None, injective=False, repeated_strict=False, repeated_total=False, skips_null=True,
-                    ),
+                    ir.Builtin.constant(name, (False,), None, repeated=(False, False), skips_null=True),
                     ("this", "expressions"),
                 )
         case "strict":
             # NULL when any argument is: `greatest(NULL, 1)` is NULL.
             for node, name in {exp.Greatest: "greatest", exp.Least: "least"}.items():
                 builtins[node] = (
-                    ir.BuiltinVariadic(name=name, strict=(True,), total=None, injective=False, repeated_strict=True, repeated_total=False),
+                    ir.Builtin.constant(name, (True,), None, repeated=(True, False)),
                     ("this", "expressions"),
                 )
         case None:
@@ -120,17 +124,17 @@ def dialect_builtins(meaning: DialectSemantics) -> dict[type[Expr], tuple[ir.Bui
             assert_never(meaning.greatest)
     if meaning.subscript_strict:
         # NULL for a NULL list, and for an index out of range or a NULL element.
-        builtins[exp.Bracket] = (ir.Builtin(name="[]", strict=(True, False), total=None, injective=False), ("this", "expressions"))
+        builtins[exp.Bracket] = (ir.Builtin.constant("[]", (True, False), None), ("this", "expressions"))
     match meaning.concat_ws:
         case "strict":
             builtins[exp.ConcatWs] = (
-                ir.BuiltinVariadic(name="concat_ws", strict=(True,), total=(True,), injective=False, repeated_strict=True, repeated_total=True),
+                ir.Builtin.constant("concat_ws", (True,), (True,), repeated=(True, True)),
                 ("expressions",),
             )
         case "skips-null":
             # NULL values are skipped: `concat_ws(',', NULL)` is ''.
             builtins[exp.ConcatWs] = (
-                ir.BuiltinVariadic(name="concat_ws", strict=(True,), total=(True,), injective=False, repeated_strict=False, repeated_total=False),
+                ir.Builtin.constant("concat_ws", (True,), (True,), repeated=(False, False)),
                 ("expressions",),
             )
         case None:
@@ -138,3 +142,82 @@ def dialect_builtins(meaning: DialectSemantics) -> dict[type[Expr], tuple[ir.Bui
         case _:
             assert_never(meaning.concat_ws)
     return builtins
+
+
+def _exact(argument: ir.Argument) -> bool:
+    return argument.typing is not None and argument.typing.exact_numeric
+
+
+def _non_zero(argument: ir.Argument) -> bool:
+    """A numeric literal whose value is not zero."""
+    literal = argument.literal
+    if literal is None or literal.type != "numeric":
+        return False
+    try:
+        return Decimal(literal.text) != 0
+    except InvalidOperation:
+        return False
+
+
+def _sum(name: str, arity: int, checked: bool) -> ir.Builtin:
+    """`+`, `-` or negation: strict, total where arithmetic is checked, and
+    over exact numbers one-to-one in each operand, the others fixed (`a + 1`,
+    `10 - a`, `-a`). A float rounds (1e16 + 1 = 1e16)."""
+    strict = (True,) * arity
+
+    def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+        exact = all(_exact(argument) for argument in arguments)
+        reason = f"{name} of exact numbers is one-to-one in each operand" if exact else f"{name} is one-to-one only over exact numbers"
+        return ir.CallProperties(
+            strict=strict, total=strict if checked else None, respects=(exact,) * arity, reflects=(exact,) * arity, reason=reason,
+        )
+
+    return ir.Builtin(name, arity, properties)
+
+
+def _product(checked: bool) -> ir.Builtin:
+    """`*`: strict, total where arithmetic is checked, and over exact numbers
+    one-to-one in an operand when the other is a non-zero literal (`a * 2`;
+    `a * 0` is 0 for every `a`)."""
+
+    def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+        left, right = arguments
+        exact = _exact(left) and _exact(right)
+        reflects = (exact and _non_zero(right), exact and _non_zero(left))
+        if not exact:
+            reason = "* is one-to-one only over exact numbers"
+        elif any(reflects):
+            reason = "* of exact numbers by a non-zero literal is one-to-one in the other operand"
+        else:
+            reason = "* is one-to-one only by a non-zero literal"
+        return ir.CallProperties(
+            strict=(True, True), total=(True, True) if checked else None, respects=(exact, exact), reflects=reflects, reason=reason,
+        )
+
+    return ir.Builtin("*", 2, properties)
+
+
+def _division(name: str, meaning: DialectSemantics) -> ir.Builtin:
+    """`/`, integer division or `%`: strict, and total where division by zero
+    raises (`checked_division`), or where arithmetic is checked
+    (`checked_arithmetic`) and the divisor is a non-zero literal, which
+    leaves no division by zero to give NULL. One-to-one in no operand."""
+
+    def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+        total = meaning.checked_division or meaning.checked_arithmetic and _non_zero(arguments[1])
+        return ir.CallProperties(
+            strict=(True, True), total=(True, True) if total else None, respects=(False, False), reflects=(False, False),
+            reason=f"{name} is one-to-one in no operand",
+        )
+
+    return ir.Builtin(name, 2, properties)
+
+
+def never_total(function: ir.Builtin) -> ir.Builtin:
+    """`function`, but possibly NULL for non-null arguments: a CAST from JSON,
+    whose `null` casts to NULL."""
+
+    def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+        return replace(function.properties(arguments, result), total=None)
+
+    return replace(function, properties=properties)

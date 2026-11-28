@@ -4,9 +4,9 @@ A row of one input appears once per matching row of the other, or once padded,
 whatever the join kind. Matching rows satisfy ON, so they agree on every
 column an ON equality binds, all non-null: to a constant or to a pure function
 of the first row's columns (a column, `-b.x`, `b.x + 1`, `CAST(b.ts AS DATE)`),
-which is one value for that row, or, for the one column an exact injective
-function of it is of (`-a.x`, `a.x + 1`), to such a value. Neither operand
-needs to be injective to bind the other's column; the comparison must lose
+which is one value for that row, or, for the one column a one-to-one
+function of it is of (`-a.x`, `a.x + 1`, `a.x * 2` over exact numbers), to
+such a value. Neither operand needs to be one-to-one to bind the other's column; the comparison must lose
 nothing (`fixes`). IS NOT DISTINCT FROM binds them too, but matches NULL to
 NULL, so those columns are non-null only where proved, or where the other side
 is a literal or an expression of non-null columns that is never NULL for them
@@ -30,7 +30,7 @@ from sqlassert.python_engine import Result, Stratum, all_of, any_of, analysis, c
 from sqlassert.rules.column_set import Attribute, ColumnSet
 from sqlassert.rules.nullability import non_null_column
 from sqlassert.rules.uniqueness import _closure, _key_gaps, _reaches_row_identity
-from sqlassert.rules.value_typing import _comparison_type, _identity_comparison, exact_numeric, fixes
+from sqlassert.rules.value_typing import _comparison_type, _identity_comparison, fixes, reflected_column
 
 type Side = Literal["left", "right"]
 
@@ -89,9 +89,9 @@ def _bound_columns(join: ir.Join, matched: Side) -> Result[BoundColumns]:
     One operand is a constant or a pure function of that row's columns: a
     column, `-b.x`, `b.x + 1`, `CAST(b.ts AS DATE)`; for one row it is one
     value. The other fixes a column of `matched`: the column itself, or the one
-    column an injective function of it (`-a.x`, `a.x + 1`) is of, since that
-    function takes that value at one column value only. Neither needs the
-    other to be injective, but the comparison must fix the matched side (`fixes`).
+    column a one-to-one function of it (`-a.x`, `a.x + 1`, `a.x * 2`) is of,
+    since that function takes that value at one column value only. Neither
+    needs the other to be one-to-one, but the comparison must fix the matched side (`fixes`).
     """
     relation, other = (join.right, join.left) if matched == "right" else (join.left, join.right)
     members = {}
@@ -103,7 +103,8 @@ def _bound_columns(join: ir.Join, matched: Side) -> Result[BoundColumns]:
         for bound, value in ((equality.left, equality.right), (equality.right, equality.left)):
             if bound is value:
                 continue
-            column = _fixed_column(bound, relation)
+            fixed = reflected_column(bound)
+            column = fixed.value if fixed.value in relation.output_columns else None
             inputs = ir.determinants(value)
             if column is None or inputs is None or not all(read in other.output_columns for read in inputs):
                 continue
@@ -111,7 +112,9 @@ def _bound_columns(join: ir.Join, matched: Side) -> Result[BoundColumns]:
             if not fixes(bound, value).value:
                 continue
 
-            evidence = Result(True, "Equality fixes the matched column for each row of the other input", (equality, column, value))
+            # A function of the column says why it is one-to-one.
+            through = [] if isinstance(bound.closed, ir.ColumnRef) else [fixed]
+            evidence = Result(True, "Equality fixes the matched column for each row of the other input", (equality, column, value), through)
             members[column] = members[column] | evidence if column in members else evidence
             equalities.add(equality)
             # IS NOT DISTINCT FROM a value that is never NULL is `=`.
@@ -121,16 +124,6 @@ def _bound_columns(join: ir.Join, matched: Side) -> Result[BoundColumns]:
                     members[column] = all_of((members[column], *(non_null_column(read) for read in inputs)))
 
     return Result(BoundColumns(relation, set(members), definite, equalities), "Bound columns", members=members)
-
-
-def _fixed_column(expression: ir.ScalarExpr, relation: ir.RelationExpr) -> ir.OutputColumn | None:
-    """The column of `relation` that `expression` taking one value fixes: the
-    column itself, or the one an exact, injective function of it is of
-    (`ir.injective_input`; the value of `-x` or `x + 1` has one `x`)."""
-    column = ir.injective_input(expression)
-    if column is None or column not in relation.output_columns:
-        return None
-    return column if isinstance(expression.closed, ir.ColumnRef) or exact_numeric(column).value else None
 
 
 # Why a join has no proved Join Cardinality --------------------------------
@@ -162,8 +155,8 @@ class UnprovedJoin:
     - `expression-key`: every such equality compares an expression, and none
       binds a column (`_bound_columns`): the expression is not deterministic,
       or has no type that fixes the other (`fixes`), or the
-      matched side is not an injective function of one exact column. `a.k =
-      b.k * 2` is one, `a.k = b.k + 1` is not.
+      matched side is not a one-to-one function of one column
+      (`reflected_column`). `a.k = b.k % 2` is one, `a.k = b.k * 2` is not.
     - `no-unique-set`: the equalities bind columns that reach the Row
       Identity of neither input. `detail` says who can act, the first that
       applies (`NoUniqueSet`):

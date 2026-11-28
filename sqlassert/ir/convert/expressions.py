@@ -17,7 +17,7 @@ from sqlassert.diagnostics import Diagnostic, quoted
 from sqlassert.properties import ExhaustiveCase, NonNullElements
 from sqlassert.provenance import AttachmentSite, Origin
 from sqlassert.sql_parse import exhaustive_span, literal_value, marker_position, written_sql
-from sqlassert.ir.convert.builtins import dialect_builtins
+from sqlassert.ir.convert.builtins import dialect_builtins, never_total
 from sqlassert.ir.convert.shared import (
     _Binding, _source_line, _conjuncts, _TEXT_TYPES, _USING_QUALIFIER, _SCALAR_QUALIFIER, _schema_path, _Carried, _renamed, _row_number_window,
     _NOT_A_FUNCTION_OF_ITS_COLUMNS, _select_label, _placed,
@@ -194,9 +194,9 @@ class _Expressions:
         builtin = dialect_builtins(self.semantics).get(type(expression))
         if builtin is not None and not quantified:
             function, keys = builtin
-            if type(expression) is exp.Cast and function.total is not None and self._is_json(expression.this, lower):
+            if type(expression) is exp.Cast and self._is_json(expression.this, lower):
                 # `CAST(JSON 'null' AS BIGINT)` is NULL.
-                function = replace(function, total=None)
+                function = never_total(function)
             values = [value for key in keys for value in _as_list(expression.args[key])]
             # `trim(x, chars)` and `floor(x, 2)` read more than their Builtin's arguments.
             extra = type(expression) in _ONE_ARGUMENT_BUILTINS and any(
@@ -214,9 +214,10 @@ class _Expressions:
                     and kind.this in _TEXT_TYPES
                 ):
                     return ir.Equality(origin=origin, left=arguments[0], right=arguments[1], total=True)
+                total = function.properties((ir.Argument(),) * len(arguments), None).total is not None
                 composites = [
                     (value, argument) for value, argument in zip(values, arguments)
-                    if function.name in _ORDER_COMPARISONS and function.total is not None and self._is_composite(value, lower)
+                    if function.name in _ORDER_COMPARISONS and total and self._is_composite(value, lower)
                 ]
                 if composites:
                     function, arguments = self._composite_comparison(expression, function, arguments, composites, self._origin(expression, line or _source_line(expression)))
@@ -313,11 +314,17 @@ class _Expressions:
         Trino. So it also takes each composite operand's Elements, as a
         non-strict, total argument. A composite column or CAST, whose elements
         the SQL does not show, is noted for a warning."""
-        assert function.total is not None
-        extra = len(composites)
-        widened = ir.Builtin(
-            name=function.name, strict=function.strict + (False,) * extra, total=function.total + (True,) * extra, injective=False,
-        )
+        count, extra = len(arguments), len(composites)
+
+        def properties(summaries: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+            compared = function.properties(summaries[:count], result)
+            assert compared.total is not None
+            return ir.CallProperties(
+                strict=compared.strict + (False,) * extra, total=compared.total + (True,) * extra,
+                respects=compared.respects + (False,) * extra, reflects=compared.reflects + (False,) * extra, reason=compared.reason,
+            )
+
+        widened = ir.Builtin(function.name, count + extra, properties)
         elements = tuple(ir.Elements(origin=argument.origin, operand=argument) for _, argument in composites)
         for value, argument in composites:
             while isinstance(value, exp.Paren):
@@ -517,13 +524,13 @@ _COMPOSITE_TYPES = {exp.DataType.Type.ARRAY, exp.DataType.Type.LIST, exp.DataTyp
 
 # The Builtins that compare two values, which compare composites element by element.
 # Never NULL, in every dialect: a NULL operand is a value they compare.
-_IS_DISTINCT_FROM = ir.Builtin(name="IS DISTINCT FROM", strict=(False, False), total=(False, False), injective=False)
+_IS_DISTINCT_FROM = ir.Builtin.constant("IS DISTINCT FROM", (False, False), (False, False))
 # Never NULL: TRUE or FALSE, whatever its subquery returns.
-_EXISTS = ir.Builtin(name="EXISTS", strict=(False,), total=(False,), injective=False)
+_EXISTS = ir.Builtin.constant("EXISTS", (False,), (False,))
 _ORDER_COMPARISONS = {"<>", ">", ">=", "<", "<=", "BETWEEN"}
 # Never NULL: `NULL IS TRUE` is FALSE, so never TRUE where the operand is NULL.
-_IS_TRUE = ir.Builtin(name="IS TRUE", strict=(False,), total=(False,), injective=False, true_only_if_argument=True)
-_IS_FALSE = ir.Builtin(name="IS FALSE", strict=(False,), total=(False,), injective=False, rejecting=(True,))
+_IS_TRUE = ir.Builtin.constant("IS TRUE", (False,), (False,), true_only_if_argument=True)
+_IS_FALSE = ir.Builtin.constant("IS FALSE", (False,), (False,), rejecting=(True,))
 
 
 @cache
@@ -533,7 +540,7 @@ def _any_comparison(node: type[Expr]) -> ir.Builtin:
     `ALL`, which is TRUE over no values."""
     names: dict[type[Expr], str] = {exp.EQ: "=", exp.NEQ: "<>", exp.GT: ">", exp.GTE: ">=", exp.LT: "<", exp.LTE: "<="}
     name = names[node]
-    return ir.Builtin(name=f"{name} ANY", strict=(False, False), total=None, injective=False, rejecting=(True, False))
+    return ir.Builtin.constant(f"{name} ANY", (False, False), None, rejecting=(True, False))
 
 # Comparisons, whose operands a zoned timestamp's text may be.
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.NullSafeEQ, exp.NullSafeNEQ, exp.In, exp.Like, exp.ILike, exp.Between)

@@ -6,7 +6,9 @@ nodes and carry no identifiers.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, fields
+from functools import cached_property
 from enum import Enum
 from typing import TYPE_CHECKING, Literal, assert_never, cast, dataclass_transform
 
@@ -77,20 +79,58 @@ class OpaqueExpression(ScalarExpr):
 
 
 @dataclass(frozen=True)
+class Argument:
+    """What a Builtin's property function sees of one argument (ADR 0011): its
+    `typing`, when known, and its `literal` value, when it is a literal. None
+    is unknown, and an unknown gives no property."""
+
+    typing: ValueTyping | None = None
+    literal: LiteralValue | None = None
+
+
+@dataclass(frozen=True)
+class CallProperties:
+    """What a Builtin is in each of its arguments, for one call (ADR 0011).
+
+    A `strict` argument makes the value NULL whenever it is NULL. The value is
+    non-null whenever every `total` argument is non-null: all False means
+    never NULL, and `total` None means it may be NULL even then (`n % 0` in
+    DuckDB). Unless `total` is None, a strict argument is total.
+
+    An argument the value `respects` equality in gives equal values for
+    equal arguments, the others fixed; one it `reflects` equality in (is
+    one-to-one in) gives different values for different arguments, the
+    others fixed: `a + 1` over integers. Each relative to the equality the
+    argument's and the value's types compare by. Values are assumed to stay
+    in range, so how the dialect overflows does not matter (ADR 0007).
+
+    `reason` says why, for explanations."""
+
+    strict: tuple[bool, ...]
+    total: tuple[bool, ...] | None
+    respects: tuple[bool, ...]
+    reflects: tuple[bool, ...]
+    reason: str
+
+    def __post_init__(self) -> None:
+        count = len(self.strict)
+        assert self.total is None or len(self.total) == count, "one total flag per argument"
+        assert len(self.respects) == len(self.reflects) == count, "one respects and reflects flag per argument"
+        assert self.total is None or all(total for strict, total in zip(self.strict, self.total) if strict), "a strict argument is total"
+
+
+# A Builtin's properties as a function of what is known of its arguments and
+# of the call's own typing (a CAST's target).
+type PropertyFunction = Callable[[tuple[Argument, ...], ValueTyping | None], CallProperties]
+
+
+@dataclass(frozen=True)
 class Builtin:
     """A built-in operator or function whose behaviour is modelled: a pure
-    function of its arguments' values, one flag of each kind per parameter.
-
-    A `strict` parameter makes the value NULL whenever its argument is NULL.
-    The value is non-null whenever every `total` parameter's argument is
-    non-null: all False means never NULL, and `total` None means it may be NULL
-    even then (`n % 0` in DuckDB). Unless `total` is None, a strict parameter
-    is total.
-
-    An `injective` one is one-to-one in its single argument that is not an
-    integer or decimal literal, when that argument is an integer or decimal:
-    `a + 1`, `10 - a`, `-a`. Values are assumed to stay in range, so how the
-    dialect overflows does not matter (ADR 0007).
+    function of its arguments' values, whose `properties` are a function of
+    what is known of them (ADR 0011; a constant one when they are fixed,
+    `Builtin.constant`). It takes `arity` arguments, or, when `variadic`, at
+    least that many, the last parameter repeating.
 
     A `rejecting` parameter makes the value never TRUE (FALSE or NULL)
     whenever its argument is NULL, though perhaps not NULL: `x > ANY (...)`
@@ -102,58 +142,54 @@ class Builtin:
     that argument would.
 
     With `skips_null` the value is non-null whenever any argument is
-    (`greatest` where it ignores NULLs), and `total` is None.
+    (`greatest` where it ignores NULLs), and it is not total.
     """
 
     name: str
-    strict: tuple[bool, ...]
-    total: tuple[bool, ...] | None
-    injective: bool
+    arity: int
+    properties: PropertyFunction
+    variadic: bool = field(default=False, kw_only=True)
     rejecting: tuple[bool, ...] = field(default=(), kw_only=True)
     skips_null: bool = field(default=False, kw_only=True)
     true_only_if_argument: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
-        assert self.total is None or len(self.total) == len(self.strict), f"{self.name}: one total flag per parameter"
-        assert not self.rejecting or len(self.rejecting) == len(self.strict), f"{self.name}: one rejecting flag per parameter"
-        assert not self.skips_null or self.total is None, f"{self.name}: skipping NULLs, it is not total in each argument"
-        assert not self.true_only_if_argument or len(self.strict) == 1, f"{self.name}: TRUE only if its one argument is"
-        assert self.total is None or all(total for strict, total in zip(self.strict, self.total) if strict), (
-            f"{self.name}: a strict parameter is total"
+        unknown = self.properties((Argument(),) * self.arity, None)
+        assert len(unknown.strict) == self.arity, f"{self.name}: one property per argument"
+        assert not self.rejecting or len(self.rejecting) == self.arity, f"{self.name}: one rejecting flag per parameter"
+        assert not self.rejecting or not self.variadic, f"{self.name}: a variadic Builtin rejects through its strict arguments only"
+        assert not self.skips_null or unknown.total is None, f"{self.name}: skipping NULLs, it is not total in each argument"
+        assert not self.true_only_if_argument or self.arity == 1 and not self.variadic, f"{self.name}: TRUE only if its one argument is"
+
+    @staticmethod
+    def constant(
+        name: str, strict: tuple[bool, ...], total: tuple[bool, ...] | None, *, repeated: tuple[bool, bool] | None = None,
+        rejecting: tuple[bool, ...] = (), skips_null: bool = False, true_only_if_argument: bool = False,
+    ) -> Builtin:
+        """A Builtin whose strictness and totality are the same for every call,
+        one flag of each per parameter, and that neither respects nor reflects
+        equality in any argument. With `repeated`, the (strict, total) flags of
+        a last parameter that repeats any number of times, none included:
+        `concat_ws(sep, value, ...)` is strict and total in `sep` alone."""
+        assert total is None or len(total) == len(strict), f"{name}: one total flag per parameter"
+
+        def properties(arguments: tuple[Argument, ...], result: ValueTyping | None) -> CallProperties:
+            extra = len(arguments) - len(strict)
+            repeated_strict, repeated_total = repeated or (False, False)
+            return CallProperties(
+                strict=strict + (repeated_strict,) * extra,
+                total=None if total is None else total + (repeated_total,) * extra,
+                respects=(False,) * len(arguments), reflects=(False,) * len(arguments),
+                reason=f"{name} is one-to-one in no argument",
+            )
+
+        return Builtin(
+            name, len(strict), properties, variadic=repeated is not None, rejecting=rejecting, skips_null=skips_null,
+            true_only_if_argument=true_only_if_argument,
         )
 
     def accepts(self, count: int) -> bool:
-        return count == len(self.strict)
-
-    def strict_flags(self, count: int) -> tuple[bool, ...]:
-        return self.strict
-
-    def total_flags(self, count: int) -> tuple[bool, ...] | None:
-        return self.total
-
-
-@dataclass(frozen=True)
-class BuiltinVariadic(Builtin):
-    """A Builtin whose last parameter repeats any number of times (none
-    included), each repetition with the `repeated_` flags:
-    `concat_ws(sep, value, ...)` is strict and total in `sep` alone."""
-
-    repeated_strict: bool
-    repeated_total: bool
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        assert not self.injective, f"{self.name}: a variadic Builtin is not injective"
-        assert self.total is None or self.repeated_total or not self.repeated_strict, f"{self.name}: a strict parameter is total"
-
-    def accepts(self, count: int) -> bool:
-        return count >= len(self.strict)
-
-    def strict_flags(self, count: int) -> tuple[bool, ...]:
-        return self.strict + (self.repeated_strict,) * (count - len(self.strict))
-
-    def total_flags(self, count: int) -> tuple[bool, ...] | None:
-        return None if self.total is None else self.total + (self.repeated_total,) * (count - len(self.total))
+        return count >= self.arity if self.variadic else count == self.arity
 
 
 @dataclass(frozen=True)
@@ -217,17 +253,26 @@ class Call(ScalarExpr):
     def __post_init__(self) -> None:
         assert self.function.accepts(len(self.arguments)), f"{self.function.name} takes no {len(self.arguments)} arguments"
 
+    @cached_property
+    def properties(self) -> CallProperties:
+        """The Builtin's properties known from the call alone: each argument's
+        literal, no derived type. NULL reasoning reads these: a property that
+        needs a type is unknown here, so false (ADR 0011), and no Builtin's
+        strictness or totality needs one. The rules derive types and ask for
+        the rest (`rules/value_typing.call_properties`)."""
+        summaries = tuple(Argument(literal=argument.value if isinstance(argument, Constant) else None) for argument in self.arguments)
+        return self.function.properties(summaries, self.typing)
+
     @property
     def strict_arguments(self) -> tuple[ScalarExpr, ...]:
         """The arguments whose NULL makes the value NULL."""
-        flags = self.function.strict_flags(len(self.arguments))
-        return tuple(argument for argument, strict in zip(self.arguments, flags) if strict)
+        return tuple(argument for argument, strict in zip(self.arguments, self.properties.strict) if strict)
 
     @property
     def rejecting_arguments(self) -> tuple[ScalarExpr, ...]:
         """The arguments whose NULL makes the value never TRUE: the strict ones
         and the `rejecting` ones."""
-        flags = self.function.strict_flags(len(self.arguments))
+        flags = self.properties.strict
         rejecting = self.function.rejecting or (False,) * len(flags)
         return tuple(argument for argument, strict, rejects in zip(self.arguments, flags, rejecting) if strict or rejects)
 
@@ -235,17 +280,8 @@ class Call(ScalarExpr):
     def total_arguments(self) -> tuple[ScalarExpr, ...] | None:
         """The arguments whose being non-null makes the value non-null (none:
         never NULL), or None when the value may be NULL regardless."""
-        flags = self.function.total_flags(len(self.arguments))
+        flags = self.properties.total
         return None if flags is None else tuple(argument for argument, total in zip(self.arguments, flags) if total)
-
-    @property
-    def injective_argument(self) -> ScalarExpr | None:
-        """The argument the value is one-to-one in, when it is an integer or
-        decimal: the single one that is not an integer or decimal literal."""
-        if not self.function.injective:
-            return None
-        others = [argument for argument in self.arguments if not _exact_literal(argument)]
-        return others[0] if len(others) == 1 else None
 
 
 class OpaquePureFunction(ScalarExpr):
@@ -468,34 +504,6 @@ def determinants(expression: ScalarExpr) -> tuple[OutputColumn, ...] | None:
             return tuple(found)
         case _:
             assert_never(expression)
-
-
-def injective_input(expression: ScalarExpr) -> OutputColumn | None:
-    """The one column `expression` is a one-to-one function of, given that the
-    column is an integer or decimal: the column itself, or an injective
-    Builtin of such an expression and integer or decimal literals."""
-    expression = expression.closed
-    match expression:
-        case ColumnRef(column=column):
-            return column
-        case Call(injective_argument=ScalarExpr() as argument):
-            return injective_input(argument)
-        case (
-            Call() | Constant() | NullLiteral() | Coalesce() | SimpleCase() | OpaquePureFunction() | OpaqueExpression()
-            | Count() | AnyAggregate() | Accumulation() | Elements() | Equality() | NullSafeEquality() | InList() | IsNull() | IsNotNull() | And() | Or()
-        ):
-            return None
-        case _:
-            assert_never(expression)
-
-
-def _exact_literal(expression: ScalarExpr) -> bool:
-    """An integer or decimal literal: not an exponent form, which is a double."""
-    match expression:
-        case Constant(value=LiteralValue(type="numeric", text=text)):
-            return "e" not in text
-        case _:
-            return False
 
 
 def total(expression: ScalarExpr) -> bool:

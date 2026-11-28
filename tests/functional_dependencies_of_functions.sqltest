@@ -124,7 +124,30 @@ SELECT id + 1e0 AS k FROM f /**ASSERT UNIQUE(k)**/  --~ UNKNOWN
 SELECT a + b AS k, id FROM f /**ASSERT DETERMINES(k -> id)**/  --~ UNKNOWN
 
 -- case: a_deterministic_function_is_determined_by_its_arguments__multiplication
-SELECT id * 2 AS k FROM f /**ASSERT UNIQUE(k)**/  --~ UNKNOWN
+-- Over exact numbers, `* 2` is one-to-one (values stay in range, ADR 0007).
+SELECT id * 2 AS k, 3 * id AS j, id * 0.5 AS h FROM f
+/**ASSERT UNIQUE(k)**/  --~ PROVED
+/**ASSERT UNIQUE(j)**/  --~ PROVED
+/**ASSERT UNIQUE(h)**/  --~ PROVED
+
+-- case: a_deterministic_function_is_determined_by_its_arguments__multiplication_by_zero
+SELECT id * 0 AS k, id * 0.0 AS j FROM f
+/**ASSERT UNIQUE(k)**/  --~ UNKNOWN
+/**ASSERT UNIQUE(j)**/  --~ UNKNOWN
+
+-- case: a_deterministic_function_is_determined_by_its_arguments__multiplication_of_two_columns
+SELECT id * a AS k FROM f /**ASSERT UNIQUE(k)**/  --~ UNKNOWN
+
+-- case: a_deterministic_function_is_determined_by_its_arguments__float_key
+-- A DOUBLE's `+ 1` and `* 2` round (1e16 + 1 = 1e16), and `-0.0 = 0.0`.
+CREATE TABLE g (k DOUBLE PRIMARY KEY);
+SELECT k + 1 AS p, k * 2 AS t, -k AS n FROM g
+/**ASSERT UNIQUE(p)**/  --~ UNKNOWN
+/**ASSERT UNIQUE(t)**/  --~ UNKNOWN
+/**ASSERT UNIQUE(n)**/  --~ UNKNOWN
+
+-- case: a_deterministic_function_is_determined_by_its_arguments__negation_key
+SELECT -id AS k FROM f /**ASSERT UNIQUE(k)**/  --~ PROVED
 
 -- case: a_deterministic_function_is_determined_by_its_arguments__double_column
 SELECT d + 1 AS k, id FROM f /**ASSERT DETERMINES(k -> id)**/  --~ UNKNOWN
@@ -168,10 +191,10 @@ CREATE TABLE wide (a BIGINT, b BIGINT);
 SELECT a, b FROM wide WHERE b = a + 1 /**ASSERT DETERMINES(b -> a)**/  --~ PROVED
 
 -- case: an_equality_through_a_float_expression_loses_values__bigint_times_a_decimal_literal
--- a * 1.5 is an exact DECIMAL, compared by value with b; `*` is not injective, so b does not determine a.
+-- a * 1.5 is an exact DECIMAL, compared by value with b, and one-to-one in a.
 CREATE TABLE wide (a BIGINT, b BIGINT);
 SELECT a, b FROM wide WHERE b = a * 1.5 /**ASSERT DETERMINES(a -> b)**/  --~ PROVED
-/**ASSERT DETERMINES(b -> a)**/  --~ UNKNOWN
+/**ASSERT DETERMINES(b -> a)**/  --~ PROVED
 
 -- case: an_equality_through_a_float_expression_loses_values__cast_to_double
 CREATE TABLE wide (a BIGINT, b BIGINT);

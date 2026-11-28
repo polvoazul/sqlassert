@@ -29,6 +29,12 @@ Every equality asks one of two questions (ADR 0009):
 
 An unknown type gives no fact.
 
+A Builtin's properties are a function of its arguments (ADR 0011):
+`call_properties(call)` asks it with each argument's derived type, and
+`reflected_operand(expression)` walks the calls that are one-to-one in their
+one non-constant argument (`x + 1`, `-x`, `2 * x` over exact numbers), for
+keys through a projection, an aggregate's picked value and join key binding.
+
 Values are assumed to stay in range (ADR 0007): how a dialect overflows
 changes no type here.
 """
@@ -280,6 +286,53 @@ def fixes(bound: ir.ScalarExpr, value: ir.ScalarExpr) -> Result[bool]:
     return Result(False, "The comparison may coerce a side and lose what tells values apart", (bound, value), premises)
 
 
+@analysis(Stratum.COMPARISON)
+def call_properties(call: ir.Call) -> Result[ir.CallProperties]:
+    """`call`'s Builtin's properties, given each argument's derived type and
+    literal value and the call's own type (ADR 0011)."""
+    typed = [scalar_typing(argument) for argument in call.arguments]
+    result = scalar_typing(call)
+    summaries = tuple(
+        ir.Argument(typing.value, argument.value if isinstance(argument, ir.Constant) else None)
+        for argument, typing in zip(call.arguments, typed)
+    )
+    properties = call.function.properties(summaries, result.value)
+    return Result(properties, properties.reason, (call,), [*typed, result])
+
+
+@analysis(Stratum.COMPARISON)
+def reflected_operand(expression: ir.ScalarExpr) -> Result[ir.ScalarExpr]:
+    """The innermost expression `expression` is a one-to-one function of:
+    through each Builtin call whose arguments but one are constant and that
+    reflects equality in that one (`call_properties`: `x + 1`, `-x`, `2 * x`
+    over exact numbers), down to the first expression that is not such a
+    call; `expression` itself when it is not one."""
+    match expression.closed:
+        case ir.Call(arguments=arguments) as call:
+            varying = [position for position, argument in enumerate(arguments) if ir.determinants(argument) != ()]
+            if len(varying) != 1:
+                return Result(expression, "Not a function of one argument, the others constant", (expression,))
+            properties = call_properties(call)
+            if not properties.value.reflects[varying[0]]:
+                return Result(expression, properties.value.reason, (expression,), [properties])
+            inner = reflected_operand(arguments[varying[0]])
+            return Result(inner.value, properties.value.reason, (expression,), [properties, inner])
+        case _:
+            return Result(expression, "Not a call of a Builtin", (expression,))
+
+
+def reflected_column(expression: ir.ScalarExpr) -> Result[ir.OutputColumn | None]:
+    """The one column `expression` is a one-to-one function of: the column
+    itself, or one reached through calls that reflect equality
+    (`reflected_operand`); None when there is none."""
+    operand = reflected_operand(expression)
+    match operand.value.closed:
+        case ir.ColumnRef(column=column):
+            return Result(column, "One-to-one in one column", (expression,), [operand])
+        case _:
+            return Result(None, "Not one-to-one in a column", (expression,), [operand])
+
+
 def _widest_integer(typings: Sequence[ir.ValueTyping]) -> ir.ValueTyping | None:
     """The widest of `typings`, when each is a signed integer type: an integer
     type is all that every engine promotes them to."""
@@ -319,12 +372,6 @@ def _binary_text(column: ir.OutputColumn) -> Result[bool]:
     """Whether `column` is text compared by identity."""
     typing = _column_typing(column)
     return Result(typing.value is not None and typing.value.binary_text, "Text compared by identity", (column,), [typing])
-
-
-def exact_numeric(column: ir.OutputColumn) -> Result[bool]:
-    """Whether `column` is an integer or decimal."""
-    typing = _column_typing(column)
-    return Result(typing.value is not None and typing.value.exact_numeric, "An integer or decimal", (column,), [typing])
 
 
 def _boolean(column: ir.OutputColumn) -> bool:

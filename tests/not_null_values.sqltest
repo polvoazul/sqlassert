@@ -40,11 +40,24 @@ SELECT n BETWEEN 0 AND m AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
 -- dialect: postgres
 SELECT n % 2 AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
 
--- case: a_builtin_is_non_null_when_its_total_arguments_are__n_2_duckdb_outcome_unknown
-SELECT n % 2 AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
+-- case: a_builtin_is_non_null_when_its_total_arguments_are__n_id_duckdb_outcome_unknown
+-- DuckDB's `n % 0` is NULL.
+SELECT n % id AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
 
 -- case: a_builtin_is_non_null_when_its_total_arguments_are__p12
-SELECT n / 2 AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
+SELECT n / id AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
+
+-- case: a_builtin_is_non_null_when_its_total_arguments_are__by_a_non_zero_literal
+-- Arithmetic raises, and a division by a non-zero literal is never by zero.
+SELECT n % 2 AS r, n / 2 AS q, n // 2.5 AS i FROM t
+/**ASSERT NOT NULL(r)**/  --~ PROVED
+/**ASSERT NOT NULL(q)**/  --~ PROVED
+/**ASSERT NOT NULL(i)**/  --~ PROVED
+
+-- case: a_builtin_is_non_null_when_its_total_arguments_are__by_a_zero_literal
+SELECT n % 0 AS r, n / 0.0 AS q FROM t
+/**ASSERT NOT NULL(r)**/  --~ UNKNOWN
+/**ASSERT NOT NULL(q)**/  --~ UNKNOWN
 
 -- case: a_builtin_is_non_null_when_its_total_arguments_are__cast_n_as_varchar_duckdb_outcome_proved
 SELECT CAST(n AS VARCHAR) AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED

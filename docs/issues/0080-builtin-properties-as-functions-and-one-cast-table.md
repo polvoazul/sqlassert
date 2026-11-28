@@ -15,7 +15,7 @@ Snowflake's star modifiers leave the select opaque although DuckDB's expand.
 
 ## Parts
 
-- [ ] **Property functions.** `ir.Builtin` holds a function from argument
+- [x] **Property functions.** `ir.Builtin` holds a function from argument
   summaries (typing, literal, type literal), result typing and dialect to
   `ir.CallProperties` (per argument strict, total, respects, reflects; a
   reason). Constant flags become constant functions. Generic walkers
@@ -23,6 +23,23 @@ Snowflake's star modifiers leave the select opaque although DuckDB's expand.
   `rules/join_cardinality.py` and `rules/uniqueness.py`; `+`/`-` decide
   exactness themselves; `*` by a non-zero literal reflects equality over
   exact numerics; `%` reads its divisor literal for totality.
+  Done: `ir.Builtin.properties(arguments, result)`, the dialect bound when
+  `dialect_builtins` builds it (`ir/` reads no `DialectSemantics`);
+  `Builtin.constant` for fixed flags (it replaces `BuiltinVariadic`).
+  `Call.properties` asks it with literals only (NULL reasoning: strict,
+  total); `rules/value_typing.call_properties` with derived types, and
+  `reflected_operand`/`reflected_column` walk reflecting calls. `/` and `//`
+  read their divisor literal as `%` does. Left open:
+  - `respects` is computed (arithmetic over exact numbers) but no rule reads
+    it: the Functional Dependency gate is still `_identity_inputs` (every
+    determinant compared by identity) in `rules/uniqueness.py`. Routing it
+    through `respects` needs a respecting-inputs walker over every scalar
+    node (Coalesce, SimpleCase, OpaquePureFunction have no property
+    function), for little gain: under identity comparison every pure
+    function respects equality.
+  - A reflecting call's reason reaches a join key's explanation, not a
+    projection key's: closure evidence does not record the `down` mapping
+    of `_one_to_one`.
 - [ ] **One cast table.** `DialectSemantics.casts`: widening, injective or
   lossy per pair of type families, family rules plus per-dialect entries,
   in every dialect (tentative where unprobed). `ValueTyping` carries length,

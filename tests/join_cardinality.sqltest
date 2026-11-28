@@ -152,9 +152,26 @@ CREATE TABLE chain (id INTEGER PRIMARY KEY, parent INTEGER UNIQUE);
 SELECT * FROM chain AS child /**ASSERT MANY TO ONE**/ JOIN chain AS p ON p.id = child.parent / 2
 --~ UNKNOWN
 
--- case: a_product_on_the_matched_side_is_not_inverted
+-- case: a_product_by_a_literal_on_the_matched_side_binds_its_column
+-- `b.parent * 2` takes each value at one `b.parent` only.
 CREATE TABLE chain (id INTEGER PRIMARY KEY, parent INTEGER UNIQUE);
 SELECT * FROM chain AS a /**ASSERT MANY TO ONE**/ JOIN chain AS b ON a.id = b.parent * 2
+--~ PROVED
+
+-- case: a_product_by_a_literal_on_the_matched_side_binds_its_column__on_the_left
+CREATE TABLE keyed (k BIGINT PRIMARY KEY);
+CREATE TABLE refs (r BIGINT);
+SELECT * FROM refs /**ASSERT MANY TO ONE**/ JOIN keyed ON keyed.k * 3 = refs.r
+--~ PROVED "* of exact numbers by a non-zero literal is one-to-one in the other operand"
+
+-- case: a_product_by_zero_on_the_matched_side_binds_nothing
+CREATE TABLE chain (id INTEGER PRIMARY KEY, parent INTEGER UNIQUE);
+SELECT * FROM chain AS a /**ASSERT MANY TO ONE**/ JOIN chain AS b ON a.id = b.parent * 0
+--~ UNKNOWN
+
+-- case: a_remainder_on_the_matched_side_binds_nothing
+CREATE TABLE chain (id INTEGER PRIMARY KEY, parent INTEGER UNIQUE);
+SELECT * FROM chain AS a /**ASSERT MANY TO ONE**/ JOIN chain AS b ON a.id = b.parent % 2
 --~ UNKNOWN
 
 -- case: a_double_is_bound_by_no_function

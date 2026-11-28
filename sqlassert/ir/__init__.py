@@ -1,6 +1,6 @@
 """Relational intermediate representation."""
 
-from sqlassert.ir.model import Accumulation, Aggregate, AggregateCall, Alias, And, AnyAggregate, AnyRelation, AnyScalar, ArgumentTyping, Assertion, Builtin, BuiltinVariadic, Call, Coalesce, ColumnRef, Constant, Count, Distinct, Elements, Equality, Filter, InList, IsNotNull, IsNull, Join, JoinKind, Limit, NamedRelation, Node, NullLiteral, NullSafeEquality, OpaqueExpression, OpaquePureFunction, OpaqueRelation, Or, OutputColumn, Program, Project, QualifyByPartition, RecursiveRelation, RelationExpr, RelationRole, ScalarExpr, SetOperation, SimpleCase, ValuesList, ValueTyping, LiteralValue, SetOperator, children, conjuncts, determinants, injective_input, strict_inputs, total
+from sqlassert.ir.model import Accumulation, Aggregate, AggregateCall, Alias, And, AnyAggregate, AnyRelation, AnyScalar, Argument, ArgumentTyping, Assertion, Builtin, Call, CallProperties, Coalesce, ColumnRef, Constant, Count, Distinct, Elements, Equality, Filter, InList, IsNotNull, IsNull, Join, JoinKind, Limit, NamedRelation, Node, NullLiteral, NullSafeEquality, OpaqueExpression, OpaquePureFunction, OpaqueRelation, Or, OutputColumn, Program, Project, QualifyByPartition, RecursiveRelation, RelationExpr, RelationRole, ScalarExpr, SetOperation, SimpleCase, ValuesList, ValueTyping, LiteralValue, PropertyFunction, SetOperator, children, conjuncts, determinants, strict_inputs, total
 
 __all__ = [
     "Accumulation",
@@ -12,8 +12,8 @@ __all__ = [
     "AnyRelation",
     "AnyScalar",
     "Builtin",
-    "BuiltinVariadic",
     "Call",
+    "CallProperties",
     "Assertion",
     "Coalesce",
     "ColumnRef",
@@ -41,6 +41,7 @@ __all__ = [
     "OutputColumn",
     "Program",
     "Project",
+    "PropertyFunction",
     "QualifyByPartition",
     "RecursiveRelation",
     "RelationExpr",
@@ -50,12 +51,12 @@ __all__ = [
     "SetOperator",
     "ValuesList",
     "ValueTyping",
+    "Argument",
     "ArgumentTyping",
     "SimpleCase",
     "children",
     "conjuncts",
     "determinants",
-    "injective_input",
     "strict_inputs",
     "total",
 ]
