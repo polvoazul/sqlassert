@@ -145,6 +145,11 @@ class IrParser:
     # relation, so a table with no CREATE has those columns, and a fetcher
     # hydrates it.
     required_relations: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # The primary key of each table a catalog declares, by lower-case name: its
+    # CREATE TABLE lists columns only, and the fetcher binds the key's
+    # Properties, but a column-less REFERENCES and a GROUP BY read the key
+    # here, as they read one declared in the SQL.
+    catalog_primary_keys: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     _global_symbols: dict[str, _Symbol] = field(default_factory=dict)
     _symbols: list[_Symbol] = field(default_factory=list)
     _query_scopes: dict[int, dict[str, _Symbol]] = field(default_factory=dict)
@@ -2503,8 +2508,8 @@ class IrParser:
 
     def _grouping_determined(self, grouping: set[ir.OutputColumn], relation: ir.RelationExpr) -> Callable[[ir.OutputColumn], bool]:
         """Whether its `grouping` columns determine a column of `relation`: one of those,
-        and every column of a table occurrence whose primary key, declared in
-        the SQL, they include (SQL's functional dependence on a key, which
+        and every column of a table occurrence whose declared primary key
+        they include (SQL's functional dependence on a key, which
         PostgreSQL and MySQL accept)."""
         occurrences: dict[ir.OutputColumn, ir.Alias] = {}
         pending: list[ir.RelationExpr] = [relation]
@@ -2528,7 +2533,7 @@ class IrParser:
                 grouped_names.setdefault(alias, set()).add(output.name.lower())
         for alias, names in grouped_names.items():
             symbol = next((symbol for symbol, named in self._named_relations.items() if named is alias.source), None)
-            key = None if symbol is None or symbol.role is not ir.RelationRole.TABLE or symbol.statement is None else _primary_key(symbol)
+            key = None if symbol is None else self._primary_key(symbol)
             if key and {name.lower() for name in key} <= names:
                 keyed.add(alias)
         return lambda column: column in grouping or occurrence(column)[0] in keyed
@@ -3114,7 +3119,7 @@ class IrParser:
             if target_names is None:
                 if reference.target.statement is None:
                     continue  # An undeclared table's primary key is unknown.
-                target_names = _primary_key(reference.target)
+                target_names = self._primary_key(reference.target)
                 if target_names is None:
                     self._diagnostics.append(Diagnostic(
                         diag.UNKNOWN_REFERENCED_COLUMN,
@@ -3146,6 +3151,12 @@ class IrParser:
                 (self._knowledge if trust == "enforced" else self._declarations).append(
                     ReferentialCoverage(columns=columns, referenced_columns=referenced)
                 )
+
+    def _primary_key(self, symbol: _Symbol) -> tuple[str, ...] | None:
+        """A declared table's primary key, from its SQL or the catalog alike."""
+        if symbol.role is not ir.RelationRole.TABLE or symbol.statement is None:
+            return None
+        return _declared_primary_key(symbol) or self.catalog_primary_keys.get(symbol.name.lower())
 
     def _columns_named(self, relation: ir.RelationExpr, names: Iterable[str]) -> tuple[ir.OutputColumn, ...] | None:
         names = tuple(names)
@@ -3732,7 +3743,7 @@ def _reference_target(reference: exp.Reference) -> tuple[exp.Table, tuple[str, .
     return target, None
 
 
-def _primary_key(symbol: _Symbol) -> tuple[str, ...] | None:
+def _declared_primary_key(symbol: _Symbol) -> tuple[str, ...] | None:
     assert symbol.statement is not None
     for definition in symbol.statement.this.find_all(exp.ColumnDef):
         if any(isinstance(constraint.args.get("kind"), exp.PrimaryKeyColumnConstraint) for constraint in definition.constraints):

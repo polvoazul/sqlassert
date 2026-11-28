@@ -14,7 +14,10 @@ into Properties over the final IR's own Output Columns, so the engine sees
 Properties only, never a name, a catalog row, or a connection: Knowledge for
 what the dialect enforces, Property Declarations for unenforced keys the
 caller trusts (`trust_unenforced_keys`), as `ir/convert.py` decides for keys
-written in SQL.
+written in SQL. The parser is still told each fetched table's primary key
+(`IrParser.catalog_primary_keys`): a column-less `REFERENCES` in the SQL pairs
+with it, and a GROUP BY that includes it determines the table's other columns,
+as for a key declared in SQL.
 """
 
 from __future__ import annotations
@@ -278,7 +281,10 @@ class _Hydration:
     def run(self) -> DatabaseHydration:
         while True:
             program = ParsedProgram((*self.declarations.values(), *self.ast.create_statements), self.ast.root_select)
-            conversion = IrParser(self.dialect, self.trust_unenforced_keys, self.required_relations).parse(program)
+            conversion = IrParser(
+                self.dialect, self.trust_unenforced_keys, self.required_relations,
+                catalog_primary_keys={key: table.primary_key for key, table in self.tables.items() if table.primary_key},
+            ).parse(program)
             pending = tuple(dict.fromkeys(
                 relation.name for relation in conversion.program.named_relations if self._is_external(relation)
             ))

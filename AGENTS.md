@@ -20,7 +20,8 @@ Whenever a connection would have helped (a table with no `CREATE`, an unknown
 column type, an ambiguous column), emit a warning Diagnostic saying what is
 missing and how to supply it, and treat the affected facts as unknown; never
 guess. With a connection (`analyze_database`), resolve it from the catalog. A
-connection may only add proofs, never change what the SQL alone proves.
+connection may only add proofs, never change what the SQL alone proves,
+and the same schema gives the same answer from the SQL or the catalog.
 
 ## Current, strict engines only
 
