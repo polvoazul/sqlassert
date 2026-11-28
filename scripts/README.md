@@ -62,11 +62,20 @@ within the checkout. Use `.` for the root. The audit compiles each checkout in
 place, so `dbt deps` installs packages into it; keep the clone otherwise clean.
 
 The audit never connects to a database server. It writes a placeholder
-profile for the project's `adapter` (default `duckdb`, or `snowflake`).
-DuckDB projects compile against an empty in-memory database, so introspective
-macros run but see no tables. Other adapters compile with `--no-introspect
---no-populate-cache`; a model that needs query results fails that project's
-compile. Set `ignore_tables` to relation names left out of the base-table counts: a
+profile for the project's `adapter` (default `duckdb`, or `snowflake`,
+`bigquery`, `postgres`), named after the project's `profile` or `audit` for a
+package that has none. DuckDB projects compile against an empty in-memory
+database, so introspective macros run but see no tables. Other adapters
+compile with `--no-introspect --no-populate-cache` through
+`dbt_offline.py`, which answers relation lookups with "does not exist" (so
+`is_incremental()` compiles the first build); a model that needs columns or
+query results fails that project's compile, so exclude it with
+`compile_args: [--exclude, <model>]`. `seed: true` (DuckDB only) runs
+`dbt seed` into a local database first, for a package's integration project
+whose models read their sources' columns at compile time; `package` names
+the package whose models and tests are counted, when it is not the compiled
+project. `audit-new-base.md` logs fixes for common failures and how to add
+a new repository. Set `ignore_tables` to relation names left out of the base-table counts: a
 table a model reads that nothing in the project defines or loads (say why in
 a YAML comment). Set `intermediate_tables` to fully qualified names of tables
 derived outside dbt. The audit still analyzes reads of these tables and counts

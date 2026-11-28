@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 from sqlglot import ErrorLevel, exp, parse
 from sqlglot.errors import SqlglotError
@@ -32,6 +33,9 @@ OFFLINE_PROFILES = {
     "duckdb": {"type": "duckdb", "path": ":memory:"},
     "snowflake": {"type": "snowflake", "account": "offline", "user": "offline", "password": "offline",
                   "database": "offline", "warehouse": "offline", "schema": "offline"},
+    "bigquery": {"type": "bigquery", "method": "oauth", "project": "offline", "dataset": "offline"},
+    "postgres": {"type": "postgres", "host": "offline", "user": "offline", "password": "offline",
+                 "port": 5432, "dbname": "offline", "schema": "offline"},
 }
 
 
@@ -45,8 +49,12 @@ def _untyped_shape(column):
     return found.group(1).upper() if found else type(expression).__name__
 
 
-def run_dbt(project, output, env, step, *options):
-    command = ["dbt", step, "--project-dir", str(project), "--profiles-dir", str(output),
+OFFLINE_DBT = Path(__file__).with_name("dbt_offline.py")
+
+
+def run_dbt(project, output, env, step, *options, offline=False):
+    dbt = [sys.executable, str(OFFLINE_DBT)] if offline else ["dbt"]
+    command = [*dbt, step, "--project-dir", str(project), "--profiles-dir", str(output),
                "--target", "audit", "--log-path", str(output / "logs"), *options]
     with (output / f"{step}.log").open("w") as log:
         result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=os.environ | env)
@@ -206,7 +214,10 @@ def load_base_facts(path, project, manifest, commit):
         if not node or node["resource_type"] not in {"seed", "source"}:
             raise ValueError(f"{path}: {node_id} is not a manifest seed or source")
         if node["resource_type"] == "seed":
-            if sha256((project / node["original_file_path"]).read_bytes()).hexdigest() != entry["sha256"]:
+            # A package's seed lives under the package's install path, not the compiled project.
+            root = project if node["package_name"] == manifest["metadata"].get("project_name") \
+                else project / "dbt_packages" / node["package_name"]
+            if sha256((root / node["original_file_path"]).read_bytes()).hexdigest() != entry["sha256"]:
                 raise ValueError(f"{path}: seed changed: {node_id}")
         if column_types := entry.get("column_types"):
             name = node["identifier"] if node["resource_type"] == "source" else node["alias"]
@@ -236,15 +247,29 @@ def compile_project(project, output, settings):
         # An empty local file named as the real warehouse's database, so relation
         # names match a catalog.json generated there; nothing else is in it.
         profile["path"] = str(output / f"{settings['database']}.duckdb")
-    (output / "profiles.yml").write_text(safe_dump({config["profile"]: {
+    elif settings.get("seed") and profile["type"] == "duckdb":
+        profile["path"] = str(output / "audit.duckdb")
+    # A package (no profile of its own) is compiled as a root project under a placeholder profile.
+    profile_name = config.get("profile") or "audit"
+    (output / "profiles.yml").write_text(safe_dump({profile_name: {
         "target": "audit", "outputs": {"audit": profile},
     }}))
     env = {name: str(value) for name, value in settings.get("env", {}).items()}
     if (project / "packages.yml").exists() or (project / "dependencies.yml").exists():
         run_dbt(project, output, env, "deps")
     offline = [] if profile["type"] == "duckdb" else ["--no-introspect", "--no-populate-cache"]
+    named = [] if config.get("profile") else ["--profile", profile_name]
+    if settings.get("seed"):
+        # Load the project's own seeds (a package's integration-test data) so models that
+        # read their sources' columns at compile time see the real ones, not an empty database.
+        run_dbt(project, output, env, "seed", "--target-path", str(output / "target"), *named)
+    if settings.get("run"):
+        # Build the selected models into the seeded database (a Fivetran package's *_tmp views,
+        # whose columns fill_staging_columns reads) so the compile sees their real columns.
+        run_dbt(project, output, env, "run", "--target-path", str(output / "target"), *named,
+                "--select", *settings["run"], *settings.get("compile_args", []))
     run_dbt(project, output, env, "compile", "--target-path", str(output / "target"),
-            *offline, *settings.get("compile_args", []))
+            *named, *offline, *settings.get("compile_args", []), offline=bool(offline))
     manifest = output / "target" / "manifest.json"
     metadata = json.loads(manifest.read_text())["metadata"]
     return {"manifest": str(manifest), "manifest_sha256": sha256(manifest.read_bytes()).hexdigest(),
@@ -255,7 +280,8 @@ def analyze_project(project, manifest_path, settings, base_facts=None, commit=No
     """Prove dbt tests and join cardinalities from a compiled manifest."""
     config = safe_load((project / "dbt_project.yml").read_text())
     manifest = json.loads(manifest_path.read_text())
-    nodes = [node for node in manifest["nodes"].values() if node["package_name"] == config["name"]]
+    package = settings.get("package", config["name"])
+    nodes = [node for node in manifest["nodes"].values() if node["package_name"] == package]
     models = [node for node in nodes if node["resource_type"] == "model"]
     test_ids = {node["unique_id"] for node in nodes if node["resource_type"] == "test"}
     analysis = _analysis(project, manifest_path, settings.get("trust_upstream_tests", True),

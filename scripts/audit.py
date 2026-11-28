@@ -152,9 +152,9 @@ def repository_steps(name, settings, sources):
         yield Step("compile", paths["compile"], {
             "commit": commit,
             "worktree": digest(git(repo, "diff", "HEAD").decode()),
-            "settings": {k: project_settings.get(k) for k in ("adapter", "database", "env", "compile_args")},
+            "settings": {k: project_settings.get(k) for k in ("adapter", "database", "env", "compile_args", "seed", "run")},
             "dbt": version("dbt-core"), "adapter": version(f"dbt-{adapter}"),
-            "code": code_digest(dbt.compile_project, dbt.run_dbt, dbt.OFFLINE_PROFILES),
+            "code": code_digest(dbt.compile_project, dbt.run_dbt, dbt.OFFLINE_PROFILES) + file_digest(dbt.OFFLINE_DBT),
         }, lambda project=project, output=output, s=project_settings: dbt.compile_project(project, output, s))
         compiled = read_fact(paths["compile"])
         if not compiled or compiled["status"] != "ok":
@@ -190,7 +190,7 @@ def repository_steps(name, settings, sources):
         yield Step("analyze", paths["analyze"], {
             "manifest": compiled["data"]["manifest_sha256"],
             "settings": {k: project_settings.get(k) for k in (
-                "trust_upstream_tests", "trust_warn_tests", "catalog", "ignore_tables", "intermediate_tables",
+                "trust_upstream_tests", "trust_warn_tests", "catalog", "ignore_tables", "intermediate_tables", "package",
             )},
             "base_facts": file_digest(base_facts) if base_facts else None,
             "extra_base_facts": file_digest(extra_base_facts) if extra_base_facts else None,
