@@ -40,10 +40,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install "mkdocs-material>=9.6"
-      - run: mkdocs build --strict
-        env:
-          NO_MKDOCS_2_WARNING: "1"
+      - run: pip install "zensical>=0.1.4"
+      - run: zensical build --strict
 
   # The dbt plugin (integrations/dbt) against this checkout's sqlassert, with
   # dbt-duckdb to compile its test project.

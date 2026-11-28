@@ -23,5 +23,5 @@ How to work on issues. The issues themselves are in [list.md](list.md).
   In [list.md](list.md), move its line to "Done" and add it to the "Done:" line.
 - If it changes what users see (a marker, Diagnostic code, CLI option or
   dialect fact), document it in the same commit, on the docs site
-  (`docs/site/`, built by `mkdocs build --strict`).
+  (`docs/site/`, built by `zensical build --strict`).
 - After pushing, update the local tracker (AGENTS.md, "Testing workflow").
