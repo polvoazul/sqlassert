@@ -39,7 +39,8 @@ Pass `dialect=` (a SQLGlot dialect name) to `analyze`, `analyze_database` and
   does (NULL passes a CHECK, and is outside every domain). They are trusted
   like keys: Knowledge where the database checks them, a Property
   Declaration under `trust_unenforced_keys` in Snowflake, BigQuery,
-  Redshift, Trino, Hive and Databricks / Spark. Any other CHECK is ignored
+  Redshift, Trino and Hive (Databricks / Spark enforce a Delta table's
+  CHECKs, though not its keys). Any other CHECK is ignored
   with an `ignored-check-constraint` warning. A CHECK read from a catalog
   means the same, in the form the engine stores it (PostgreSQL's
   `col = ANY (ARRAY[...])`, casts that keep a literal's value).

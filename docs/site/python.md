@@ -91,6 +91,7 @@ report = analyze_database(sql, PostgresKnowledgeFetcher(psycopg.connect(dsn)), d
 Warehouse keys are not enforced: catalog keys there are trusted as Property
 Declarations by default, and `trust_unenforced_keys=False` ignores them (see
 [Dialects](dialects.md)). Snowflake, BigQuery, Redshift and Trino have no
-CHECK constraints; Databricks's come from a Delta table's properties.
+CHECK constraints; Databricks's come from a Delta table's properties and,
+enforced by Delta, are Knowledge.
 `BigQueryKnowledgeFetcher` also takes the project and default dataset. Trino's catalog has no keys, so
 `TrinoKnowledgeFetcher` reports NOT NULLs only.

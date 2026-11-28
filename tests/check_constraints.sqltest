@@ -52,6 +52,13 @@ CREATE TABLE orders (id INTEGER, status STRING CHECK (status IN ('new', 'paid'))
 --~ unenforced-constraint "the check constraint ('status') of orders is not Knowledge, since bigquery does not enforce it"
 SELECT status FROM orders /**ASSERT ENUM(status IN ('new', 'paid'))**/  --~ UNKNOWN
 
+-- case: a_delta_check_is_knowledge
+-- Databricks enforces CHECKs (Delta tables), unlike its keys.
+-- trust_unenforced_keys: false
+-- dialect: databricks
+CREATE TABLE orders (id INT, status STRING, CONSTRAINT s CHECK (status IN ('new', 'paid')));
+SELECT status FROM orders /**ASSERT ENUM(status IN ('new', 'paid'))**/  --~ PROVED
+
 -- The forms an engine stores a CHECK in, which a catalog returns, read as
 -- the CHECK they came from: PostgreSQL's `= ANY (ARRAY[...])` for IN, casts
 -- that keep a literal's value, a VARCHAR compared as TEXT.

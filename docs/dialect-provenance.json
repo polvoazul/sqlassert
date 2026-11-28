@@ -135,6 +135,7 @@
     "zoned_timestamp_is_instant": {"doc": "https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/data-types", "read": "read 2026-11-08"}
   },
   "clickhouse": {
+    "check_constraints=enforced": {"engine": ["clickhouse 26.10.3.7"]},
     "empty_string_is_null=False": {"engine": ["clickhouse 26.10.3.7"]},
     "enum_members_only": {"engine": ["clickhouse 26.10.3.7"]},
     "injective_cast(Date->DateTime)": {"tentative": "from memory: comparing a date with this type compares the date's midnight"},
@@ -245,6 +246,7 @@
     "unscaled_decimal=False": {"engine": ["clickhouse 26.10.3.7"]}
   },
   "databricks": {
+    "check_constraints=enforced": {"doc": "https://docs.databricks.com/aws/en/tables/constraints", "read": "updated 2026-11-06"},
     "empty_string_is_null=False": {"doc": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-null-semantics", "read": "updated 2026-09-11"},
     "enum_members_only": {"doc": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-datatypes", "read": "cited 2026-11-08, not fetched"},
     "injective_cast(DATE->TIMESTAMP)": {"tentative": "from memory: comparing a date with this type compares the date's midnight"},
@@ -394,6 +396,7 @@
     "zoned_timestamp_is_instant": {"doc": "https://docs.databricks.com/aws/en/sql/language-manual/data-types/timestamp-type", "read": "read 2026-11-08"}
   },
   "duckdb": {
+    "check_constraints=enforced": {"engine": ["duckdb 2.0.1"]},
     "checked_sum": {"engine": ["duckdb 2.0.0"]},
     "empty_string_is_null=False": {"engine": ["duckdb 2.0.0"]},
     "enum_members_only": {"engine": ["duckdb 2.0.0"]},
@@ -659,6 +662,7 @@
     "unscaled_decimal=False": {"doc": "https://cwiki.apache.org/confluence/display/Hive/LanguageManual+Types", "read": "cited 2026-11-08, not fetched"}
   },
   "mysql": {
+    "check_constraints=enforced": {"engine": ["mysql 8.4.13"]},
     "checked_sum": {"engine": ["mysql 8.4.13"]},
     "empty_string_is_null=False": {"engine": ["mysql 8.4.13", "mysql 9.7.4"]},
     "enum_members_only": {"engine": ["mysql 8.4.13", "mysql 9.7.4"]},
@@ -772,6 +776,7 @@
     "zoned_timestamp_is_instant": {"engine": ["mysql 8.4.13", "mysql 9.7.4"]}
   },
   "oracle": {
+    "check_constraints=enforced": {"doc": "https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/constraint.html", "read": "Oracle AI Database 26, G57157-09"},
     "empty_string_is_null=True": {"doc": "https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Nulls.html", "read": "Oracle AI Database 26, G57157-09"},
     "enum_members_only": {"doc": "https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Data-Types.html", "read": "Oracle AI Database 26, cited 2026-11-08, not fetched"},
     "foreign_keys=enforced": {"doc": "https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/constraint.html", "read": "Oracle AI Database 26, G57157-09"},
@@ -861,6 +866,7 @@
     "unscaled_decimal=False": {"doc": "https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Data-Types.html", "read": "Oracle AI Database 26, cited 2026-11-08, not fetched"}
   },
   "postgres": {
+    "check_constraints=enforced": {"engine": ["postgres 18.6"]},
     "checked_sum": {"engine": ["postgres 18.6"]},
     "empty_string_is_null=False": {"engine": ["postgres 16.15", "postgres 17.11", "postgres 18.6"]},
     "enum_members_only": {"undefined": ["postgres 16.15", "postgres 17.11", "postgres 18.6"]},
@@ -1278,6 +1284,7 @@
     "unscaled_decimal=False": {"doc": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types", "read": "cited 2026-11-08, not fetched"}
   },
   "spark": {
+    "check_constraints=enforced": {"tentative": "from memory: only a Delta table (or a DSv2 table that supports constraints) declares a CHECK, and Delta rejects a write that violates it"},
     "checked_sum": {"engine": ["spark 4.3.0"]},
     "empty_string_is_null=False": {"doc": "https://spark.apache.org/docs/latest/sql-ref-null-semantics.html", "read": "Spark 4.3.0"},
     "enum_members_only": {"doc": "https://spark.apache.org/docs/latest/sql-ref-datatypes.html", "read": "Spark 4.3.0, cited 2026-11-08, not fetched"},
@@ -1413,6 +1420,7 @@
     "zoned_timestamp_is_instant": {"doc": "https://spark.apache.org/docs/latest/sql-ref-datatypes.html", "read": "read 2026-11-08"}
   },
   "sqlite": {
+    "check_constraints=enforced": {"engine": ["sqlite 3.50.4"]},
     "empty_string_is_null=False": {"engine": ["sqlite 3.50.4"]},
     "enum_members_only": {"undefined": ["sqlite 3.50.4"]},
     "literal_type(decimal)=real": {"engine": ["sqlite 3.50.4"]},

@@ -132,10 +132,9 @@ def test_databricks_reads_delta_check_constraints_from_table_properties():
     found = DatabricksKnowledgeFetcher(_Connection(answers)).fetch_relation_metadata(("customers", "orders"))
 
     assert (found["customers"].checks, found["orders"].checks) == (("email IN ('a@x.io', 'b@x.io')",), ())
-    # Trusted as Databricks CHECKs written in SQL are: a Property Declaration by default.
+    # Delta enforces its CHECKs: Knowledge, with or without trust.
     sql = "SELECT email FROM customers /**ASSERT ENUM(email IN ('a@x.io', 'b@x.io'))**/"
-    assert _outcomes(DatabricksKnowledgeFetcher(_Connection(answers)), "databricks", trust=True, sql=sql) == [Outcome.PROVED]
-    assert _outcomes(DatabricksKnowledgeFetcher(_Connection(answers)), "databricks", sql=sql) == [Outcome.UNKNOWN]
+    assert _outcomes(DatabricksKnowledgeFetcher(_Connection(answers)), "databricks", sql=sql) == [Outcome.PROVED]
     # Unreadable properties lose the CHECKs only.
     unreadable = DatabricksKnowledgeFetcher(_Connection([answers[0], *_standard("main", "shop")])).fetch_relation_metadata(("customers",))
     assert unreadable["customers"].checks == () and unreadable["customers"].primary_key == ("id",)

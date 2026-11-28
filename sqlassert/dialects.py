@@ -205,8 +205,9 @@ _SPARK = DialectSemantics(
     subscript_strict=True,
     unique_keys="rely",
     foreign_keys="rely",
-    # Delta tables check them, other tables cannot declare them.
-    check_constraints="unenforced",
+    # CHECKs are enforced (the default): only Delta tables declare one, and
+    # Delta rejects a write that violates it and checks existing rows before
+    # `ALTER TABLE ... ADD CONSTRAINT` adds one (docs/dialect-provenance.json).
     set_operations_all=True,
     # Tentative. Not SHA2: `sha2(x, n)` is NULL for an unsupported `n`.
     # Not `concat`, `||` or `reverse` of arrays (arrays), nor `datediff`

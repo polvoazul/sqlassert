@@ -831,6 +831,15 @@ def _flag_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
         for engine in sorted(meaning.foreign_key_engines or ()):
             check = _foreign_key_check(dialect, ", FOREIGN KEY (pid) REFERENCES sqlassert_probe_parent (id)", f" ENGINE = {engine}")
             yield Fact(f"foreign_key_engines:{engine}", f"drop {engine!r} from foreign_key_engines", (check,))
+    if meaning.check_constraints == "enforced":
+        table = "sqlassert_probe_check"
+        check = Check(
+            _query(f"SELECT CASE WHEN count(*) = 0 THEN 1 ELSE 0 END FROM {table} WHERE a NOT IN (1, 2)", dialect), "true",
+            setup=(_table(dialect, table, "a INT, CONSTRAINT sqlassert_probe_ck CHECK (a IN (1, 2))"), f"INSERT INTO {table} (a) VALUES (1)"),
+            attempts=(f"INSERT INTO {table} (a) VALUES (3)", f"INSERT INTO {table} (a) VALUES (2), (0)", f"UPDATE {table} SET a = 3"),
+            tables=(table,),
+        )
+        yield Fact("check_constraints=enforced", "check_constraints='unenforced'", (check,))
     # An ENUM holds only its members (as the dialect stores them), whatever is inserted.
     table = "sqlassert_probe_enum"
     stored = "'x', 'y'" if meaning.enum_strips_trailing_spaces else "'x', 'y '"

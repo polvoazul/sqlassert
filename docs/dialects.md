@@ -92,6 +92,7 @@ before dialects were listed; see "Not done").
 | `xs[i]` NULL for a NULL `xs` (`subscript_strict`) | yes | yes | no (no subscripts) | no | no | Spark yes; Databricks no | no | yes |
 | primary / unique keys | enforced | enforced | enforced | `RELY` | unenforced | `RELY` | unenforced | none (unenforced) |
 | foreign keys | enforced | enforced | enforced (InnoDB, NDB; not inline) | `RELY` | unenforced | `RELY` | unenforced | none (unenforced) |
+| CHECK constraints (`check_constraints`) | enforced | enforced | enforced | none (unenforced) | none (unenforced) | enforced (Delta) | none (unenforced) | none (unenforced) |
 | `EXCEPT ALL`, `INTERSECT ALL` (`set_operations_all`) | yes | yes | yes (8.0.31) | no | no | yes | no | yes |
 | VALUES column of literals (`values_types`) | string, integer, bigint, decimal | string, integer, bigint (no decimal: an unscaled NUMERIC) | string, bigint for every integer, decimal (`ROW(...)` rows not lowered) | none (not certified) | none (no VALUES) | Spark string, int, bigint, decimal (engine); Databricks the same from memory | none (no column list) | string, integer, bigint, decimal |
 
@@ -240,11 +241,14 @@ added by `ALTER TABLE ... NOT VALID`, a MySQL column-level `REFERENCES`
 `default_storage_engine` decides, and may be MyISAM).
 
 CHECK constraints follow the same rule (`check_constraints`). DuckDB,
-PostgreSQL, SQLite, MySQL 8.4, Oracle and ClickHouse check them. Snowflake,
-BigQuery, Redshift and Trino have none, so one in the SQL describes a table
-another engine holds; Hive's and Spark's are not taken as checked (Databricks
-checks them only on Delta tables). A CHECK has no `RELY`. A PostgreSQL CHECK
-added `NOT VALID` is not Knowledge either.
+PostgreSQL, SQLite, MySQL 8.4, Oracle, ClickHouse, Databricks and Spark
+check them: only a Delta table declares a CHECK in Databricks and Spark, and
+Delta rejects a write that violates one and checks existing rows before
+`ALTER TABLE ... ADD CONSTRAINT` adds one (their keys stay informational).
+Snowflake, BigQuery, Redshift and Trino have none, so one in the SQL
+describes a table another engine holds; Hive's are not taken as checked. A
+CHECK has no `RELY`. A PostgreSQL CHECK added `NOT VALID` is not Knowledge
+either.
 
 ## Catalog fetchers
 
@@ -294,8 +298,9 @@ the hooks whose standard view is missing or incomplete there:
   single-column ones are read.
 - Databricks: the standard views, with `?` parameters. A Delta table's
   CHECKs come from its `SHOW TBLPROPERTIES` (`delta.constraints.<name>`),
-  since Unity Catalog's `CHECK_CONSTRAINTS` is reserved and empty; one table
-  whose properties cannot be read keeps its other facts. Unprobed.
+  since Unity Catalog's `CHECK_CONSTRAINTS` is reserved and empty; Delta
+  enforces them. One table whose properties cannot be read keeps its other
+  facts. Unprobed.
 - Trino: each catalog's own `catalog.information_schema`, with `?`
   parameters; a name may be qualified by any catalog. It has no constraint
   views, and does not surface keys a connector's source enforces, so it
