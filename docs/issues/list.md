@@ -28,6 +28,7 @@ One line per issue; how to work on them is in [README.md](README.md). Issues 11 
 - [68. Name suggestion types by what they mean to the user](0068-name-suggestion-types-by-severity.md) — not planned (P4: a hazard reads softer than it is)
 - [76. ASOF JOIN](0076-asof-join.md) — not planned (P4: at most one match per left row; one join in a client audit)
 - [77. Range joins against small constant tables](0077-range-joins-against-constant-tables.md) — not planned (P4: needs row-count and non-overlap facts; 12 joins in a client audit)
+- [78. Read casts that keep a literal's value in CHECK constraints](0078-read-casts-that-keep-a-literals-value-in-check-constraints.md) — not planned (P4: `'2020-01-01'::date` in a catalog CHECK loses its ENUM; accept casts generally)
 - [73. Pending lowering and classification decisions](0073-pending-lowering-and-classification-decisions.md) — open (P3, needs decisions: QUALIFY and windows, VALUES, computed types, table functions, set operations, join keys, Unproved Join Reason)
 - [46. Certify dialect facts against real engines](0046-certify-dialect-facts.md) — open (probes, runner and provenance done; DuckDB, SQLite, Postgres, MySQL, ClickHouse, Trino certified; Spark 4.3 partly: CAST and zoned-timestamp probes left)
 
@@ -58,6 +59,8 @@ Priorities:
   a hazard is; rename the types by severity).
 - **P4, not planned:** #76 (ASOF JOIN: at most one match per left row) and
   #77 (range joins against small constant tables: row-count and non-overlap facts).
+- **P4, not planned:** #78 (CHECK constraints: accept any cast that keeps a
+  literal's value, e.g. `'2020-01-01'::date`, not only text, integer and NUMERIC).
 - **P4, not planned:** #51-54 (validate Snowflake, BigQuery, Databricks and
   Redshift against a real engine; needs warehouse credentials).
 
