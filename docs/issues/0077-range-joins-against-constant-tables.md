@@ -2,7 +2,7 @@
 
 - **State:** not planned
 - **Priority:** P4 (not planned): Arguably by design, and needs new facts (row counts, non-overlapping ranges); 12 joins in one audited project.
-- **Theme:** properties
+- **Theme:** lowering
 - **Labels:** P4, join-cardinality, properties
 - **Created:** 2026-11-28
 - **Source:** a client dbt audit (12 joins UNKNOWN as unconstrained)
