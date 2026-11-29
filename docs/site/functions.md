@@ -10,150 +10,150 @@ such function). A cell ends in `e` where every fact of the function was probed o
 
 | Function | DuckDB | Postgres | MySQL | Snowflake | BigQuery | Redshift | Databricks | Spark | Hive | SQLite | ClickHouse | Oracle | Trino |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `%` (Mod) | unmodelled (division) `e` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `e` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` |
-| `&` (BitwiseAnd) | common `e` | common `t` | BIGINT UNSIGNED `t` | common `t` | common `t` | common `t` | common `t` | common `t` | common `t` | unmodelled (storage class) `e` | common `t` | common `t` | common `t` |
-| `*` (Mul) | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` |
-| `+` (Add) | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` |
-| `-` (Sub) | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` |
-| `/` (Div) | unmodelled (division) `e` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `e` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` |
-| `//` (IntDiv) | unmodelled (division) `e` | — | unmodelled (division) `t` | — | unmodelled (division) `t` | — | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | — | — | — | — |
-| `<` (LT) | BOOLEAN `e` | BOOLEAN `t` | BIGINT `t` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `t` | BOOLEAN `t` | BOOLEAN `t` |
-| `<<` (BitwiseLeftShift) | = arg 0 `e` | = arg 0 `t` | BIGINT UNSIGNED `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | unmodelled (storage class) `e` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` |
-| `<=` (LTE) | BOOLEAN `e` | BOOLEAN `t` | BIGINT `t` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `t` | BOOLEAN `t` | BOOLEAN `t` |
-| `<>` (NEQ) | BOOLEAN `e` | BOOLEAN `t` | BIGINT `t` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `t` | BOOLEAN `t` | BOOLEAN `t` |
-| `>` (GT) | BOOLEAN `e` | BOOLEAN `t` | BIGINT `t` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `t` | BOOLEAN `t` | BOOLEAN `t` |
-| `>=` (GTE) | BOOLEAN `e` | BOOLEAN `t` | BIGINT `t` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `t` | BOOLEAN `t` | BOOLEAN `t` |
-| `>>` (BitwiseRightShift) | = arg 0 `e` | = arg 0 `t` | BIGINT UNSIGNED `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | unmodelled (storage class) `e` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` |
-| `[]` (Bracket) | unmodelled (element type) `e` | unmodelled (element type) `t` | — | unmodelled (element type) | unmodelled (element type) | unmodelled (element type) | unmodelled (element type) | unmodelled (element type) `t` | unmodelled (element type) | — | unmodelled (element type) | — | unmodelled (element type) `t` |
-| `^` (BitwiseXor) | common `e` | common `t` | BIGINT UNSIGNED `t` | common `t` | common `t` | — | common `t` | common `t` | common `t` | unmodelled (storage class) `e` | common `t` | common `t` | common `t` |
-| `abs` (Abs) | = arg 0 `e` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | unmodelled (storage class) `e` | unmodelled (finer than family) `t` | = arg 0 `t` | = arg 0 `t` |
-| `acos` (Acos) | DOUBLE `e` | DOUBLE PRECISION `t` | DOUBLE `t` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Float64 `t` | = arg 0 `t` | DOUBLE `t` |
+| `%` (Mod) | unmodelled (division) `e` | unmodelled (division) `e` | unmodelled (division) `e` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `e` | unmodelled (division) `t` | unmodelled (division) `e` | unmodelled (division) `e` | unmodelled (division) `t` | unmodelled (division) `e` |
+| `&` (BitwiseAnd) | common `e` | common `e` | BIGINT UNSIGNED `e` | common `t` | common `t` | common `t` | common `t` | common `e` | common `t` | unmodelled (storage class) `e` | common `e` | common `t` | common `e` |
+| `*` (Mul) | by arg 0 `e` | by arg 0 `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | by arg 0 `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `e` |
+| `+` (Add) | by arg 0 `e` | by arg 0 `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | by arg 0 `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `e` |
+| `-` (Sub) | by arg 0 `e` | by arg 0 `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | by arg 0 `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `e` |
+| `/` (Div) | unmodelled (division) `e` | unmodelled (division) `e` | unmodelled (division) `e` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `t` | unmodelled (division) `e` | unmodelled (division) `t` | unmodelled (division) `e` | unmodelled (division) `e` | unmodelled (division) `t` | unmodelled (division) `e` |
+| `//` (IntDiv) | unmodelled (division) `e` | — | unmodelled (division) `e` | — | unmodelled (division) `t` | — | unmodelled (division) `t` | unmodelled (division) `e` | unmodelled (division) `t` | — | — | — | — |
+| `<` (LT) | BOOLEAN `e` | BOOLEAN `e` | BIGINT `e` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `e` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `e` | BOOLEAN `t` | BOOLEAN `e` |
+| `<<` (BitwiseLeftShift) | = arg 0 `e` | = arg 0 `e` | BIGINT UNSIGNED `e` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | unmodelled (storage class) `e` | = arg 0 `e` | = arg 0 `t` | = arg 0 `e` |
+| `<=` (LTE) | BOOLEAN `e` | BOOLEAN `e` | BIGINT `e` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `e` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `e` | BOOLEAN `t` | BOOLEAN `e` |
+| `<>` (NEQ) | BOOLEAN `e` | BOOLEAN `e` | BIGINT `e` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `e` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `e` | BOOLEAN `t` | BOOLEAN `e` |
+| `>` (GT) | BOOLEAN `e` | BOOLEAN `e` | BIGINT `e` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `e` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `e` | BOOLEAN `t` | BOOLEAN `e` |
+| `>=` (GTE) | BOOLEAN `e` | BOOLEAN `e` | BIGINT `e` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `e` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `e` | BOOLEAN `t` | BOOLEAN `e` |
+| `>>` (BitwiseRightShift) | = arg 0 `e` | = arg 0 `e` | BIGINT UNSIGNED `e` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | unmodelled (storage class) `e` | = arg 0 `e` | = arg 0 `t` | = arg 0 `e` |
+| `[]` (Bracket) | unmodelled (element type) `e` | unmodelled (element type) `e` | — | unmodelled (element type) | unmodelled (element type) | unmodelled (element type) | unmodelled (element type) | unmodelled (element type) `e` | unmodelled (element type) | — | unmodelled (element type) | — | unmodelled (element type) `e` |
+| `^` (BitwiseXor) | common `e` | common `e` | BIGINT UNSIGNED `e` | common `t` | common `t` | — | common `t` | common `e` | common `t` | unmodelled (storage class) `e` | common `e` | common `t` | common `e` |
+| `abs` (Abs) | = arg 0 `e` | = arg 0 `e` | = arg 0 `e` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | unmodelled (storage class) `e` | unmodelled (finer than family) `e` | = arg 0 `t` | = arg 0 `e` |
+| `acos` (Acos) | DOUBLE `e` | DOUBLE PRECISION `e` | DOUBLE `e` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Float64 `e` | = arg 0 `t` | DOUBLE `e` |
 | `array` (Array) | unmodelled (composite) | unmodelled (composite) | — | unmodelled (composite) | unmodelled (composite) | unmodelled (composite) | unmodelled (composite) | unmodelled (composite) | unmodelled (composite) | unmodelled (storage class) | unmodelled (composite) | unmodelled (composite) | unmodelled (composite) |
-| `array_length` (ArraySize) | BIGINT `e` | INTEGER `t` | — | NUMBER `t` | INT64 `t` | — | INT `t` | INT `t` | INT `t` | unmodelled (storage class) | UInt64 `t` | — | BIGINT `t` |
-| `array_to_string` (ArrayToString) | VARCHAR `e` | TEXT `t` | — | VARCHAR `t` | STRING `t` | — | STRING `t` | STRING `t` | — | unmodelled (storage class) | String `t` | — | VARCHAR `t` |
-| `ascii` (Ascii) | INTEGER `e` | INTEGER `t` | INT `t` | NUMBER `t` | INT64 `t` | INTEGER `t` | INT `t` | INT `t` | INT `t` | unmodelled (storage class) | Int32 `t` | NUMBER `t` | — |
-| `asin` (Asin) | DOUBLE `e` | DOUBLE PRECISION `t` | DOUBLE `t` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Float64 `t` | = arg 0 `t` | DOUBLE `t` |
-| `atan` (Atan) | DOUBLE `e` | DOUBLE PRECISION `t` | DOUBLE `t` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Float64 `t` | = arg 0 `t` | DOUBLE `t` |
-| `atan2` (Atan2) | DOUBLE `e` | DOUBLE PRECISION `t` | DOUBLE `t` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Float64 `t` | = arg 0 `t` | DOUBLE `t` |
-| `BETWEEN` (Between) | BOOLEAN `e` | BOOLEAN `t` | BIGINT `t` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `t` | BOOLEAN `t` | BOOLEAN `t` |
-| `bit_length` (BitLength) | BIGINT `e` | INTEGER `t` | INT `t` | NUMBER `t` | — | — | INT `t` | INT `t` | — | unmodelled (storage class) | — | — | — |
-| `CAST` (Cast) | target `e` | target `t` | target `t` | target `t` | target `t` | target `t` | target `t` | — | — | target `e` | target `t` | target `t` | target `t` |
-| `ceil` (Ceil) | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | unmodelled (storage class) `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` |
-| `chr` (Chr) | VARCHAR `e` | TEXT `t` | — | VARCHAR `t` | STRING `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | String `t` | VARCHAR2 `t` | VARCHAR `t` |
-| `concat` (Concat) | unmodelled (overloaded) `e` | TEXT `t` | unmodelled (keeps argument parameters) `t` | by arg 0 `t` | = arg 0 `t` | VARCHAR `t` | unmodelled (overloaded) `t` | unmodelled (overloaded) `t` | unmodelled (overloaded) `t` | unmodelled (storage class) | String `t` | = arg 0 `t` | VARCHAR `t` |
-| `concat_ws` (ConcatWs) | VARCHAR `e` | TEXT `t` | unmodelled (keeps argument parameters) `t` | VARCHAR `t` | — | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) `e` | String `t` | VARCHAR2 `t` | VARCHAR `t` |
-| `contains` (Contains) | BOOLEAN `e` | — | — | BOOLEAN `t` | — | — | BOOLEAN `t` | BOOLEAN `t` | — | unmodelled (storage class) | — | — | — |
-| `cos` (Cos) | DOUBLE `e` | DOUBLE PRECISION `t` | DOUBLE `t` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Float64 `t` | = arg 0 `t` | DOUBLE `t` |
-| `current_date` (CurrentDate) | DATE `e` | DATE `t` | DATE `t` | DATE `t` | DATE `t` | DATE `t` | DATE `t` | DATE `t` | DATE `t` | unmodelled (storage class) | Date `t` | DATE `t` | DATE `t` |
-| `current_time` (CurrentTime) | TIME WITH TIME ZONE `e` | TIME WITH TIME ZONE `t` | TIME `t` | — | TIME `t` | TIME WITH TIME ZONE `t` | — | — | — | unmodelled (storage class) | — | — | TIME WITH TIME ZONE `t` |
-| `current_timestamp` (CurrentTimestamp) | TIMESTAMP WITH TIME ZONE `e` | TIMESTAMP WITH TIME ZONE `t` | DATETIME `t` | TIMESTAMP_LTZ `t` | TIMESTAMP `t` | TIMESTAMP WITH TIME ZONE `t` | TIMESTAMP `t` | TIMESTAMP `t` | TIMESTAMP `t` | unmodelled (storage class) | — | TIMESTAMP WITH TIME ZONE `t` | TIMESTAMP WITH TIME ZONE `t` |
-| `date` (Date) | DATE `e` | DATE `t` | — | — | DATE `t` | DATE `t` | — | — | DATE `t` | unmodelled (storage class) | Date `t` | — | DATE `t` |
-| `date` (TsOrDsToDate) | — | — | DATE `t` | — | — | — | DATE `t` | DATE `t` | DATE `t` | — | — | — | — |
-| `date_add` (DateAdd) | by arg 0 `e` | TIMESTAMP WITH TIME ZONE `t` | unmodelled (depends on literal) | = arg 0 `t` | = arg 0 `t` | — | — | — | — | unmodelled (storage class) | = arg 0 `t` | — | — |
-| `date_add` (TsOrDsAdd) | — | — | — | — | — | — | DATE `t` | DATE `t` | DATE `t` | unmodelled (storage class) | — | — | — |
-| `date_from_parts` (DateFromParts) | DATE `e` | — | — | DATE `t` | DATE `t` | — | — | — | — | unmodelled (storage class) | Date `t` | — | — |
+| `array_length` (ArraySize) | BIGINT `e` | INTEGER `e` | — | NUMBER `t` | INT64 `t` | — | INT `t` | INT `e` | INT `t` | unmodelled (storage class) | UInt64 `e` | — | BIGINT `e` |
+| `array_to_string` (ArrayToString) | VARCHAR `e` | TEXT `e` | — | VARCHAR `t` | STRING `t` | — | STRING `t` | STRING `e` | — | unmodelled (storage class) | String `e` | — | VARCHAR `e` |
+| `ascii` (Ascii) | INTEGER `e` | INTEGER `e` | INT `e` | NUMBER `t` | INT64 `t` | INTEGER `t` | INT `t` | INT `e` | INT `t` | unmodelled (storage class) | Int32 `e` | NUMBER `t` | — |
+| `asin` (Asin) | DOUBLE `e` | DOUBLE PRECISION `e` | DOUBLE `e` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Float64 `e` | = arg 0 `t` | DOUBLE `e` |
+| `atan` (Atan) | DOUBLE `e` | DOUBLE PRECISION `e` | DOUBLE `e` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Float64 `e` | = arg 0 `t` | DOUBLE `e` |
+| `atan2` (Atan2) | DOUBLE `e` | DOUBLE PRECISION `e` | DOUBLE `e` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Float64 `e` | = arg 0 `t` | DOUBLE `e` |
+| `BETWEEN` (Between) | BOOLEAN `e` | BOOLEAN `e` | BIGINT `e` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `e` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `e` | BOOLEAN `t` | BOOLEAN `e` |
+| `bit_length` (BitLength) | BIGINT `e` | INTEGER `e` | INT `e` | NUMBER `t` | — | — | INT `t` | INT `e` | — | unmodelled (storage class) | — | — | — |
+| `CAST` (Cast) | target `e` | target `e` | target `e` | target `t` | target `t` | target `t` | target `t` | — | — | target `e` | target `e` | target `t` | target `e` |
+| `ceil` (Ceil) | by arg 0 `e` | by arg 0 `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | unmodelled (storage class) `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `e` |
+| `chr` (Chr) | VARCHAR `e` | TEXT `e` | — | VARCHAR `t` | STRING `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | String `e` | VARCHAR2 `t` | VARCHAR `e` |
+| `concat` (Concat) | unmodelled (overloaded) `e` | TEXT `e` | unmodelled (keeps argument parameters) `e` | by arg 0 `t` | = arg 0 `t` | VARCHAR `t` | unmodelled (overloaded) `t` | unmodelled (overloaded) `e` | unmodelled (overloaded) `t` | unmodelled (storage class) | String `e` | = arg 0 `t` | VARCHAR `e` |
+| `concat_ws` (ConcatWs) | VARCHAR `e` | TEXT `e` | unmodelled (keeps argument parameters) `e` | VARCHAR `t` | — | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) `e` | String `e` | VARCHAR2 `t` | VARCHAR `e` |
+| `contains` (Contains) | BOOLEAN `e` | — | — | BOOLEAN `t` | — | — | BOOLEAN `t` | BOOLEAN `e` | — | unmodelled (storage class) | — | — | — |
+| `cos` (Cos) | DOUBLE `e` | DOUBLE PRECISION `e` | DOUBLE `e` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Float64 `e` | = arg 0 `t` | DOUBLE `e` |
+| `current_date` (CurrentDate) | DATE `e` | DATE `e` | DATE `e` | DATE `t` | DATE `t` | DATE `t` | DATE `t` | DATE `e` | DATE `t` | unmodelled (storage class) | Date `e` | DATE `t` | DATE `e` |
+| `current_time` (CurrentTime) | TIME WITH TIME ZONE `e` | TIME WITH TIME ZONE `e` | TIME `e` | — | TIME `t` | TIME WITH TIME ZONE `t` | — | — | — | unmodelled (storage class) | — | — | TIME WITH TIME ZONE `e` |
+| `current_timestamp` (CurrentTimestamp) | TIMESTAMP WITH TIME ZONE `e` | TIMESTAMP WITH TIME ZONE `e` | DATETIME `e` | TIMESTAMP_LTZ `t` | TIMESTAMP `t` | TIMESTAMP WITH TIME ZONE `t` | TIMESTAMP `t` | TIMESTAMP `e` | TIMESTAMP `t` | unmodelled (storage class) | — | TIMESTAMP WITH TIME ZONE `t` | TIMESTAMP WITH TIME ZONE `e` |
+| `date` (Date) | DATE `e` | DATE `e` | — | — | DATE `t` | DATE `t` | — | — | DATE `t` | unmodelled (storage class) | Date `e` | — | DATE `e` |
+| `date` (TsOrDsToDate) | — | — | DATE `e` | — | — | — | DATE `t` | DATE `e` | DATE `t` | — | — | — | — |
+| `date_add` (DateAdd) | by arg 0 `e` | by arg 0 `e` | unmodelled (depends on literal) | = arg 0 `t` | = arg 0 `t` | — | — | — | — | unmodelled (storage class) | = arg 0 `e` | — | — |
+| `date_add` (TsOrDsAdd) | — | — | — | — | — | — | DATE `t` | DATE `e` | DATE `t` | unmodelled (storage class) | — | — | — |
+| `date_from_parts` (DateFromParts) | DATE `e` | — | — | DATE `t` | DATE `t` | — | — | — | — | unmodelled (storage class) | Date `e` | — | — |
 | `date_part` (Anonymous:date_part) | unmodelled (depends on literal) | — | — | — | — | — | unmodelled (depends on literal) | unmodelled (depends on literal) | — | unmodelled (storage class) | — | — | — |
 | `date_sub` (DateSub) | — | — | unmodelled (depends on literal) | — | = arg 0 `t` | — | — | — | — | unmodelled (storage class) | — | — | — |
-| `date_trunc` (DateTrunc) | — | — | — | — | = arg 0 `t` | — | DATE `t` | DATE `t` | — | unmodelled (storage class) | unmodelled (depends on literal) | DATE `t` | — |
-| `datediff` (DateDiff) | BIGINT `e` | — | INT `t` | NUMBER `t` | INT64 `t` | — | unmodelled (overloaded) | unmodelled (overloaded) | INT `t` | unmodelled (storage class) | Int64 `t` | — | BIGINT `t` |
-| `day` (Day) | BIGINT `e` | — | INT `t` | NUMBER `t` | — | — | INT `t` | INT `t` | INT `t` | unmodelled (storage class) | UInt8 `t` | — | BIGINT `t` |
-| `day_of_week` (DayOfWeek) | BIGINT `e` | — | INT `t` | NUMBER `t` | — | — | INT `t` | INT `t` | INT `t` | unmodelled (storage class) | UInt8 `t` | — | BIGINT `t` |
-| `day_of_year` (DayOfYear) | BIGINT `e` | — | INT `t` | NUMBER `t` | — | — | INT `t` | INT `t` | — | unmodelled (storage class) | UInt16 `t` | — | BIGINT `t` |
-| `dayname` (Dayname) | VARCHAR `e` | — | VARCHAR `t` | VARCHAR `t` | — | — | STRING `t` | STRING `t` | — | unmodelled (storage class) | String `t` | — | — |
+| `date_trunc` (DateTrunc) | — | — | — | — | = arg 0 `t` | — | DATE `t` | DATE `e` | — | unmodelled (storage class) | unmodelled (depends on literal) | DATE `t` | — |
+| `datediff` (DateDiff) | BIGINT `e` | — | INT `e` | NUMBER `t` | INT64 `t` | — | unmodelled (overloaded) | unmodelled (overloaded) | INT `t` | unmodelled (storage class) | Int64 `e` | — | BIGINT `e` |
+| `day` (Day) | BIGINT `e` | — | INT `e` | NUMBER `t` | — | — | INT `t` | INT `e` | INT `t` | unmodelled (storage class) | UInt8 `e` | — | BIGINT `e` |
+| `day_of_week` (DayOfWeek) | BIGINT `e` | — | INT `e` | NUMBER `t` | — | — | INT `t` | INT `e` | INT `t` | unmodelled (storage class) | UInt8 `e` | — | BIGINT `e` |
+| `day_of_year` (DayOfYear) | BIGINT `e` | — | INT `e` | NUMBER `t` | — | — | INT `t` | INT `e` | — | unmodelled (storage class) | UInt16 `e` | — | BIGINT `e` |
+| `dayname` (Dayname) | VARCHAR `e` | — | VARCHAR `e` | VARCHAR `t` | — | — | STRING `t` | STRING `e` | — | unmodelled (storage class) | String `e` | — | — |
 | `dayofweek_iso` (DayOfWeekIso) | BIGINT `e` | — | — | NUMBER `t` | — | — | — | — | — | unmodelled (storage class) | — | — | — |
-| `ends_with` (EndsWith) | BOOLEAN `e` | — | — | BOOLEAN `t` | BOOL `t` | — | BOOLEAN `t` | BOOLEAN `t` | — | unmodelled (storage class) | UInt8 `t` | — | — |
-| `exp` (Exp) | DOUBLE `e` | by arg 0 `t` | DOUBLE `t` | FLOAT `t` | by arg 0 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Float64 `t` | = arg 0 `t` | DOUBLE `t` |
-| `extract` (Extract) | by this `e` | NUMERIC `t` | BIGINT `t` | NUMBER `t` | INT64 `t` | NUMERIC `t` | by this `t` | by this `t` | INT `t` | unmodelled (storage class) | Int64 `t` | NUMBER `t` | BIGINT `t` |
-| `floor` (Floor) | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | unmodelled (storage class) `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` |
-| `format` (Format) | VARCHAR `e` | TEXT `t` | — | — | STRING `t` | — | — | — | — | unmodelled (storage class) | String `t` | — | VARCHAR `t` |
-| `greatest` (Greatest) | common `e` | common `t` | common `t` | common | common | common | common | common `t` | common | unmodelled (storage class) | common | common | common `t` |
-| `hour` (Hour) | BIGINT `e` | — | INT `t` | NUMBER `t` | — | — | INT `t` | INT `t` | INT `t` | unmodelled (storage class) | UInt8 `t` | — | BIGINT `t` |
-| `ILIKE` (ILike) | BOOLEAN `e` | BOOLEAN `t` | BIGINT `t` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `t` | BOOLEAN `t` | BOOLEAN `t` |
-| `initcap` (Initcap) | — | TEXT `t` | — | VARCHAR `t` | STRING `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | String `t` | = arg 0 `t` | — |
-| `isnan` (IsNan) | BOOLEAN `e` | — | — | — | BOOL `t` | — | BOOLEAN `t` | BOOLEAN `t` | — | unmodelled (storage class) | UInt8 `t` | — | BOOLEAN `t` |
-| `json_array_length` (Anonymous:json_array_length) | UBIGINT `e` | INTEGER `t` | — | — | — | BIGINT `t` | INT `t` | INT `t` | — | unmodelled (storage class) | — | — | BIGINT `t` |
+| `ends_with` (EndsWith) | BOOLEAN `e` | — | — | BOOLEAN `t` | BOOL `t` | — | BOOLEAN `t` | BOOLEAN `e` | — | unmodelled (storage class) | UInt8 `e` | — | — |
+| `exp` (Exp) | DOUBLE `e` | by arg 0 `e` | DOUBLE `e` | FLOAT `t` | by arg 0 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Float64 `e` | = arg 0 `t` | DOUBLE `e` |
+| `extract` (Extract) | by this `e` | NUMERIC `e` | BIGINT `e` | NUMBER `t` | INT64 `t` | NUMERIC `t` | by this `t` | by this `e` | INT `t` | unmodelled (storage class) | Int64 `e` | NUMBER `t` | BIGINT `e` |
+| `floor` (Floor) | by arg 0 `e` | by arg 0 `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | unmodelled (storage class) `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `e` |
+| `format` (Format) | VARCHAR `e` | TEXT `e` | — | — | STRING `t` | — | — | — | — | unmodelled (storage class) | String `e` | — | VARCHAR `e` |
+| `greatest` (Greatest) | common `e` | common `e` | common `e` | common | common | common | common | common `e` | common | unmodelled (storage class) | common | common | common `e` |
+| `hour` (Hour) | BIGINT `e` | — | INT `e` | NUMBER `t` | — | — | INT `t` | INT `e` | INT `t` | unmodelled (storage class) | UInt8 `e` | — | BIGINT `e` |
+| `ILIKE` (ILike) | BOOLEAN `e` | BOOLEAN `e` | BIGINT `e` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `e` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `e` | BOOLEAN `t` | BOOLEAN `e` |
+| `initcap` (Initcap) | — | TEXT `e` | — | VARCHAR `t` | STRING `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | String `e` | = arg 0 `t` | — |
+| `isnan` (IsNan) | BOOLEAN `e` | — | — | — | BOOL `t` | — | BOOLEAN `t` | BOOLEAN `e` | — | unmodelled (storage class) | UInt8 `e` | — | BOOLEAN `e` |
+| `json_array_length` (Anonymous:json_array_length) | UBIGINT `e` | INTEGER `e` | — | — | — | BIGINT `t` | INT `t` | INT `e` | — | unmodelled (storage class) | — | — | BIGINT `e` |
 | `json_extract_array` (JSONExtractArray) | — | — | — | — | unmodelled (composite) | — | — | — | — | unmodelled (storage class) | — | — | — |
-| `json_format` (JSONFormat) | — | — | — | VARCHAR `t` | STRING `t` | — | STRING `t` | STRING `t` | — | unmodelled (storage class) | — | — | VARCHAR `t` |
-| `last_day` (LastDay) | DATE `e` | — | DATE `t` | DATE `t` | DATE `t` | DATE `t` | DATE `t` | DATE `t` | STRING `t` | unmodelled (storage class) | Date `t` | DATE `t` | DATE `t` |
-| `least` (Least) | common `e` | common `t` | common `t` | common | common | common | common | common `t` | common | unmodelled (storage class) | common | common | common `t` |
-| `left` (Left) | VARCHAR `e` | TEXT `t` | unmodelled (keeps argument parameters) | = arg 0 `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `t` | — | unmodelled (storage class) | String `t` | — | — |
-| `length` (Length) | BIGINT `e` | INTEGER `t` | INT `t` | NUMBER `t` | INT64 `t` | INTEGER `t` | INT `t` | INT `t` | INT `t` | unmodelled (storage class) `e` | UInt64 `t` | NUMBER `t` | BIGINT `t` |
-| `LIKE` (Like) | BOOLEAN `e` | BOOLEAN `t` | BIGINT `t` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `t` | BOOLEAN `t` | BOOLEAN `t` |
-| `ln` (Ln) | DOUBLE `e` | by arg 0 `t` | DOUBLE `t` | FLOAT `t` | by arg 0 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Float64 `t` | = arg 0 `t` | DOUBLE `t` |
-| `localtimestamp` (Localtimestamp) | TIMESTAMP `e` | TIMESTAMP `t` | DATETIME `t` | — | — | TIMESTAMP `t` | — | — | — | — | — | TIMESTAMP `t` | TIMESTAMP `t` |
-| `log` (Log) | DOUBLE `e` | by arg 0 `t` | DOUBLE `t` | FLOAT `t` | by arg 0 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Float64 `t` | = arg 0 `t` | DOUBLE `t` |
-| `lower` (Lower) | VARCHAR `e` | TEXT `t` | unmodelled (keeps argument parameters) `t` | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) `e` | String `t` | = arg 0 `t` | = arg 0 `t` |
-| `make_date` (Anonymous:make_date) | — | DATE `t` | — | — | — | — | DATE `t` | DATE `t` | — | unmodelled (storage class) | — | — | — |
-| `md5` (MD5) | VARCHAR `e` | TEXT `t` | VARCHAR `t` | VARCHAR `t` | STRING `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | — | — | — |
-| `md5 digest` (MD5Digest) | — | — | — | BINARY `t` | BYTES `t` | — | — | — | — | unmodelled (storage class) | unmodelled (wraps argument) `t` | — | VARBINARY `t` |
-| `minute` (Minute) | BIGINT `e` | — | INT `t` | NUMBER `t` | — | — | INT `t` | INT `t` | INT `t` | unmodelled (storage class) | UInt8 `t` | — | BIGINT `t` |
-| `month` (Month) | BIGINT `e` | — | INT `t` | NUMBER `t` | — | — | INT `t` | INT `t` | INT `t` | unmodelled (storage class) | UInt8 `t` | — | BIGINT `t` |
-| `monthname` (Monthname) | VARCHAR `e` | — | — | VARCHAR `t` | — | — | STRING `t` | STRING `t` | — | unmodelled (storage class) | String `t` | — | — |
+| `json_format` (JSONFormat) | — | — | — | VARCHAR `t` | STRING `t` | — | STRING `t` | STRING `e` | — | unmodelled (storage class) | — | — | VARCHAR `e` |
+| `last_day` (LastDay) | DATE `e` | — | DATE `e` | DATE `t` | DATE `t` | DATE `t` | DATE `t` | DATE `e` | STRING `t` | unmodelled (storage class) | Date `e` | DATE `t` | DATE `e` |
+| `least` (Least) | common `e` | common `e` | common `e` | common | common | common | common | common `e` | common | unmodelled (storage class) | common | common | common `e` |
+| `left` (Left) | VARCHAR `e` | TEXT `e` | unmodelled (keeps argument parameters) | = arg 0 `t` | = arg 0 `t` | VARCHAR `t` | by arg 0 `t` | by arg 0 `e` | — | unmodelled (storage class) | String `e` | — | — |
+| `length` (Length) | BIGINT `e` | INTEGER `e` | INT `e` | NUMBER `t` | INT64 `t` | INTEGER `t` | INT `t` | INT `e` | INT `t` | unmodelled (storage class) `e` | UInt64 `e` | NUMBER `t` | BIGINT `e` |
+| `LIKE` (Like) | BOOLEAN `e` | BOOLEAN `e` | BIGINT `e` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `e` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `e` | BOOLEAN `t` | BOOLEAN `e` |
+| `ln` (Ln) | DOUBLE `e` | by arg 0 `e` | DOUBLE `e` | FLOAT `t` | by arg 0 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Float64 `e` | = arg 0 `t` | DOUBLE `e` |
+| `localtimestamp` (Localtimestamp) | TIMESTAMP `e` | TIMESTAMP `e` | DATETIME `e` | — | — | TIMESTAMP `t` | — | — | — | — | — | TIMESTAMP `t` | TIMESTAMP `e` |
+| `log` (Log) | DOUBLE `e` | by arg 0 `e` | DOUBLE `e` | FLOAT `t` | by arg 0 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Float64 `e` | = arg 0 `t` | DOUBLE `e` |
+| `lower` (Lower) | VARCHAR `e` | TEXT `e` | unmodelled (keeps argument parameters) `e` | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) `e` | String `e` | = arg 0 `t` | = arg 0 `e` |
+| `make_date` (Anonymous:make_date) | — | DATE `e` | — | — | — | — | DATE `t` | DATE `e` | — | unmodelled (storage class) | — | — | — |
+| `md5` (MD5) | VARCHAR `e` | TEXT `e` | VARCHAR `e` | VARCHAR `t` | STRING `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | — | — | — |
+| `md5 digest` (MD5Digest) | — | — | — | BINARY `t` | BYTES `t` | — | — | — | — | unmodelled (storage class) | unmodelled (wraps argument) `e` | — | VARBINARY `e` |
+| `minute` (Minute) | BIGINT `e` | — | INT `e` | NUMBER `t` | — | — | INT `t` | INT `e` | INT `t` | unmodelled (storage class) | UInt8 `e` | — | BIGINT `e` |
+| `month` (Month) | BIGINT `e` | — | INT `e` | NUMBER `t` | — | — | INT `t` | INT `e` | INT `t` | unmodelled (storage class) | UInt8 `e` | — | BIGINT `e` |
+| `monthname` (Monthname) | VARCHAR `e` | — | — | VARCHAR `t` | — | — | STRING `t` | STRING `e` | — | unmodelled (storage class) | String `e` | — | — |
 | `nfc_normalize` (Anonymous:nfc_normalize) | VARCHAR `e` | — | — | — | — | — | — | — | — | unmodelled (storage class) | — | — | — |
-| `normalize` (Normalize) | — | TEXT `t` | — | — | STRING `t` | — | — | — | — | unmodelled (storage class) | — | — | VARCHAR `t` |
-| `NOT` (Not) | BOOLEAN `e` | BOOLEAN `t` | BIGINT `t` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `t` | BOOLEAN `t` | BOOLEAN `t` |
-| `now` (Anonymous:now) | TIMESTAMP WITH TIME ZONE `e` | — | DATETIME `t` | TIMESTAMP_LTZ `t` | TIMESTAMP `t` | — | — | TIMESTAMP `t` | TIMESTAMP `t` | unmodelled (storage class) | DateTime `t` | TIMESTAMP WITH TIME ZONE `t` | — |
-| `nullif` (Nullif) | common `e` | common `t` | common `t` | common `t` | common `t` | common `t` | common `t` | common `t` | common `t` | common `e` | common `t` | common `t` | common `t` |
-| `octet_length` (Anonymous:octet_length) | BIGINT `e` | INTEGER `t` | INT `t` | — | — | INTEGER `t` | INT `t` | INT `t` | INT `t` | unmodelled (storage class) | UInt64 `t` | — | — |
-| `overlay` (Overlay) | VARCHAR `e` | TEXT `t` | — | — | — | — | STRING `t` | STRING `t` | — | unmodelled (storage class) | String `t` | — | — |
-| `pad` (Pad) | VARCHAR `e` | TEXT `t` | unmodelled (keeps argument parameters) | = arg 0 `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | String `t` | = arg 0 `t` | VARCHAR `t` |
-| `power` (Pow) | DOUBLE `e` | by arg 0 `t` | DOUBLE `t` | FLOAT `t` | by arg 0 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Float64 `t` | = arg 0 `t` | DOUBLE `t` |
+| `normalize` (Normalize) | — | TEXT `e` | — | — | STRING `t` | — | — | — | — | unmodelled (storage class) | — | — | VARCHAR `e` |
+| `NOT` (Not) | BOOLEAN `e` | BOOLEAN `e` | BIGINT `e` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `e` | BOOLEAN `t` | unmodelled (storage class) `e` | UInt8 `e` | BOOLEAN `t` | BOOLEAN `e` |
+| `now` (Anonymous:now) | TIMESTAMP WITH TIME ZONE `e` | — | DATETIME `e` | TIMESTAMP_LTZ `t` | TIMESTAMP `t` | — | — | TIMESTAMP `e` | TIMESTAMP `t` | unmodelled (storage class) | DateTime `e` | TIMESTAMP WITH TIME ZONE `t` | — |
+| `nullif` (Nullif) | common `e` | common `e` | common `e` | common `t` | common `t` | common `t` | common `t` | common `e` | common `t` | common `e` | common `e` | common `t` | common `e` |
+| `octet_length` (Anonymous:octet_length) | BIGINT `e` | INTEGER `e` | INT `e` | — | — | INTEGER `t` | INT `t` | INT `e` | INT `t` | unmodelled (storage class) | UInt64 `e` | — | — |
+| `overlay` (Overlay) | VARCHAR `e` | by arg 0 `e` | — | — | — | — | STRING `t` | STRING `e` | — | unmodelled (storage class) | String `e` | — | — |
+| `pad` (Pad) | VARCHAR `e` | TEXT `e` | unmodelled (keeps argument parameters) | = arg 0 `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | String `e` | = arg 0 `t` | VARCHAR `e` |
+| `power` (Pow) | DOUBLE `e` | by arg 0 `e` | DOUBLE `e` | FLOAT `t` | by arg 0 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Float64 `e` | = arg 0 `t` | DOUBLE `e` |
 | `prefix` (Anonymous:prefix) | BOOLEAN `e` | — | — | — | — | — | — | — | — | unmodelled (storage class) | — | — | — |
-| `quarter` (Quarter) | BIGINT `e` | — | INT `t` | NUMBER `t` | — | — | INT `t` | INT `t` | INT `t` | unmodelled (storage class) | UInt8 `t` | — | BIGINT `t` |
-| `rand` (Rand) | DOUBLE `e` | DOUBLE PRECISION `t` | DOUBLE `t` | NUMBER `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | UInt32 `t` | — | DOUBLE `t` |
-| `regexp_extract` (RegexpExtract) | unmodelled (overloaded) | — | — | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | String `t` | — | VARCHAR `t` |
+| `quarter` (Quarter) | BIGINT `e` | — | INT `e` | NUMBER `t` | — | — | INT `t` | INT `e` | INT `t` | unmodelled (storage class) | UInt8 `e` | — | BIGINT `e` |
+| `rand` (Rand) | DOUBLE `e` | DOUBLE PRECISION `e` | DOUBLE `e` | NUMBER `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | UInt32 `e` | — | DOUBLE `e` |
+| `regexp_extract` (RegexpExtract) | unmodelled (overloaded) | — | — | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | String `e` | — | VARCHAR `e` |
 | `regexp_full_match` (RegexpFullMatch) | BOOLEAN `e` | — | — | — | — | — | — | — | — | unmodelled (storage class) | — | — | — |
-| `regexp_like` (RegexpLike) | BOOLEAN `e` | BOOLEAN `t` | INT `t` | BOOLEAN `t` | BOOL `t` | — | BOOLEAN `t` | BOOLEAN `t` | BOOLEAN `t` | unmodelled (storage class) | UInt8 `t` | BOOLEAN `t` | BOOLEAN `t` |
-| `regexp_replace` (RegexpReplace) | VARCHAR `e` | TEXT `t` | LONGTEXT `t` | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | String `t` | = arg 0 `t` | VARCHAR `t` |
-| `regexp_substr` (RegexpSubstr) | — | TEXT `t` | unmodelled (keeps argument parameters) | — | — | — | STRING `t` | STRING `t` | — | unmodelled (storage class) | — | = arg 0 `t` | — |
-| `repeat` (Repeat) | by arg 0 `e` | TEXT `t` | unmodelled (keeps argument parameters) | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | String `t` | — | unmodelled (overloaded) |
-| `replace` (Replace) | VARCHAR `e` | TEXT `t` | unmodelled (keeps argument parameters) | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | String `t` | = arg 0 `t` | VARCHAR `t` |
-| `reverse` (Reverse) | VARCHAR `e` | TEXT `t` | unmodelled (keeps argument parameters) | = arg 0 `t` | = arg 0 `t` | VARCHAR `t` | by arg 0 `t` | by arg 0 `t` | STRING `t` | unmodelled (storage class) | String `t` | — | = arg 0 `t` |
-| `right` (Right) | VARCHAR `e` | TEXT `t` | unmodelled (keeps argument parameters) | = arg 0 `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `t` | — | unmodelled (storage class) | String `t` | — | — |
-| `round` (Round) | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | unmodelled (storage class) | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` |
+| `regexp_like` (RegexpLike) | BOOLEAN `e` | BOOLEAN `e` | INT `e` | BOOLEAN `t` | BOOL `t` | — | BOOLEAN `t` | BOOLEAN `e` | BOOLEAN `t` | unmodelled (storage class) | UInt8 `e` | BOOLEAN `t` | BOOLEAN `e` |
+| `regexp_replace` (RegexpReplace) | VARCHAR `e` | TEXT `e` | LONGTEXT `e` | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | String `e` | = arg 0 `t` | VARCHAR `e` |
+| `regexp_substr` (RegexpSubstr) | — | TEXT `e` | unmodelled (keeps argument parameters) | — | — | — | STRING `t` | STRING `e` | — | unmodelled (storage class) | — | = arg 0 `t` | — |
+| `repeat` (Repeat) | by arg 0 `e` | TEXT `e` | unmodelled (keeps argument parameters) | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | String `e` | — | unmodelled (overloaded) |
+| `replace` (Replace) | VARCHAR `e` | TEXT `e` | unmodelled (keeps argument parameters) | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | String `e` | = arg 0 `t` | VARCHAR `e` |
+| `reverse` (Reverse) | VARCHAR `e` | by arg 0 `e` | unmodelled (keeps argument parameters) | = arg 0 `t` | = arg 0 `t` | VARCHAR `t` | by arg 0 `t` | by arg 0 `e` | STRING `t` | unmodelled (storage class) | String `e` | — | = arg 0 `e` |
+| `right` (Right) | VARCHAR `e` | TEXT `e` | unmodelled (keeps argument parameters) | = arg 0 `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `e` | — | unmodelled (storage class) | String `e` | — | — |
+| `round` (Round) | by arg 0 `e` | by arg 0 `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | unmodelled (storage class) | by arg 0 `e` | by arg 0 `t` | by arg 0 `e` |
 | `safe_divide` (SafeDivide) | — | — | — | — | by arg 0 `t` | — | — | — | — | unmodelled (storage class) | — | — | — |
-| `second` (Second) | BIGINT `e` | — | INT `t` | NUMBER `t` | — | — | INT `t` | INT `t` | INT `t` | unmodelled (storage class) | UInt8 `t` | — | BIGINT `t` |
+| `second` (Second) | BIGINT `e` | — | INT `e` | NUMBER `t` | — | — | INT `t` | INT `e` | INT `t` | unmodelled (storage class) | UInt8 `e` | — | BIGINT `e` |
 | `seq4` (Seq4) | — | — | — | NUMBER `t` | — | — | — | — | — | unmodelled (storage class) | — | — | — |
-| `sha1` (SHA) | VARCHAR `e` | — | VARCHAR `t` | VARCHAR `t` | — | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | — | — | — |
-| `sha1 digest` (SHA1Digest) | — | — | — | BINARY `t` | BYTES `t` | — | — | — | — | unmodelled (storage class) | — | — | VARBINARY `t` |
-| `sha256` (SHA2) | VARCHAR `e` | — | VARCHAR `t` | VARCHAR `t` | — | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | — | — | — |
-| `sha256 digest` (SHA2Digest) | — | BYTEA `t` | — | BINARY `t` | BYTES `t` | — | — | — | — | unmodelled (storage class) | — | — | VARBINARY `t` |
-| `sign` (Sign) | TINYINT `e` | by arg 0 `t` | BIGINT `t` | NUMBER `t` | = arg 0 `t` | = arg 0 `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Int8 `t` | NUMBER `t` | = arg 0 `t` |
-| `sin` (Sin) | DOUBLE `e` | DOUBLE PRECISION `t` | DOUBLE `t` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Float64 `t` | = arg 0 `t` | DOUBLE `t` |
+| `sha1` (SHA) | VARCHAR `e` | — | VARCHAR `e` | VARCHAR `t` | — | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | — | — | — |
+| `sha1 digest` (SHA1Digest) | — | — | — | BINARY `t` | BYTES `t` | — | — | — | — | unmodelled (storage class) | — | — | VARBINARY `e` |
+| `sha256` (SHA2) | VARCHAR `e` | — | VARCHAR `e` | VARCHAR `t` | — | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | — | — | — |
+| `sha256 digest` (SHA2Digest) | — | BYTEA `e` | — | BINARY `t` | BYTES `t` | — | — | — | — | unmodelled (storage class) | — | — | VARBINARY `e` |
+| `sign` (Sign) | TINYINT `e` | by arg 0 `e` | BIGINT `e` | NUMBER `t` | = arg 0 `t` | = arg 0 `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Int8 `e` | NUMBER `t` | by arg 0 `e` |
+| `sin` (Sin) | DOUBLE `e` | DOUBLE PRECISION `e` | DOUBLE `e` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Float64 `e` | = arg 0 `t` | DOUBLE `e` |
 | `split` (RegexpSplit) | — | — | — | — | — | — | unmodelled (composite) | unmodelled (composite) | unmodelled (composite) | — | — | — | — |
 | `split` (Split) | unmodelled (composite) | — | — | unmodelled (composite) | unmodelled (composite) | — | — | — | — | unmodelled (storage class) | — | — | unmodelled (composite) |
-| `split_part` (SplitPart) | VARCHAR `e` | TEXT `t` | — | VARCHAR `t` | — | VARCHAR `t` | STRING `t` | STRING `t` | — | unmodelled (storage class) | String `t` | — | VARCHAR `t` |
-| `sqrt` (Sqrt) | DOUBLE `e` | by arg 0 `t` | DOUBLE `t` | FLOAT `t` | by arg 0 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Float64 `t` | = arg 0 `t` | DOUBLE `t` |
-| `st_area` (Anonymous:st_area) | — | DOUBLE PRECISION `t` | DOUBLE `t` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | — | — | unmodelled (storage class) | — | — | DOUBLE `t` |
-| `st_intersects` (Anonymous:st_intersects) | — | BOOLEAN `t` | BIGINT `t` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | — | — | unmodelled (storage class) | — | — | BOOLEAN `t` |
-| `starts_with` (StartsWith) | BOOLEAN `e` | BOOLEAN `t` | — | BOOLEAN `t` | BOOL `t` | — | BOOLEAN `t` | BOOLEAN `t` | — | unmodelled (storage class) | UInt8 `t` | — | BOOLEAN `t` |
-| `str_position` (StrPosition) | BIGINT `e` | INTEGER `t` | INT `t` | NUMBER `t` | INT64 `t` | INTEGER `t` | INT `t` | INT `t` | INT `t` | unmodelled (storage class) | UInt64 `t` | NUMBER `t` | BIGINT `t` |
-| `str_to_date` (StrToDate) | — | DATE `t` | by format | — | DATE `t` | DATE `t` | — | — | — | unmodelled (storage class) | — | DATE `t` | — |
-| `str_to_time` (StrToTime) | TIMESTAMP `e` | TIMESTAMP WITH TIME ZONE `t` | — | TIMESTAMP_NTZ `t` | TIMESTAMP `t` | TIMESTAMP WITH TIME ZONE `t` | TIMESTAMP `t` | TIMESTAMP `t` | — | unmodelled (storage class) | — | TIMESTAMP `t` | TIMESTAMP `t` |
+| `split_part` (SplitPart) | VARCHAR `e` | TEXT `e` | — | VARCHAR `t` | — | VARCHAR `t` | STRING `t` | STRING `e` | — | unmodelled (storage class) | String `e` | — | VARCHAR `e` |
+| `sqrt` (Sqrt) | DOUBLE `e` | by arg 0 `e` | DOUBLE `e` | FLOAT `t` | by arg 0 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Float64 `e` | = arg 0 `t` | DOUBLE `e` |
+| `st_area` (Anonymous:st_area) | — | DOUBLE PRECISION `e` | DOUBLE `e` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | — | — | unmodelled (storage class) | — | — | DOUBLE `e` |
+| `st_intersects` (Anonymous:st_intersects) | — | BOOLEAN `e` | BIGINT `e` | BOOLEAN `t` | BOOL `t` | BOOLEAN `t` | BOOLEAN `t` | — | — | unmodelled (storage class) | — | — | BOOLEAN `e` |
+| `starts_with` (StartsWith) | BOOLEAN `e` | BOOLEAN `e` | — | BOOLEAN `t` | BOOL `t` | — | BOOLEAN `t` | BOOLEAN `e` | — | unmodelled (storage class) | UInt8 `e` | — | BOOLEAN `e` |
+| `str_position` (StrPosition) | BIGINT `e` | INTEGER `e` | INT `e` | NUMBER `t` | INT64 `t` | INTEGER `t` | INT `t` | INT `e` | INT `t` | unmodelled (storage class) | UInt64 `e` | NUMBER `t` | BIGINT `e` |
+| `str_to_date` (StrToDate) | — | DATE `e` | by format | — | DATE `t` | DATE `t` | — | — | — | unmodelled (storage class) | — | DATE `t` | — |
+| `str_to_time` (StrToTime) | TIMESTAMP `e` | TIMESTAMP WITH TIME ZONE `e` | — | TIMESTAMP_NTZ `t` | TIMESTAMP `t` | TIMESTAMP WITH TIME ZONE `t` | TIMESTAMP `t` | TIMESTAMP `e` | — | unmodelled (storage class) | — | TIMESTAMP `t` | TIMESTAMP `e` |
 | `strlen` (Anonymous:strlen) | BIGINT `e` | — | — | — | — | — | — | — | — | unmodelled (storage class) | — | — | — |
 | `struct` (Struct) | unmodelled (composite) | unmodelled (composite) | — | unmodelled (composite) | unmodelled (composite) | unmodelled (composite) | unmodelled (composite) | unmodelled (composite) | unmodelled (composite) | unmodelled (storage class) | — | unmodelled (composite) | unmodelled (composite) |
-| `substring` (Substring) | VARCHAR `e` | TEXT `t` | unmodelled (keeps argument parameters) | = arg 0 `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | String `t` | = arg 0 `t` | = arg 0 `t` |
+| `substring` (Substring) | VARCHAR `e` | by arg 0 `e` | unmodelled (keeps argument parameters) | = arg 0 `t` | = arg 0 `t` | VARCHAR `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | unmodelled (storage class) | String `e` | = arg 0 `t` | = arg 0 `e` |
 | `suffix` (Anonymous:suffix) | BOOLEAN `e` | — | — | — | — | — | — | — | — | unmodelled (storage class) | — | — | — |
-| `tan` (Tan) | DOUBLE `e` | DOUBLE PRECISION `t` | DOUBLE `t` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `t` | DOUBLE `t` | unmodelled (storage class) | Float64 `t` | = arg 0 `t` | DOUBLE `t` |
-| `time_to_str` (TimeToStr) | VARCHAR `e` | TEXT `t` | VARCHAR `t` | VARCHAR `t` | STRING `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | String `t` | VARCHAR2 `t` | VARCHAR `t` |
-| `timestamp` (Timestamp) | — | — | DATETIME `t` | — | TIMESTAMP `t` | — | — | — | — | — | — | — | — |
-| `timestamp_trunc` (TimestampTrunc) | by arg 0 `e` | by arg 0 `t` | — | = arg 0 `t` | = arg 0 `t` | by arg 0 `t` | TIMESTAMP `t` | TIMESTAMP `t` | — | unmodelled (storage class) | — | — | = arg 0 `t` |
+| `tan` (Tan) | DOUBLE `e` | DOUBLE PRECISION `e` | DOUBLE `e` | FLOAT `t` | FLOAT64 `t` | DOUBLE PRECISION `t` | DOUBLE `t` | DOUBLE `e` | DOUBLE `t` | unmodelled (storage class) | Float64 `e` | = arg 0 `t` | DOUBLE `e` |
+| `time_to_str` (TimeToStr) | VARCHAR `e` | TEXT `e` | VARCHAR `e` | VARCHAR `t` | STRING `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | String `e` | VARCHAR2 `t` | VARCHAR `e` |
+| `timestamp` (Timestamp) | — | — | DATETIME `e` | — | TIMESTAMP `t` | — | — | — | — | — | — | — | — |
+| `timestamp_trunc` (TimestampTrunc) | by arg 0 `e` | by arg 0 `e` | — | = arg 0 `t` | = arg 0 `t` | by arg 0 `t` | TIMESTAMP `t` | TIMESTAMP `e` | — | unmodelled (storage class) | — | — | = arg 0 `e` |
 | `timezone` (Anonymous:timezone) | unmodelled (overloaded) | unmodelled (overloaded) | — | — | — | unmodelled (overloaded) | — | — | — | unmodelled (storage class) | — | — | — |
-| `to_base64` (ToBase64) | VARCHAR `e` | — | unmodelled (keeps argument parameters) `t` | — | STRING `t` | — | STRING `t` | STRING `t` | STRING `t` | — | String `t` | — | VARCHAR `t` |
-| `to_char` (ToChar) | — | — | — | — | — | — | STRING `t` | STRING `t` | — | unmodelled (storage class) | — | — | — |
+| `to_base64` (ToBase64) | VARCHAR `e` | — | unmodelled (keeps argument parameters) `e` | — | STRING `t` | — | STRING `t` | STRING `e` | STRING `t` | — | String `e` | — | VARCHAR `e` |
+| `to_char` (ToChar) | — | — | — | — | — | — | STRING `t` | STRING `e` | — | unmodelled (storage class) | — | — | — |
 | `to_seconds` (Anonymous:to_seconds) | INTERVAL `e` | — | — | — | — | — | — | — | — | unmodelled (storage class) | — | — | — |
-| `translate` (Translate) | VARCHAR `e` | TEXT `t` | — | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | String `t` | = arg 0 `t` | VARCHAR `t` |
-| `trim` (Trim) | VARCHAR `e` | TEXT `t` | unmodelled (keeps argument parameters) `t` | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) `e` | String `t` | = arg 0 `t` | = arg 0 `t` |
+| `translate` (Translate) | VARCHAR `e` | TEXT `e` | — | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | String `e` | = arg 0 `t` | VARCHAR `e` |
+| `trim` (Trim) | VARCHAR `e` | TEXT `e` | unmodelled (keeps argument parameters) `e` | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) `e` | String `e` | = arg 0 `t` | = arg 0 `e` |
 | `TRY_CAST` (TryCast) | target | — | — | target | target | target | target | target | target | — | — | target | target |
 | `try_strptime` (Anonymous:try_strptime) | TIMESTAMP `e` | — | — | — | — | — | — | — | — | unmodelled (storage class) | — | — | — |
 | `ts_or_ds_diff` (TsOrDsDiff) | — | — | — | — | — | BIGINT `t` | — | — | — | unmodelled (storage class) | — | — | — |
-| `unary -` (Neg) | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` |
-| `unix_seconds` (UnixSeconds) | — | — | — | — | INT64 `t` | — | BIGINT `t` | BIGINT `t` | — | unmodelled (storage class) | — | — | — |
-| `upper` (Upper) | VARCHAR `e` | TEXT `t` | unmodelled (keeps argument parameters) `t` | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) `e` | String `t` | = arg 0 `t` | = arg 0 `t` |
-| `uuid` (Uuid) | UUID `e` | UUID `t` | VARCHAR `t` | VARCHAR `t` | STRING `t` | — | STRING `t` | STRING `t` | STRING `t` | unmodelled (storage class) | UUID `t` | — | UUID `t` |
-| `week` (Week) | BIGINT `e` | — | INT `t` | NUMBER `t` | — | — | INT `t` | INT `t` | — | unmodelled (storage class) | UInt8 `t` | — | — |
-| `year` (Year) | BIGINT `e` | — | YEAR `t` | NUMBER `t` | — | — | INT `t` | INT `t` | INT `t` | unmodelled (storage class) | UInt16 `t` | — | BIGINT `t` |
-| `yearweek` (Anonymous:yearweek) | — | — | INT `t` | — | — | — | — | — | — | unmodelled (storage class) | — | — | — |
-| `|` (BitwiseOr) | common `e` | common `t` | BIGINT UNSIGNED `t` | common `t` | common `t` | common `t` | common `t` | common `t` | common `t` | unmodelled (storage class) `e` | common `t` | common `t` | common `t` |
-| `||` (DPipe) | by arg 0 `e` | by arg 0 `t` | — | by arg 0 `t` | = arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | unmodelled (storage class) `e` | String `t` | by arg 0 `t` | by arg 0 `t` |
-| `~` (BitwiseNot) | = arg 0 `e` | = arg 0 `t` | BIGINT UNSIGNED `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | unmodelled (storage class) `e` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` |
+| `unary -` (Neg) | by arg 0 `e` | by arg 0 `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | by arg 0 `e` | by arg 0 `e` | by arg 0 `t` | by arg 0 `e` |
+| `unix_seconds` (UnixSeconds) | — | — | — | — | INT64 `t` | — | BIGINT `t` | BIGINT `e` | — | unmodelled (storage class) | — | — | — |
+| `upper` (Upper) | VARCHAR `e` | TEXT `e` | unmodelled (keeps argument parameters) `e` | VARCHAR `t` | = arg 0 `t` | VARCHAR `t` | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) `e` | String `e` | = arg 0 `t` | = arg 0 `e` |
+| `uuid` (Uuid) | UUID `e` | UUID `e` | VARCHAR `e` | VARCHAR `t` | STRING `t` | — | STRING `t` | STRING `e` | STRING `t` | unmodelled (storage class) | UUID `e` | — | UUID `e` |
+| `week` (Week) | BIGINT `e` | — | INT `e` | NUMBER `t` | — | — | INT `t` | INT `e` | — | unmodelled (storage class) | UInt8 `e` | — | — |
+| `year` (Year) | BIGINT `e` | — | YEAR `e` | NUMBER `t` | — | — | INT `t` | INT `e` | INT `t` | unmodelled (storage class) | UInt16 `e` | — | BIGINT `e` |
+| `yearweek` (Anonymous:yearweek) | — | — | INT `e` | — | — | — | — | — | — | unmodelled (storage class) | — | — | — |
+| `|` (BitwiseOr) | common `e` | common `e` | BIGINT UNSIGNED `e` | common `t` | common `t` | common `t` | common `t` | common `e` | common `t` | unmodelled (storage class) `e` | common `e` | common `t` | common `e` |
+| `||` (DPipe) | by arg 0 `e` | by arg 0 `e` | — | by arg 0 `t` | = arg 0 `t` | by arg 0 `t` | by arg 0 `t` | by arg 0 `e` | by arg 0 `t` | unmodelled (storage class) `e` | String `e` | by arg 0 `t` | by arg 0 `e` |
+| `~` (BitwiseNot) | = arg 0 `e` | = arg 0 `e` | BIGINT UNSIGNED `e` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `t` | = arg 0 `e` | = arg 0 `t` | unmodelled (storage class) `e` | = arg 0 `e` | = arg 0 `t` | = arg 0 `e` |

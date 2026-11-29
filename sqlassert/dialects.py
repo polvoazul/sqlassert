@@ -356,8 +356,10 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # (probed); APPLY and COLUMNS('re') are opaque.
         star_modifiers=("except", "replace"),
         case_sensitive_names=True,
-        # Tentative: a Date beside a DateTime or DateTime64 is its midnight.
-        casts=(*_CASTS, _UUID_TO_TEXT),
+        # Tentative: a Date beside a DateTime or DateTime64 is its midnight. Not a
+        # Time as text: a Time with a fraction of a second is no Time value
+        # (probed on 26.10: casting '10:00:00.001' to it fails).
+        casts=(*(entry for entry in _CASTS if entry[:2] != ("time", "text")), _UUID_TO_TEXT),
         literal_types=(("decimal", "Float64"), ("exponent", "Float64")),
     ),
     "oracle": DialectSemantics(

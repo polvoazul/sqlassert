@@ -299,28 +299,28 @@ def SEPARATOR_STRICT(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
     return ir.Builtin.constant(shape.name, (True,), (True,), repeated=(False, False))
 
 
-# The families a one-to-one function (`ONE_TO_ONE`) keeps values apart over:
-# numbers by value, instants and dates, bytes. Not a float (`-0.0 = 0.0`), text
-# (`'2020-01-01'` and `'2020-01-01 00:00:00'` read as one timestamp) or a
-# timestamptz (two instants may be one local time).
-_ONE_TO_ONE_OVER = {"integer", "decimal", "date", "time", "timestamp", "bytes", "boolean", "uuid"}
+def one_to_one(*families: ir.TypeFamily) -> Properties:
+    """Strict and total, and one-to-one in its one argument where that argument
+    is of one of `families` and compares by identity (bytes always do):
+    `to_base64` of bytes, `timestamp` of a date. Named per function, since a
+    family it keeps apart for one it merges for another (MySQL's `timestamp`
+    of an integer is NULL or a date-like reading of its digits). Equal values
+    of an identity type give the same result."""
+    over = frozenset(families)
 
+    def build(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+        def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+            typing = arguments[0].typing if arguments else None
+            apart = typing is not None and typing.family in over and (typing.identity_comparison or typing.family == "bytes")
+            return ir.CallProperties(
+                strict=(True,) * shape.arity, total=(True,) * shape.arity, respects=ir.identity_arguments(arguments),
+                reflects=(apart,) + (False,) * (shape.arity - 1),
+                reason=f"{shape.name} is one-to-one in its argument over {', '.join(sorted(over))}",
+            )
 
-def ONE_TO_ONE(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
-    """Strict and total, and one-to-one in its one argument over a type whose values
-    stay apart (`_ONE_TO_ONE_OVER`): `to_base64` of bytes, `timestamp` of a date. Equal
-    values of an identity type give the same result."""
+        return ir.Builtin(shape.name, shape.arity, properties)
 
-    def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
-        typing = arguments[0].typing if arguments else None
-        apart = typing is not None and typing.family in _ONE_TO_ONE_OVER and (typing.identity_comparison or typing.family == "bytes")
-        return ir.CallProperties(
-            strict=(True,) * shape.arity, total=(True,) * shape.arity, respects=ir.identity_arguments(arguments),
-            reflects=(apart,) + (False,) * (shape.arity - 1),
-            reason=f"{shape.name} is one-to-one in its argument over a type whose values stay apart",
-        )
-
-    return ir.Builtin(shape.name, shape.arity, properties)
+    return build
 
 
 def _exact(argument: ir.Argument) -> bool:
@@ -689,9 +689,9 @@ FUNCTIONS: tuple[Function, ...] = (
         snowflake=keep(0),
         bigquery=keep(0),
         redshift=keep(0),
-        databricks=keep(0),
-        spark=keep(0),
-        hive=keep(0),
+        databricks=on_arg(0, {INT: keep(0), DECIMAL: keep(0), FLOAT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # of text a DOUBLE
+        spark=on_arg(0, {INT: keep(0), DECIMAL: keep(0), FLOAT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # of text a DOUBLE
+        hive=on_arg(0, {INT: keep(0), DECIMAL: keep(0), FLOAT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # of text a DOUBLE
         sqlite=unmodelled(Reason.STORAGE_CLASS),
         clickhouse=unmodelled(Reason.FINER_THAN_FAMILY),  # Int32 gives UInt32
         oracle=keep(0),
@@ -930,9 +930,9 @@ FUNCTIONS: tuple[Function, ...] = (
         snowflake=keep(0),
         bigquery=keep(0),
         redshift=keep(0),
-        databricks=keep(0),
-        spark=keep(0),
-        hive=keep(0),
+        databricks=on_arg(0, {INT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
+        spark=on_arg(0, {INT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
+        hive=on_arg(0, {INT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
         sqlite=unmodelled(Reason.STORAGE_CLASS),
         clickhouse=keep(0),
         oracle=keep(0),
@@ -944,9 +944,9 @@ FUNCTIONS: tuple[Function, ...] = (
         snowflake=keep(0),
         bigquery=keep(0),
         redshift=keep(0),
-        databricks=keep(0),
-        spark=keep(0),
-        hive=keep(0),
+        databricks=on_arg(0, {INT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
+        spark=on_arg(0, {INT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
+        hive=on_arg(0, {INT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
         sqlite=unmodelled(Reason.STORAGE_CLASS),
         clickhouse=keep(0),
         oracle=keep(0),
@@ -1116,8 +1116,8 @@ FUNCTIONS: tuple[Function, ...] = (
         snowflake=keep(0),
         bigquery=keep(0),
         redshift="VARCHAR",
-        databricks="STRING",
-        spark="STRING",
+        databricks=on_arg(0, {BYTES: "BINARY"}, otherwise="STRING"),
+        spark=on_arg(0, {BYTES: "BINARY"}, otherwise="STRING"),
         hive=ABSENT,
         sqlite=unmodelled(Reason.STORAGE_CLASS),
         clickhouse="String",
@@ -1139,14 +1139,14 @@ FUNCTIONS: tuple[Function, ...] = (
         trino=ABSENT),
     Function(exp.Substring, CONSERVATIVE, signatures=[("this", "start", "length")], example="substring('abcd', 2, 2)",
         duckdb="VARCHAR",
-        postgres="TEXT",
+        postgres=on_arg(0, {BYTES: "BYTEA"}, otherwise="TEXT"),
         mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
         snowflake=keep(0),
         bigquery=keep(0),
         redshift="VARCHAR",
-        databricks="STRING",
-        spark="STRING",
-        hive="STRING",
+        databricks=on_arg(0, {BYTES: "BINARY"}, otherwise="STRING"),
+        spark=on_arg(0, {BYTES: "BINARY"}, otherwise="STRING"),
+        hive=on_arg(0, {BYTES: "BINARY"}, otherwise="STRING"),
         sqlite=unmodelled(Reason.STORAGE_CLASS),
         clickhouse="String",
         oracle=keep(0),
@@ -1181,7 +1181,7 @@ FUNCTIONS: tuple[Function, ...] = (
         trino=unmodelled(Reason.OVERLOADED)),  # repeat is an array function
     Function(exp.Reverse, CONSERVATIVE, signatures=[("this",)], example="reverse('ab')",
         duckdb="VARCHAR",
-        postgres="TEXT",
+        postgres=on_arg(0, {BYTES: "BYTEA"}, otherwise="TEXT"),
         mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
         snowflake=keep(0),
         bigquery=keep(0),
@@ -1237,7 +1237,7 @@ FUNCTIONS: tuple[Function, ...] = (
         trino="VARCHAR"),
     Function(exp.Overlay, CONSERVATIVE, signatures=[("this", "expression", "from_", "for_")], example="overlay('abc' PLACING 'x' FROM 1)",
         duckdb="VARCHAR",
-        postgres="TEXT",
+        postgres=on_arg(0, {BYTES: "BYTEA"}, otherwise="TEXT"),
         mysql=ABSENT,
         snowflake=ABSENT,
         bigquery=ABSENT,
@@ -1586,7 +1586,7 @@ FUNCTIONS: tuple[Function, ...] = (
         sqlite=unmodelled(Reason.STORAGE_CLASS),
         clickhouse="Int8",
         oracle="NUMBER",
-        trino=keep(0)),
+        trino=on_arg(0, {DECIMAL: family(0)}, otherwise=keep(0))),  # `sign` of a decimal(10,2) is a decimal(1,0)
     Function(exp.Ln, CONSERVATIVE, signatures=[("this",)], example="ln(2)",
         duckdb="DOUBLE",
         postgres=on_arg(0, {INT: "DOUBLE PRECISION", DECIMAL: "NUMERIC", FLOAT: "DOUBLE PRECISION"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
@@ -1645,7 +1645,8 @@ FUNCTIONS: tuple[Function, ...] = (
         trino="DOUBLE"),
     Function(exp.Log, CONSERVATIVE, signatures=[("this", "expression")], example="log(2, 8)",
         duckdb="DOUBLE",
-        postgres=POSTGRES_MATH,
+        # `log(x)` of a double is a double precision, but `log(b, x)` takes and gives a numeric only.
+        postgres=on_arg(0, {INT: unmodelled(Reason.OVERLOADED), FLOAT: unmodelled(Reason.OVERLOADED), DECIMAL: "NUMERIC"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
         mysql="DOUBLE",
         snowflake="FLOAT",
         bigquery=BIGQUERY_MATH,
@@ -2183,7 +2184,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse=ABSENT,
         oracle=ABSENT,
         trino=ABSENT),
-    Function(exp.Timestamp, ONE_TO_ONE, signatures=[("this",), ("this", "zone")], example="timestamp(DATE '2020-01-01')",
+    Function(exp.Timestamp, one_to_one(DATE), signatures=[("this",), ("this", "zone")], example="timestamp(DATE '2020-01-01')",
         duckdb=ABSENT,
         postgres=ABSENT,
         mysql="DATETIME",
@@ -2227,7 +2228,7 @@ FUNCTIONS: tuple[Function, ...] = (
         trino=ABSENT),
     Function(exp.DateAdd, CONSERVATIVE, signatures=[("this", "expression", "unit")], example="date_add(DATE '2020-01-01', INTERVAL 1 DAY)",
         duckdb=on_arg(0, {DATE: "TIMESTAMP", TIME: keep(0), TIMESTAMP: keep(0), TIMESTAMPTZ: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
-        postgres="TIMESTAMP WITH TIME ZONE",
+        postgres=on_arg(0, {DATE: "TIMESTAMP", TIMESTAMP: "TIMESTAMP", TIMESTAMPTZ: "TIMESTAMP WITH TIME ZONE"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
         mysql=unmodelled(Reason.DEPENDS_ON_LITERAL),
         snowflake=keep(0),
         bigquery=keep(0),
@@ -2481,7 +2482,7 @@ FUNCTIONS: tuple[Function, ...] = (
         trino=ABSENT),
 
     # encoding: the audit's backlog
-    Function(exp.ToBase64, ONE_TO_ONE, name="to_base64", signatures=[("this",)], example="to_base64(CAST('a' AS BLOB))",
+    Function(exp.ToBase64, one_to_one(BYTES), name="to_base64", signatures=[("this",)], example="to_base64(CAST('a' AS BLOB))",
         duckdb="VARCHAR",
         postgres=ABSENT,
         mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),

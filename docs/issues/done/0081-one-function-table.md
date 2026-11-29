@@ -432,12 +432,11 @@ What deviated from the plan:
 - A function SQLGlot does not know (`Anonymous:<name>`) stays an `OpaqueExpression`, typed by its fixed result type only.
 - A dialect not listed in `dialects.py` (`tsql`) decides nothing, so it loses arithmetic, NULLIF and TRY_CAST typing.
 - `round` has `CONSERVATIVE` properties; there is no `on_arity`, so Postgres `round` of an integer is `unmodelled` (`round(int)` is a double precision, `round(int, k)` a numeric).
-- `ONE_TO_ONE` is narrower than planned: only over families whose values stay apart, and not `unix_seconds` (it truncates sub-second precision).
-- Function provenance is tentative on every engine the grid has not run on (Postgres, MySQL, ClickHouse, Trino, Spark); DuckDB and SQLite are certified in process.
+- `ONE_TO_ONE` became `one_to_one(*families)`, named per function (`to_base64` over bytes, `timestamp` over a date): MySQL showed `timestamp` of an integer merges values. Not `unix_seconds` (it truncates sub-second precision).
+- The grid was then run on Postgres 18.6, MySQL 8.4, ClickHouse 26.10, Trino 484 and Spark 4.3 in Docker (DuckDB and SQLite in process). It found wrong typings, all fixed: Postgres `substring`/`overlay`/`reverse` of bytea give bytea, `date + interval` a timestamp without zone, two-argument `log` a numeric; Trino `sign` of a decimal is a decimal(1,0); Spark `abs` and shifts of text or decimals are not their argument's type, `left`/`substring` of binary give binary; MySQL `timestamp` of an integer merges values (hence `one_to_one(...)`); ClickHouse cannot hold a Time with a fraction (its `time -> text` cast entry is gone). A grid call that errors claims nothing for its family, and the type comparison reads each engine's spelling (`timestamp without time zone`, `varchar(5)`).
 
 Follow-ups:
 
 - An `on_arity` typing primitive.
 - Probes for `round`'s strictness and totality.
-- Re-certify Postgres, MySQL, ClickHouse, Trino and Spark with the grid.
 - A composite `ValueTyping` (`split`, `array`, `struct`, `json_extract_array`, element access).

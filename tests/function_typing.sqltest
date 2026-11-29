@@ -63,7 +63,7 @@ FROM days
 SELECT id, random() AS r FROM items /**ASSERT UNIQUE(r)**/  --~ UNKNOWN
 
 -- case: to_base64_keeps_a_key
--- `ONE_TO_ONE`: different bytes give different text.
+-- `one_to_one(BYTES)`: different bytes give different text.
 SELECT to_base64(b) AS e FROM blobs /**ASSERT UNIQUE(e)**/  --~ PROVED
 
 -- case: to_base64_of_text_is_not_claimed_one_to_one

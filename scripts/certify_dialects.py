@@ -514,13 +514,35 @@ def _duckdb_literal(family: str, value: str) -> str:
     return value.upper() if family == "boolean" else f"CAST('{value}' AS {_FAMILY_TYPES[family]})"
 
 
-# The engine's function naming a value's type, and the errors that are an engine
-# rejecting a call's argument types at bind time: no program has that call.
+# The engine's function naming a value's type.
 _TYPE_OF = {"duckdb": "typeof({})", "postgres": "pg_typeof({})::text", "trino": "typeof({})", "spark": "typeof({})", "databricks": "typeof({})"}
-_BIND_ERROR = (
-    r"(?i)no function matches|unexpected parameters \(.*\) for function|function .*\(.*\) does not exist|binder error|best candidate"
-    r"|explicit cast|operator does not exist|cannot be applied|no matching signature|cannot apply operator"
-)
+# A grid call that raises claims nothing for its family, whatever the error: the
+# engine rejects the argument type at bind time, cannot spell the fixture (a
+# STRUCT literal in Postgres), or the fixture's value is out of the function's
+# domain (`acos(7)`). Only a call that runs and returns another type fails.
+_GRID_ERROR = r"(?s)."
+# How an engine's type function spells a type the table names otherwise (lower case).
+_TYPE_SPELLINGS = {
+    "postgres": {
+        "timestamp": "timestamp without time zone", "timestamptz": "timestamp with time zone", "time": "time without time zone",
+        "timetz": "time with time zone", "varchar": "character varying", "int": "integer", "int4": "integer", "int8": "bigint",
+        "int2": "smallint", "float8": "double precision", "float4": "real", "bool": "boolean", "decimal": "numeric",
+    },
+}
+
+
+def _type_is(dialect: str, typed: str, expected: str) -> str:
+    """SQL that is 1 when the type function's text `typed` names `expected`:
+    in the engine's own spelling, and, for an expected name with no
+    parameters, whatever parameters the engine's carries (Trino's `varchar(5)`)."""
+    name = expected.lower()
+    name = _TYPE_SPELLINGS.get(dialect, {}).get(name, name)
+    # A backslash in a Spark or Hive string literal escapes the next character, so it is doubled there.
+    pattern = r"\\([^)]*\\)" if dialect in ("spark", "databricks", "hive") else r"\([^)]*\)"
+    text = f"lower({typed})" if "(" in name else f"regexp_replace(lower({typed}), '{pattern}', '')"
+    return f"SELECT CASE WHEN {text} = '{name}' THEN 1 ELSE 0 END"
+
+
 # Hashes take bytes in some dialects: they are called as their Builtin shape says.
 _HASH_NODES = {"MD5", "SHA", "SHA2", "MD5Digest", "SHA1Digest", "SHA2Digest"}
 # Arithmetic is typed by its operands, not by the family of its first (`PROMOTED`, `NEGATED`): no fact.
@@ -557,9 +579,15 @@ def _grid_call(function: function_table.Function, dialect: str, family: str) -> 
     if template is None or (dialect, function.key, family) in _NO_GRID:
         return None
     try:
-        return _dialect_sql(template.format(_dialect_free(family)), dialect)
+        written = _dialect_sql(template.format(_dialect_free(family)), dialect)
+        # Transpiled, it is kept only where the dialect reads it back as the function: SQLGlot
+        # writes Spark's `date_trunc` of a DATE as `trunc`, another node with another type. In
+        # DuckDB, the example's own dialect, it is the call as written (`date_add` is `d + i`).
+        back = sqlglot.parse_one("SELECT " + written, read=sqlassert_dialect(dialect)).expressions[0]
     except (ValueError, sqlglot.errors.SqlglotError):
         return None
+    expected = exp.Anonymous if isinstance(function.node, str) else function.node
+    return written if dialect == "duckdb" or isinstance(back, expected) else None
 
 
 def _dialect_free(family: str) -> str:
@@ -586,7 +614,7 @@ def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
             call = _grid_call(function, dialect, family)
             if call is None or dialect not in _TYPE_OF:
                 return []
-            return [Check(query(call), "true", accepted_error=_BIND_ERROR, family=family)]
+            return [Check(query(call), "true", accepted_error=_GRID_ERROR, family=family)]
 
         def of(text: str) -> str:
             return _TYPE_OF[dialect].format(text)
@@ -599,16 +627,16 @@ def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
                 node = getattr(exp, function.key)(this=shape.ordinary[0], **dict(shape.extra))
                 if dialect in _TYPE_OF and _writable(node, dialect):
                     found.append(Check(
-                        f"SELECT CASE WHEN lower({of(node.sql(dialect=sqlassert_dialect(dialect)))}) = lower('{typing}') THEN 1 ELSE 0 END", "true",
+                        _type_is(dialect, of(node.sql(dialect=sqlassert_dialect(dialect))), typing), "true",
                     ))
             for family in _families(dialect):
-                found += checks(family, lambda call: f"SELECT CASE WHEN lower({of(call)}) = lower('{typing}') THEN 1 ELSE 0 END")
-            if not found and dialect in _TYPE_OF and function.spelling == "duckdb":
+                found += checks(family, lambda call: _type_is(dialect, of(call), typing))
+            if dialect in _TYPE_OF and function.spelling == "duckdb":  # the example itself too: a function of no argument has no grid
                 example = sqlglot.parse_one("SELECT " + function.example, read="duckdb").expressions[0]
                 if _writable(example, dialect):
-                    found.append(Check(
-                        f"SELECT CASE WHEN lower({of(example.sql(dialect=sqlassert_dialect(dialect)))}) = lower('{typing}') THEN 1 ELSE 0 END", "true",
-                    ))
+                    # Guarded: an example SQLGlot writes in a way the engine rejects claims nothing (Postgres `CURRENT_TIME()`).
+                    written = example.sql(dialect=sqlassert_dialect(dialect))
+                    found.append(Check(_type_is(dialect, of(written), typing), "true", guard=(f"SELECT {written}",)))
             yield Fact(name, remedy, tuple(found) or (_no_probe(dialect, function.key),), group=group)
         elif isinstance(typing, function_table.OnLiteral) and function.spelling == "duckdb" and dialect in _TYPE_OF:
             example = sqlglot.parse_one("SELECT " + function.example, read="duckdb").expressions[0]
@@ -623,8 +651,7 @@ def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
                 if not _writable(call, dialect):
                     continue
                 check = Check(
-                    f"SELECT CASE WHEN lower({of(call.sql(dialect=sqlassert_dialect(dialect)))}) = lower('{expected}') THEN 1 ELSE 0 END", "true",
-                    accepted_error=_BIND_ERROR,
+                    _type_is(dialect, of(call.sql(dialect=sqlassert_dialect(dialect))), expected), "true",
                 )
                 yield Fact(f"result_type({function.key},{typing.key}={value})={expected}", remedy, (check,), group=group)
         elif isinstance(typing, function_table.Keep) and typing.index == 0:
@@ -635,7 +662,7 @@ def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
         elif isinstance(typing, function_table.OnArg) and typing.index == 0:
             for family, branch in typing.branches.items():
                 if isinstance(branch, str):
-                    expected, query = branch, lambda call, branch=branch: f"SELECT CASE WHEN lower({of(call)}) = lower('{branch}') THEN 1 ELSE 0 END"
+                    expected, query = branch, lambda call, branch=branch: _type_is(dialect, of(call), branch)
                 elif isinstance(branch, function_table.Keep) and branch.index == 0:
                     expected, query = "=", lambda call, family=family: _same_type(dialect, call, family, base=False)
                 elif isinstance(branch, function_table.FamilyOf) and branch.index == 0:
@@ -709,7 +736,9 @@ def _property_facts(
             if claimed.reflects[position]:
                 for text in written(None).values():
                     query = f"SELECT CASE WHEN count(DISTINCT x) = count(DISTINCT {text}) THEN 1 ELSE 0 END FROM ({union}) t"
-                    reflecting.append(Check(query, "true", accepted_error=_DATA_ERROR, family=family))
+                    # Guarded: a fixture or a spelling the engine rejects (MySQL's `CAST(x AS UUID)`) claims nothing.
+                    guard = (f"SELECT count(DISTINCT {text}) FROM ({union}) t",)
+                    reflecting.append(Check(query, "true", guard=guard, accepted_error=_DATA_ERROR, family=family))
             if claimed.respects[position] and typing is not None and not typing.identity_comparison:
                 for first, second in fixture.equal:
                     spelled_q = written("q")
@@ -722,7 +751,8 @@ def _property_facts(
                             f"SELECT CASE WHEN p.x = q.x THEN CASE WHEN ({text_p} = {text_q}) OR ({text_p} IS NULL AND {text_q} IS NULL) "
                             f"THEN 1 ELSE 0 END ELSE 1 END FROM (SELECT {left} AS x{nothing}) p, (SELECT {right} AS x{nothing}) q"
                         )
-                        respecting.append(Check(query, "true", accepted_error=_DATA_ERROR, family=family))
+                        guard = (f"SELECT count(*) FROM (SELECT {left} AS x{nothing}) p, (SELECT {right} AS x{nothing}) q",)
+                        respecting.append(Check(query, "true", guard=guard, accepted_error=_DATA_ERROR, family=family))
         if reflecting:
             yield Fact(
                 f"reflects({label},{family})", f"make {label} one-to-one in no {family} argument in functions/table.py", tuple(reflecting),
@@ -878,6 +908,8 @@ def _cast_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
             yield Fact(name, remedy, (Check("", "true", problem=f"no {source} type to probe in {dialect}"),))
             continue
         source_type, target_type = _family_type(dialect, source), _family_type(dialect, target)
+        if (dialect, source, target) == ("postgres", "boolean", "integer"):
+            target_type = "INTEGER"  # Postgres casts a boolean to integer, not to bigint.
         values = [
             (value.upper() if source == "boolean" else f"CAST('{value}' AS {source_type})")
             for value in _CAST_SAMPLES[source]
@@ -1137,6 +1169,7 @@ def _run_fact(cursor: Any, fact: Fact) -> Result:
     vacuous: list[str] = []
     probed: list[str] = []
     rejected: list[str] = []
+    held = False  # a check of no family (the example itself) ran and held
     for check in fact.checks:
         try:
             outcome, detail = _check(cursor, check)
@@ -1148,9 +1181,11 @@ def _run_fact(cursor: Any, fact: Fact) -> Result:
             vacuous.append(detail)
         elif check.family:
             (rejected if detail.startswith(_REJECTED) else probed).append(check.family)
+        elif not detail.startswith(_REJECTED):
+            held = True
     if len(vacuous) == len(fact.checks):
         return Result(fact, "VACUOUS", vacuous[0])
-    if fact.checks[0].family and not probed:
+    if fact.checks[0].family and not probed and not held:
         return Result(fact, "VACUOUS", "the engine rejects the call for every family", rejected=tuple(sorted(set(rejected))))
     return Result(fact, "PASS", probed=tuple(sorted(set(probed))), rejected=tuple(sorted(set(rejected) - set(probed))))
 

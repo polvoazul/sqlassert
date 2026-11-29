@@ -30,4 +30,5 @@ def test_a_cell_says_its_type_and_whether_it_was_probed():
     page = module.render()
 
     assert "| `abs` (Abs) | = arg 0 `e` |" in page  # DuckDB: probed
-    assert "BIGINT UNSIGNED `t`" in page  # MySQL: tentative
+    assert "| unmodelled (storage class) `e` |" in page  # SQLite: probed
+    assert "FLOAT64 `t`" in page  # BigQuery: tentative

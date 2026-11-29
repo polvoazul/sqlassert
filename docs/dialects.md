@@ -742,7 +742,7 @@ turns each dialect's spelling into a node. An entry gives
 
 - its property function (`STRICT`, `STRICT_CHECKED`, `SUM`, `CAST`, `CONSERVATIVE`,
   ...: strictness, totality and which arguments it is one-to-one in, as the
-  dialect's `DialectSemantics` flags make them, ADR 0011), `ONE_TO_ONE` (`to_base64` of bytes, `timestamp` of a date), or `PER_DIALECT`
+  dialect's `DialectSemantics` flags make them, ADR 0011), `one_to_one(...)` (`to_base64` of bytes, `timestamp` of a date), or `PER_DIALECT`
   where the properties differ by dialect beyond the flags (`||`, `concat`,
   `concat_ws`, `greatest`, `least`, `xs[i]`, the hashes), and then every
   keyword pairs its typing with its own property function;
@@ -808,8 +808,8 @@ reason to claim less. A probe that passes replaces a `doc` or `tentative` proven
 compared by identity) claims nothing and has none.
 `tests/test_dialect_certification.py` checks that every fact has one, that
 every fact of a local engine (DuckDB, SQLite, PostgreSQL, MySQL, ClickHouse, Trino)
-that is not tentative is certified on an engine, which Spark facts are (the
-rest of Spark's are `doc`), and reruns the DuckDB and SQLite probes.
+that is not tentative is certified on an engine (Spark's on an engine or
+documented), and reruns the DuckDB and SQLite probes.
 
 ### Every engine at once
 
@@ -879,7 +879,6 @@ docker run -d --rm --name sqlassert-spark -p 50000:10000 -e SPARK_NO_DAEMONIZE=t
     /opt/spark/sbin/start-thriftserver.sh --master 'local[2]' --hiveconf hive.server2.authentication=NOSASL \
     --conf spark.sql.warehouse.dir=/tmp/wh --conf spark.driver.extraJavaOptions=-Dderby.system.home=/tmp/derby
 python scripts/certify_dialects.py spark --driver pyhive.hive \
-    --only 'checked_sum,skips_null(greatest),skips_null(least),strict([]),star_modifier(except)' \
     --connect '{"host": "127.0.0.1", "port": 50000, "auth": "NOSASL", "username": "probe"}'
 ```
 
@@ -892,11 +891,9 @@ The drivers (`psycopg[binary]`, `pymysql`, `clickhouse-connect`, `trino`,
 dependencies; install them where the script runs (MySQL is reached at its
 port, so MySQL server 8.4 and 9 images work the same way; 8.0 is not supported). Wait for a
 container to accept connections before probing. Spark (4.3, ANSI mode on by
-default) runs through its Thrift server and PyHive; only the facts named
-are certified there, the rest of Spark's stay `doc` (a full run reaches
-most, but cannot spell a CAST that SQLGlot parses back as one, and the zoned
-timestamp probe's INSERT of text into a TIMESTAMP is rejected under ANSI
-store assignment). Not certified on an engine: Databricks, Hive,
+default) runs through its Thrift server and PyHive; a full run certifies all
+but the zoned timestamp probe, whose INSERT of text into a TIMESTAMP is
+rejected under ANSI store assignment (that fact stays `doc`). Not certified on an engine: Databricks, Hive,
 Oracle, MySQL's NDB engine, and the cloud warehouses, whose probes exist for
 when credentials do.
 
