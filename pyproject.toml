@@ -38,6 +38,7 @@ sqlassert = "sqlassert_cli:main"
 test = [
   "duckdb>=2.0",
   "hypothesis",
+  "markdown-it-py",
   "pytest",
   "pytest-xdist",
 ]
