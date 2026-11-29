@@ -61,14 +61,12 @@ def dbt_fetcher(project: Path, dbt_arguments: list[str]) -> Generator[DatabaseKn
     """A fetcher over the connection dbt opens for `project` with the
     profile, target, profiles directory and vars in `dbt_arguments`, closed
     on exit: a DuckDB file takes one writer, so close it before dbt runs again."""
-    try:
-        import yaml
-        from dbt.adapters.factory import cleanup_connections, get_adapter, register_adapter, reset_adapters
-        from dbt.config.runtime import RuntimeConfig
-        from dbt.flags import set_from_args
-        from dbt.mp_context import get_mp_context
-    except ImportError as error:
-        raise ConnectError(f"--connect needs dbt installed in sqlassert-dbt's Python ({error})") from error
+    import yaml
+    from dbt.adapters.factory import cleanup_connections, get_adapter, register_adapter, reset_adapters
+    from dbt.config.runtime import RuntimeConfig
+    from dbt.flags import set_from_args
+    from dbt.mp_context import get_mp_context
+
     try:
         args = Namespace(
             project_dir=str(project), profiles_dir=str(_profiles_dir(project, dbt_arguments)),

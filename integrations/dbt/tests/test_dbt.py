@@ -3,7 +3,6 @@ in conftest.py); a test that needs another manifest edits a copy of it."""
 
 from __future__ import annotations
 
-import ast
 import json
 import shutil
 from collections.abc import Callable
@@ -621,23 +620,6 @@ def test_align_refuses_compiled_code_the_raw_text_does_not_appear_in():
 def test_render_refuses_anything_outside_its_subset(raw):
     with pytest.raises(Unrenderable):
         render(raw, incremental=False, resolve=resolve)
-
-
-# Packaging
-
-
-def test_the_plugin_reads_the_manifest_without_importing_dbt():
-    # dbt compiles the project; checking it needs only the manifest, so dbt is a test dependency.
-    # Only `--connect` imports dbt, inside the function that opens its connection.
-    for path in (Path(__file__).parents[1] / "sqlassert_dbt").rglob("*.py"):
-        for node in ast.parse(path.read_text()).body:
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                names = [node.module or ""]
-            else:
-                continue
-            assert not any(name.split(".")[0] in {"dbt", "dbt_common"} for name in names), path
 
 
 def test_an_incremental_batch_reads_its_own_previous_rows_without_its_tests(tmp_path):

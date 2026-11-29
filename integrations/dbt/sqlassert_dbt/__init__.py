@@ -1,4 +1,4 @@
-"""dbt integration: check a dbt project's tests and Property Markers from its manifest, without dbt.
+"""dbt integration: check a dbt project's tests and Property Markers from its manifest.
 
 `analyze_project(project_dir)` reads `target/manifest.json` and returns a
 `DbtReport`: which tests the SQL proves (skippable), which it does not, which

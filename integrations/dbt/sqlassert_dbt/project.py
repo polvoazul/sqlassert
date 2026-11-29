@@ -1,4 +1,4 @@
-"""Analyze a dbt project from its `target/manifest.json`, without dbt.
+"""Analyze a dbt project from its `target/manifest.json`.
 
 The project is one Program (`program.py`), built once per run: each model's
 tests are Assertions, the passing tests of what it reads are Property

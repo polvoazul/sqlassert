@@ -39,10 +39,9 @@ A `profiles.yml` kept in the project directory is found without
 `--profiles-dir` (by `build`, `test` and `suggest`), unless the working
 directory has one or `DBT_PROFILES_DIR` is set.
 
-## Check without dbt
+## Check
 
-`check` reads only `target/manifest.json`, so dbt does not need to be installed
-where it runs (a CI step after `dbt compile`, say):
+`check` reads `target/manifest.json`, so run it after `dbt compile`:
 
 ```bash
 $ dbt compile
@@ -213,7 +212,7 @@ report = analyze_project(project, fetcher=DuckDBKnowledgeFetcher(duckdb.connect(
 ```
 
 `suggest_models(..., fetcher=...)` takes one too. `check` stays
-connectionless: it runs where dbt is not installed.
+connectionless.
 
 ## Details
 

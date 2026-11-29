@@ -18,9 +18,10 @@ classifiers = [
   "Topic :: Database",
   "Topic :: Software Development :: Quality Assurance",
 ]
-# Reads target/manifest.json only: dbt itself is needed to compile the
-# project, not to check it, so it is a test dependency here.
+# The plugin may use dbt itself (compiling, connecting); the sqlassert
+# package never does.
 dependencies = [
+  "dbt-core>=1.12",
   "sqlassert>=0.3.1",
   "sqlglot>=30.30,<31",
 ]
@@ -34,7 +35,6 @@ sqlassert-dbt = "sqlassert_dbt.__main__:main"
 
 [project.optional-dependencies]
 test = [
-  "dbt-core>=1.12",
   "dbt-duckdb>=1.11",
   "duckdb",
   "pytest",

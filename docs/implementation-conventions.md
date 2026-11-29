@@ -388,7 +388,8 @@ domain language in `CONTEXT.md` and the architecture decisions in
   package, `sqlassert-dbt` (import `sqlassert_dbt`, command `sqlassert-dbt`),
   which depends on `sqlassert`; `sqlassert` never imports it or dbt
   (`tests/test_module_boundaries.py`). It checks a dbt project from its
-  `manifest.json` without importing dbt, and uses sqlassert internals freely
+  `manifest.json`, may use dbt itself (a runtime dependency of the plugin
+  only), and uses sqlassert internals freely
   (alpha), so a change to them runs its tests too. `expectations.py` reads each test and contract constraint as the Property
   that proves it (`asserted`) and the one it guarantees once it passed
   (`declared`, None when it is no fact). `program.py` builds one Program per
@@ -473,7 +474,7 @@ Tests stay in Python when they need Evidence structure, origins beyond the
 line, mocking, fixtures, `analyze_database`, suggestions, parsing or IR
 internals, or a large generated matrix (marker accounting).
 
-The dbt plugin's tests live in `integrations/dbt/tests` and need dbt
+The dbt plugin's tests live in `integrations/dbt/tests` and need dbt-duckdb
 (`pip install -e . -e "integrations/dbt[test]"`); run them from that folder
 (`cd integrations/dbt && python -m pytest`, `ty check`). The root `pytest`
 and `ty check sqlassert tests` never see them. Every plugin test reads a

@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser(
         "check",
-        help="check the tests and markers of a compiled project, without dbt",
+        help="check the tests and markers of a compiled project",
         description="Check a dbt project's tests and markers from its target/manifest.json (run `dbt compile` first). "
         f"Exit status: {EXIT_OK} every marker PROVED, {EXIT_FINDINGS} a marker UNKNOWN or a diagnostic reported, "
         f"{EXIT_USAGE} the manifest cannot be read.",
