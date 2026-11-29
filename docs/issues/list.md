@@ -33,6 +33,7 @@ One line per issue; how to work on them is in [README.md](README.md). Issues 11 
 - [73. Pending lowering and classification decisions](0073-pending-lowering-and-classification-decisions.md) — open (P3, needs decisions: QUALIFY and windows, VALUES, computed types, table functions, set operations, join keys, Unproved Join Reason)
 - [46. Certify dialect facts against real engines](0046-certify-dialect-facts.md) — open (probes, runner and provenance done; DuckDB, SQLite, Postgres, MySQL, ClickHouse, Trino certified; Spark 4.3 partly: CAST and zoned-timestamp probes left)
 - [81. One function catalog: each function's typing and properties, decided for every dialect](0081-one-function-catalog.md) — open (P2, needs discussion: one entry per function per dialect, a completeness test, probes over a type grid)
+- [82. dbt: read what a custom generic test checks from its SQL](0082-dbt-custom-tests-read-from-their-sql.md) — open (P3: project wrappers of built-in tests map to no Property; recognize exact failing-row shapes)
 
 ## Order
 
@@ -49,7 +50,8 @@ Priorities:
   public dbt projects, VeriEQL's LeetCode pairs, run through the oracle
   unchanged), which unblocks #11
   and #27 Part 2.
-- **P3:** #39 (smaller lowering gaps).
+- **P3:** #39 (smaller lowering gaps), #82 (dbt: read a custom test's
+  Property from its compiled SQL).
 - **P3, needs decisions:** #73 (pending lowering and classification
   decisions, each with alternatives).
 - **P3, provisional (not prioritized yet):** #60-67.
