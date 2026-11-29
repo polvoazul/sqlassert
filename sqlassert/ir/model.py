@@ -167,8 +167,9 @@ class Builtin:
         rejecting: tuple[bool, ...] = (), skips_null: bool = False, true_only_if_argument: bool = False,
     ) -> Builtin:
         """A Builtin whose strictness and totality are the same for every call,
-        one flag of each per parameter, and that neither respects nor reflects
-        equality in any argument. With `repeated`, the (strict, total) flags of
+        one flag of each per parameter, that respects equality in an argument
+        compared by identity (as any pure function does: equal values are
+        identical), and reflects it in none. With `repeated`, the (strict, total) flags of
         a last parameter that repeats any number of times, none included:
         `concat_ws(sep, value, ...)` is strict and total in `sep` alone."""
         assert total is None or len(total) == len(strict), f"{name}: one total flag per parameter"
@@ -179,7 +180,7 @@ class Builtin:
             return CallProperties(
                 strict=strict + (repeated_strict,) * extra,
                 total=None if total is None else total + (repeated_total,) * extra,
-                respects=(False,) * len(arguments), reflects=(False,) * len(arguments),
+                respects=identity_arguments(arguments), reflects=(False,) * len(arguments),
                 reason=f"{name} is one-to-one in no argument",
             )
 
@@ -190,6 +191,12 @@ class Builtin:
 
     def accepts(self, count: int) -> bool:
         return count >= self.arity if self.variadic else count == self.arity
+
+
+def identity_arguments(arguments: tuple[Argument, ...]) -> tuple[bool, ...]:
+    """Which arguments compare by identity: any pure function respects
+    equality in those (ADR 0011)."""
+    return tuple(argument.typing is not None and argument.typing.identity_comparison for argument in arguments)
 
 
 # What a type is, for its casts (`CastTable`): the families a dialect's
@@ -256,6 +263,21 @@ _INTEGER_FULL_DIGITS = (2, 4, 6, 9, 18, 38, 76)
 _COERCION_GROUPS: tuple[tuple[TypeFamily, ...], ...] = (("integer", "decimal", "float"), ("date", "timestamp", "timestamptz"))
 
 
+def _merged(source: TypeFamily, target: TypeFamily) -> str:
+    """Two values a lossy cast between families makes one, for its reason."""
+    match source, target:
+        case "text", "integer" | "decimal" | "float":
+            return " (text like '01' and '1' becomes one number)"
+        case "text", _:
+            return f" (two spellings of one {target} become one value)"
+        case "float" | "decimal", "integer" | "decimal":
+            return " (1.2 and 1.4 may round to one value)"
+        case "timestamp" | "timestamptz", "date":
+            return " (two times of one day become one date)"
+        case _:
+            return ""
+
+
 @dataclass(frozen=True)
 class CastTable:
     """A dialect's casts (ADR 0011): whether a cast from one type to another
@@ -297,12 +319,12 @@ class CastTable:
             case "decimal", "integer":
                 if source.scale == 0 and source.precision is not None and target.integer is not None and source.precision <= _INTEGER_FULL_DIGITS[target.integer]:
                     return "widening", f"a cast from {cast} holds every value"
-                return "lossy", f"a cast from {cast} may round or lack room"
+                return "lossy", f"a cast from {cast} may round or lack room (1.2 and 1.4 both become 1)"
             case _:
                 pass
         kind = self._entry(source.family, target.family)
         if kind == "lossy":
-            return "lossy", f"a cast from {cast} may make two values one"
+            return "lossy", f"a cast from {cast} may make two values one{_merged(source.family, target.family)}"
         if target.family == "text" and target.length is not None and self._entry("text", "sized text") != "widening":
             return "lossy", f"a cast from {cast} truncates to {target.length} characters"
         return kind, f"a cast from {cast} keeps different values different"

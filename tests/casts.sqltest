@@ -145,3 +145,43 @@ CREATE TABLE p (id bigint PRIMARY KEY, s varchar UNIQUE);
 SELECT CAST(id AS varchar) AS a, CAST(s AS varchar(3)) AS b FROM p
 /**ASSERT UNIQUE(a)**/  --~ PROVED
 /**ASSERT UNIQUE(b)**/  --~ UNKNOWN
+
+-- Explanations name the call that may give two rows one value, and why.
+-- case: an_explanation_names_the_lossy_cast__projection
+CREATE TABLE ts (s VARCHAR PRIMARY KEY);
+SELECT CAST(s AS INT) AS k FROM ts /**ASSERT UNIQUE(k)**/
+--~ UNKNOWN "CAST(s AS INT): a cast from TEXT to INT may make two values one (text like '01' and '1' becomes one number)"
+
+-- case: an_explanation_names_the_lossy_cast__join
+CREATE TABLE ts (s VARCHAR PRIMARY KEY);
+CREATE TABLE tf (k INT);
+SELECT tf.k FROM tf /**ASSERT MANY TO ONE**/ JOIN ts ON CAST(ts.s AS INT) = tf.k
+--~ UNKNOWN "CAST(ts.s AS INT): a cast from TEXT to INT may make two values one"
+
+-- case: an_explanation_names_the_lossy_cast__projection_postgres
+-- dialect: postgres
+CREATE TABLE ts (s VARCHAR PRIMARY KEY);
+SELECT CAST(s AS INT) AS k FROM ts /**ASSERT UNIQUE(k)**/
+--~ UNKNOWN "CAST(s AS INT): a cast from VARCHAR to INT may make two values one"
+
+-- case: an_explanation_names_the_lossy_cast__join_postgres
+-- dialect: postgres
+CREATE TABLE ts (s VARCHAR PRIMARY KEY);
+CREATE TABLE tf (k INT);
+SELECT tf.k FROM tf /**ASSERT MANY TO ONE**/ JOIN ts ON CAST(ts.s AS INT) = tf.k
+--~ UNKNOWN "CAST(ts.s AS INT): a cast from VARCHAR to INT may make two values one"
+
+-- case: an_explanation_names_the_lossy_call__multiplication_by_zero
+CREATE TABLE ti (id INT PRIMARY KEY, d DOUBLE);
+SELECT id * 0 AS k FROM ti /**ASSERT UNIQUE(k)**/
+--~ UNKNOWN "id * 0: * is one-to-one only by a non-zero literal"
+
+-- case: an_explanation_names_the_lossy_call__float_addition
+CREATE TABLE tg (d DOUBLE PRIMARY KEY);
+SELECT d + 1 AS k FROM tg /**ASSERT UNIQUE(k)**/
+--~ UNKNOWN "d + 1: + is one-to-one only over exact numbers: a float rounds"
+
+-- case: an_explanation_names_the_cast_that_keeps_a_key
+CREATE TABLE ti (id INT PRIMARY KEY);
+SELECT CAST(id AS VARCHAR) AS k FROM ti /**ASSERT UNIQUE(k)**/
+--~ PROVED "a cast from INT to TEXT keeps different values different"

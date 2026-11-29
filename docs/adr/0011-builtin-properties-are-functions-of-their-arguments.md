@@ -31,4 +31,6 @@ Both depend on the arguments' types and on the dialect, never on the function's 
 - `CAST(id AS TEXT)`, `CAST(n AS BIGINT)`, `n * 2`, `CAST(d AS TIMESTAMP)` keep keys and bind join keys wherever they are written: SELECT, ON, WHERE, GROUP BY.
 - `%`'s totality reads its divisor literal; `round(x, k)` and `date_trunc` may later read theirs.
 - Every cast-table entry is a dialect fact: certified by a probe (`count(distinct x)` against `count(distinct cast(x AS U))` over values chosen to break it), tentative elsewhere until probed.
+- Functional Dependencies of computed columns read `respects` (`value_typing.respects_equality`): a pure function of inputs compared by identity respects equality; past that, only where the call's property function says so (arithmetic over floats, a widening CAST) or the node clearly does (IS NULL, AND/OR, comparisons, COALESCE and simple CASE over values that compare alike). `upper` under MySQL's accent-insensitive default collation does not: 'é' = 'e', but upper('é') <> upper('e').
+- An UNKNOWN key names the call where the reflecting walk stops, with its property function's reason: `CAST(s AS INT): a cast from VARCHAR to INT may make two values one (text like '01' and '1' becomes one number)`.
 - Nullability of an argument is not part of its summary: `total` composes it generically, and no Builtin needs more yet.

@@ -275,3 +275,49 @@ SELECT a, b FROM f WHERE b = a + 1 OR b = a /**ASSERT DETERMINES(a -> b)**/  --~
 -- SQLite turns an overflow into a REAL; values are assumed to stay in range (ADR 0007).
 -- dialect: sqlite
 SELECT id + 1 AS k, b FROM f /**ASSERT DETERMINES(k -> b)**/  --~ PROVED
+
+-- Functional dependencies through calls that respect equality (ADR 0011):
+-- inputs that compare equal give equal values, though not identical ones.
+-- case: a_function_that_respects_equality_is_determined__float_arithmetic
+-- -0.0 = 0.0, and -0.0 + 1 = 0.0 + 1: arithmetic respects a DOUBLE's equality.
+SELECT d, d + 1 AS k, count(*) AS c FROM f GROUP BY d, d + 1 /**ASSERT UNIQUE(d)**/  --~ PROVED
+
+-- case: a_function_that_respects_equality_is_determined__float_coalesce_and_tests
+SELECT d, coalesce(d, 1e0) AS k, d IS NULL AS n, -d * 2 AS m FROM f
+/**ASSERT DETERMINES(d -> k, n, m)**/  --~ PROVED
+
+-- case: a_function_that_respects_equality_is_determined__float_division
+-- 1 / -0.0 is -inf, 1 / 0.0 is inf.
+SELECT d, 1 / d AS k FROM f /**ASSERT DETERMINES(d -> k)**/
+--~ UNKNOWN "1 / d may tell apart values that compare equal"
+
+-- case: a_function_that_respects_equality_is_determined__float_as_text
+-- -0.0 = 0.0, but '-0.0' <> '0.0'.
+SELECT d, CAST(d AS VARCHAR) AS k FROM f /**ASSERT DETERMINES(d -> k)**/
+--~ UNKNOWN "CAST(d AS TEXT) may tell apart values that compare equal"
+
+-- case: a_function_that_respects_equality_is_determined__collated_tests
+-- dialect: mysql
+-- 'a' = 'A' under the default collation: IS NULL, = 'a' and CASE agree on both.
+CREATE TABLE ci (n VARCHAR(10));
+SELECT n, n IS NULL AS k, n = 'a' AS e, CASE n WHEN 'a' THEN 1 ELSE 2 END AS c FROM ci
+/**ASSERT DETERMINES(n -> k, e, c)**/  --~ PROVED
+
+-- case: a_function_that_respects_equality_is_determined__collated_upper
+-- dialect: mysql
+-- The default collation ignores accents too: 'é' = 'e', but upper('é') = 'É' <> 'E'.
+CREATE TABLE ci (n VARCHAR(10));
+SELECT n, upper(n) AS k FROM ci /**ASSERT DETERMINES(n -> k)**/  --~ unknown-function "upper()"
+--~ UNKNOWN
+
+-- case: a_function_that_respects_equality_is_determined__collated_hex
+-- dialect: mysql
+CREATE TABLE ci (n VARCHAR(10));
+SELECT n, hex(n) AS k, count(*) AS c FROM ci GROUP BY n, hex(n) /**ASSERT UNIQUE(n)**/  --~ unknown-function "hex()"
+--~ UNKNOWN
+
+-- case: a_function_that_respects_equality_is_determined__collated_binary_cast
+-- dialect: mysql
+CREATE TABLE ci (n VARCHAR(10));
+SELECT n, CAST(n AS BINARY) AS k, count(*) AS c FROM ci GROUP BY n, CAST(n AS BINARY) /**ASSERT UNIQUE(n)**/
+--~ UNKNOWN

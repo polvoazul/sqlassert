@@ -29,17 +29,11 @@ Snowflake's star modifiers leave the select opaque although DuckDB's expand.
   `Call.properties` asks it with literals only (NULL reasoning: strict,
   total); `rules/value_typing.call_properties` with derived types, and
   `reflected_operand`/`reflected_column` walk reflecting calls. `/` and `//`
-  read their divisor literal as `%` does. Left open:
-  - `respects` is computed (arithmetic over exact numbers) but no rule reads
-    it: the Functional Dependency gate is still `_identity_inputs` (every
-    determinant compared by identity) in `rules/uniqueness.py`. Routing it
-    through `respects` needs a respecting-inputs walker over every scalar
-    node (Coalesce, SimpleCase, OpaquePureFunction have no property
-    function), for little gain: under identity comparison every pure
-    function respects equality.
-  - A reflecting call's reason reaches a join key's explanation, not a
-    projection key's: closure evidence does not record the `down` mapping
-    of `_one_to_one`.
+  read their divisor literal as `%` does. Since then, the Functional
+  Dependency gate reads `respects` (`value_typing.respects_equality`,
+  `respected_inputs`), replacing `_identity_inputs`; a projection key's
+  closure evidence cites the one-to-one call it passes through
+  (`_Delegation.through`).
 - [x] **One cast table.** `DialectSemantics.casts`: widening, injective or
   lossy per pair of type families, family rules plus per-dialect entries,
   in every dialect (tentative where unprobed). `ValueTyping` carries length,
@@ -55,9 +49,9 @@ Snowflake's star modifiers leave the select opaque although DuckDB's expand.
   ignores its length. `ValueTyping` gained `family`, `length`, `precision`,
   `scale` and the dialect's `casts`. CAST reflects equality when the table
   says widening or injective into a type compared by identity. Probes
-  `cast(T->U)=KIND`: certified on DuckDB 2.0.1, tentative elsewhere. Left open:
-  - A projection key's UNKNOWN does not say which cast lost it (Part 1's
-    open item: closure evidence does not record `_one_to_one`'s mapping).
+  `cast(T->U)=KIND`: certified on DuckDB 2.0.1, tentative elsewhere. A key's
+  UNKNOWN names the call that loses it and its reason (`merging_call`), in a
+  projection and in a join's ON. Left open:
   - One-way facts (an INT beside a DOUBLE, a number beside text) and a
     comparison whose common type is neither side's (MySQL's DATE beside
     TIMESTAMP, as DATETIME) stay lossy.

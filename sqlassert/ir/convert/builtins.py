@@ -150,6 +150,13 @@ def _exact(argument: ir.Argument) -> bool:
     return argument.typing is not None and argument.typing.exact_numeric
 
 
+def _numeric(argument: ir.Argument) -> bool:
+    """An exact number or a float: arithmetic over floats respects their
+    equality, since the only distinct floats that compare equal, -0.0 and
+    0.0, give results that compare equal under `+`, `-` and `*`."""
+    return argument.typing is not None and (argument.typing.exact_numeric or argument.typing.floating)
+
+
 def _non_zero(argument: ir.Argument) -> bool:
     """A numeric literal whose value is not zero."""
     literal = argument.literal
@@ -164,14 +171,19 @@ def _non_zero(argument: ir.Argument) -> bool:
 def _sum(name: str, arity: int, checked: bool) -> ir.Builtin:
     """`+`, `-` or negation: strict, total where arithmetic is checked, and
     over exact numbers one-to-one in each operand, the others fixed (`a + 1`,
-    `10 - a`, `-a`). A float rounds (1e16 + 1 = 1e16)."""
+    `10 - a`, `-a`). A float rounds (1e16 + 1 = 1e16). It respects equality
+    over any numbers (`_numeric`)."""
     strict = (True,) * arity
 
     def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
         exact = all(_exact(argument) for argument in arguments)
-        reason = f"{name} of exact numbers is one-to-one in each operand" if exact else f"{name} is one-to-one only over exact numbers"
+        if exact:
+            reason = f"{name} of exact numbers is one-to-one in each operand"
+        else:
+            reason = f"{name} is one-to-one only over exact numbers: a float rounds (1e16 + 1 = 1e16)"
+        numeric = all(_numeric(argument) for argument in arguments)
         return ir.CallProperties(
-            strict=strict, total=strict if checked else None, respects=(exact,) * arity, reflects=(exact,) * arity, reason=reason,
+            strict=strict, total=strict if checked else None, respects=(numeric,) * arity, reflects=(exact,) * arity, reason=reason,
         )
 
     return ir.Builtin(name, arity, properties)
@@ -187,29 +199,36 @@ def _product(checked: bool) -> ir.Builtin:
         exact = _exact(left) and _exact(right)
         reflects = (exact and _non_zero(right), exact and _non_zero(left))
         if not exact:
-            reason = "* is one-to-one only over exact numbers"
+            reason = "* is one-to-one only over exact numbers: a float rounds"
         elif any(reflects):
             reason = "* of exact numbers by a non-zero literal is one-to-one in the other operand"
         else:
-            reason = "* is one-to-one only by a non-zero literal"
+            reason = "* is one-to-one only by a non-zero literal: x * 0 is 0 for every x"
+        numeric = _numeric(left) and _numeric(right)
         return ir.CallProperties(
-            strict=(True, True), total=(True, True) if checked else None, respects=(exact, exact), reflects=reflects, reason=reason,
+            strict=(True, True), total=(True, True) if checked else None, respects=(numeric, numeric), reflects=reflects, reason=reason,
         )
 
     return ir.Builtin("*", 2, properties)
+
+
+# Two values each division operator makes one, for its reason.
+_MERGED_BY = {"/": "7 / 2 = 6 / 2 where it truncates integers", "//": "7 // 2 = 6 // 2", "%": "7 % 2 = 9 % 2"}
 
 
 def _division(name: str, meaning: DialectSemantics) -> ir.Builtin:
     """`/`, integer division or `%`: strict, and total where division by zero
     raises (`checked_division`), or where arithmetic is checked
     (`checked_arithmetic`) and the divisor is a non-zero literal, which
-    leaves no division by zero to give NULL. One-to-one in no operand."""
+    leaves no division by zero to give NULL. One-to-one in no operand; it
+    respects equality only in an operand compared by identity (`1 / -0.0` is
+    `-inf`, `1 / 0.0` is `inf`)."""
 
     def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
         total = meaning.checked_division or meaning.checked_arithmetic and _non_zero(arguments[1])
         return ir.CallProperties(
-            strict=(True, True), total=(True, True) if total else None, respects=(False, False), reflects=(False, False),
-            reason=f"{name} is one-to-one in no operand",
+            strict=(True, True), total=(True, True) if total else None, respects=ir.identity_arguments(arguments),
+            reflects=(False, False), reason=f"{name} is one-to-one in no operand ({_MERGED_BY[name]})",
         )
 
     return ir.Builtin(name, 2, properties)
@@ -221,7 +240,10 @@ def _cast(meaning: DialectSemantics) -> ir.Builtin:
     cast from the operand's type to the target keeps different values
     different (widening or injective), into a type compared by identity:
     `CAST(id AS TEXT)` of an integer, `CAST(d AS TIMESTAMP)` of a DATE. It
-    respects equality where both types compare by identity."""
+    respects equality where the operand compares by identity (equal values
+    are identical), or the cast widens, keeping each value and so how it
+    compares (a REAL into a DOUBLE: `-0.0 = 0.0` in both); not from a DOUBLE
+    into text, where `-0.0 = 0.0` but '-0.0' <> '0.0'."""
     table = cast_table(meaning)
     checked = meaning.checked_arithmetic
 
@@ -232,9 +254,9 @@ def _cast(meaning: DialectSemantics) -> ir.Builtin:
         reflects = kind != "lossy" and identity
         if kind != "lossy" and not identity:
             why = f"{why}, but the target type does not compare by identity"
-        respects = source is not None and source.identity_comparison and identity
+        respects = source is not None and (source.identity_comparison or kind == "widening")
         return ir.CallProperties(
-            strict=(True,), total=(True,) if checked else None, respects=(respects,), reflects=(reflects,), reason=f"CAST: {why}",
+            strict=(True,), total=(True,) if checked else None, respects=(respects,), reflects=(reflects,), reason=why,
         )
 
     return ir.Builtin("CAST", 1, properties)

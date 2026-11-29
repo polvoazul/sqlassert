@@ -14,7 +14,8 @@ Diagnostics:
 
 An annotation is a comma-separated list of `PROVED "substring" ...`,
 `UNKNOWN "substring" ...`, and `code "substring" ...` items. An outcome's
-substrings must appear in that assertion's `evidence.explain()`; a code's, in
+substrings must appear in that assertion's `evidence.explain()` or its
+explanation (the walk to its Causes, as `check --explain` prints it); a code's, in
 the Diagnostic's message. Matching is exhaustive: every assertion and every
 Diagnostic (errors and warnings alike) must be annotated, and nothing else.
 Every UNKNOWN assertion must name at least one Cause, and no PROVED one any.
@@ -34,6 +35,7 @@ import pytest
 
 import sqlassert
 from sqlassert import AssertionReport, Report
+from sqlassert.check import step_lines
 
 TESTS_ROOT = Path(__file__).parent
 DEFAULT_DIALECT = "duckdb"
@@ -335,6 +337,8 @@ def mismatches(case: Case, report: Report) -> list[str]:
         else:
             for assertion, want in zip(assertions, expected.outcomes):
                 text = assertion.evidence.explain() if assertion.evidence is not None else ""
+                if assertion.explanation is not None:
+                    text += "\n" + "\n".join(step_lines(assertion.explanation, lambda origin: None))
                 problems.extend(
                     f"{where(line)}: {want.outcome} explanation lacks {part!r}:\n{text or '(no evidence)'}"
                     for part in want.substrings if part not in text

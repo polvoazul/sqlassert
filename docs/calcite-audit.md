@@ -50,8 +50,9 @@ Compare contracts before answers:
   itself, with all of p's facts. Like
   Calcite, we also reject a whole padded side at once (per padding, item 9).
 - **Comparison types.** Calcite's `EquivalenceFinder` and FD projection
-  ignore types and collations. Ours require identity comparison
-  (`value_typing._identity_comparison`, `uniqueness._identity_inputs`).
+  ignore types and collations. Ours require identity comparison, or a
+  function that respects its inputs' equality
+  (`value_typing._identity_comparison`, `value_typing.respects_equality`).
 - **Dialects.** Calcite types MOD/DIVIDE as non-null and GREATEST as strict;
   DuckDB's `1 % 0` is NULL and its `greatest` skips NULLs. We model these per
   dialect (`convert._CHECKED_DIVISION_DIALECTS`, Builtins).

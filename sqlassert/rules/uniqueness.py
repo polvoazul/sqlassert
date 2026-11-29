@@ -32,7 +32,10 @@ from sqlassert.properties import FunctionalDependency, NonNullUniqueSet, UniqueS
 from sqlassert.python_engine import Result, Stratum, all_of, analysis, any_of, current_arena, unknown
 from sqlassert.rules.column_set import Attribute, Closure, RowIdentity
 from sqlassert.rules.equality import _constant_value, _equal_columns, _predicate_constants, _predicate_equalities, _same_set_types, _typed_arms
-from sqlassert.rules.value_typing import _binary_text, _boolean, _identity_comparison, _signed_integer, exact_comparison, fixes, reflected_column, reflected_operand, scalar_typing
+from sqlassert.rules.value_typing import (
+    _binary_text, _boolean, _identity_comparison, _signed_integer, exact_comparison, fixes, reflected_column, reflected_operand, respected_inputs,
+    respects_equality, scalar_typing,
+)
 from sqlassert.rules.nullability import Padding, _null_sources, _padded_sides, non_null_column, non_null_columns
 
 
@@ -180,10 +183,12 @@ def _closure(relation: ir.RelationExpr, columns: frozenset[Attribute], definite:
             if closure is None:
                 continue
             inputs[index] = closure
+            # The one-to-one calls that carried reached columns down.
+            carried = [proof for attribute, proof in delegation.through.items() if attribute in reached]
             for source, attributes in delegation.back.items():
                 for attribute in attributes if source in closure.value.columns else ():
                     if attribute not in reached:
-                        reach(attribute, Result(True, delegation.reason, (relation, attribute), [closure.members[source]]))
+                        reach(attribute, Result(True, delegation.reason, (relation, attribute), [closure.members[source], *carried]))
             for attribute, sources in delegation.computed.items():
                 if sources <= closure.value.columns and attribute not in reached:
                     reason = "A deterministic function of determined input columns"
@@ -381,6 +386,8 @@ class _Delegation:
     reason: str
     valid: Callable[[dict[Attribute, Result[bool]], Callable[[Attribute], bool]], bool] | None = None
     computed: dict[Attribute, frozenset[Attribute]] = field(default_factory=dict)
+    # Why each attribute `down` maps through a one-to-one call keeps rows apart.
+    through: dict[Attribute, Result] = field(default_factory=dict)
 
     def run(self, reached: dict[Attribute, Result[bool]], is_definite: Callable[[Attribute], bool]) -> Result[Closure] | None:
         if self.valid is not None and not self.valid(reached, is_definite):
@@ -449,6 +456,13 @@ def _one_to_one(relation: ir.RelationExpr, source: ir.RelationExpr) -> dict[ir.O
     return mapping | passed
 
 
+def _through(relation: ir.RelationExpr, source: ir.RelationExpr) -> dict[Attribute, Result]:
+    """Each output column `_one_to_one` maps through a call, with why the call
+    keeps different values different (`reflected_column`)."""
+    passed = _pass_through(relation, source)
+    return {column: reflected_column(column.scalar_expr) for column in _one_to_one(relation, source) if column not in passed}
+
+
 def _inverse(down: dict[Attribute, Attribute]) -> dict[Attribute, tuple[Attribute, ...]]:
     """Each input attribute `down` reaches, with every attribute mapped onto it."""
     back: dict[Attribute, tuple[Attribute, ...]] = {}
@@ -463,7 +477,7 @@ def _row_preserving(relation: ir.RelationExpr, source: ir.RelationExpr) -> _Dele
     down[RowIdentity(relation)] = RowIdentity(source)
     return _Delegation(
         source, down, _inverse(down), "Determined in the input",
-        computed=_computed(relation, source),
+        computed=_computed(relation, source), through=_through(relation, source),
     )
 
 
@@ -491,7 +505,8 @@ def _grouped(relation: ir.RelationExpr, source: ir.RelationExpr) -> _Delegation:
                 back[upstream] = (*back.get(upstream, ()), column)
     # A computed column of an Aggregate that is not a grouping item wraps its
     # value in AnyAggregate, so only grouping items and DISTINCT values remain.
-    return _Delegation(source, down, back, "Determined in the input rows", computed=_computed(relation, source))
+    through = {column: proof for column, proof in _through(relation, source).items() if column in down}
+    return _Delegation(source, down, back, "Determined in the input rows", computed=_computed(relation, source), through=through)
 
 
 def _picked(aggregate: ir.Aggregate, base: _Delegation) -> list[_Delegation]:
@@ -530,27 +545,19 @@ def _picked_input(expression: ir.ScalarExpr) -> ir.OutputColumn | None:
 
 
 def _computed(relation: ir.RelationExpr, source: ir.RelationExpr) -> dict[Attribute, frozenset[Attribute]]:
-    """Paulley §3.1.4: each column computed from columns of `source` by a pure
-    function, with those columns. Only columns compared by identity qualify:
-    under NOCASE `'a' = 'A'` while `upper(x) || x` tells them apart, and a
-    DOUBLE's `-0.0 = 0.0` while its text does not."""
+    """Paulley §3.1.4: each column computed from columns of `source` by a
+    function that respects their equality (`respected_inputs`), with those
+    columns. Any pure function of columns compared by identity does; under
+    NOCASE `'a' = 'A'` while `upper(x) || x` tells them apart, and a DOUBLE's
+    `-0.0 = 0.0` while its text does not."""
     computed: dict[Attribute, frozenset[Attribute]] = {}
     for column in relation.output_columns:
         if isinstance(column.scalar_expr, ir.ColumnRef):
             continue  # Pass-through columns map back directly.
-        inputs = _identity_inputs(column.scalar_expr, source.output_columns)
-        if inputs is not None:
+        inputs = respected_inputs(column.scalar_expr).value
+        if inputs is not None and all(read in source.output_columns for read in inputs):
             computed[column] = frozenset(inputs)
     return computed
-
-
-def _identity_inputs(expression: ir.ScalarExpr, columns: tuple[ir.OutputColumn, ...]) -> tuple[ir.OutputColumn, ...] | None:
-    """The columns `expression` is a pure function of, when all are among
-    `columns` and compared by identity."""
-    inputs = ir.determinants(expression)
-    if inputs is None or not all(column in columns and _identity_comparison(column).value for column in inputs):
-        return None
-    return inputs
 
 
 def _join_side(join: ir.Join, left: bool) -> _Delegation:
@@ -596,11 +603,11 @@ def _match_status(join: ir.Join, padded_left: bool) -> frozenset[Attribute] | No
             reads = [operand.column for operand in operands if isinstance(operand, ir.ColumnRef)]
         else:
             # Paulley Lemma 9 (L6): a pure conjunct is fixed by the preserved
-            # columns it reads, when those compare by identity (under NOCASE
+            # columns it reads, when it respects their equality (under NOCASE
             # `'a' = 'A'` while `x LIKE 'a%'` tells them apart).
             inputs = ir.determinants(conjunct)
             reads = [column for column in inputs or () if column in preserved.output_columns]
-            if inputs is None or not all(_identity_comparison(column).value for column in reads):
+            if inputs is None or not all(respects_equality(conjunct, column).value for column in reads):
                 # Volatile, opaque, or read under a collation: only the preserved row fixes it.
                 return frozenset({RowIdentity(preserved)})
         referenced.update(outputs[column] for column in reads if column in preserved.output_columns)
@@ -703,7 +710,7 @@ def _equality_dependencies(conjuncts: tuple[ir.ScalarExpr, ...], outputs: dict[i
     """Dependencies of conjuncts that hold on every row: `a = b` and
     `a IS NOT DISTINCT FROM b` both ways, `a = literal` (or IS NOT DISTINCT
     FROM it) and `a IS NULL` from the empty set, and `b = f(x...)` from
-    `x...` (Paulley Claim 20) when f is pure and they compare by identity."""
+    `x...` (Paulley Claim 20) when f respects their equality."""
     for conjunct in conjuncts:
         evidence = Result(True, f"{clause} conjunct", (conjunct,))
         match conjunct:
@@ -740,8 +747,8 @@ def _equality_dependencies(conjuncts: tuple[ir.ScalarExpr, ...], outputs: dict[i
                     # The comparison must lose nothing, or `b` equals `f(x)` for values of `b` that differ.
                     if not (isinstance(target, ir.ColumnRef) and target.column in outputs and fixes(target, value).value):
                         continue
-                    inputs = _identity_inputs(value, tuple(outputs))
-                    if inputs is not None:
+                    inputs = respected_inputs(value).value
+                    if inputs is not None and all(column in outputs for column in inputs):
                         yield tuple(outputs[column] for column in inputs), outputs[target.column], evidence
                     # One-to-one: `b = a + 1` also gives b -> a, the comparison fixing each side.
                     source = reflected_column(value).value

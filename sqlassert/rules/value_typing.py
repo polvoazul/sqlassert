@@ -343,6 +343,150 @@ def reflected_column(expression: ir.ScalarExpr) -> Result[ir.OutputColumn | None
             return Result(None, "Not one-to-one in a column", (expression,), [operand])
 
 
+def stopping_call(expression: ir.ScalarExpr) -> tuple[ir.Call, str] | None:
+    """Where the walk of `reflected_operand` stops short of a column, when it
+    stops at a call of one varying argument that does not reflect equality:
+    that call and its property function's reason. None when it reaches a
+    column, or stops at anything else."""
+    stop = reflected_operand(expression).value.closed
+    match stop:
+        case ir.Call(arguments=arguments):
+            if sum(ir.determinants(argument) != () for argument in arguments) != 1:
+                return None
+            return stop, call_properties(stop).value.reason
+        case _:
+            return None
+
+
+@analysis(Stratum.COMPARISON)
+def respects_equality(expression: ir.ScalarExpr, column: ir.OutputColumn) -> Result[bool]:
+    """Whether `expression` gives equal values for rows whose values of
+    `column` compare equal, its other columns fixed: whether its value is
+    determined by `column`'s, up to the equality its type compares by (ADR
+    0011, "respects equality").
+
+    Any pure function of a column compared by identity does: equal values are
+    identical. Otherwise each call on the way to the column must respect
+    equality in the argument that leads there (`call_properties`), and the
+    nodes with no property function do where it is clear they do: IS NULL
+    and IS NOT NULL always (equal values are both NULL or both not); AND and
+    OR of booleans; a comparison or IN whose sides compare alike (`_alike`);
+    COALESCE and a simple CASE when each value they may return compares as
+    their result does, and a CASE's operand alike with its WHEN values. An
+    unmodelled function, or composite elements, need not."""
+    inputs = ir.determinants(expression)
+    if inputs is None:
+        return Result(False, "Not a function of the columns it reads", (expression,))
+    if column not in inputs:
+        return Result(True, "Does not read the column", (expression, column))
+    typing = _column_typing(column)
+    if typing.value is not None and typing.value.identity_comparison:
+        return Result(True, "A pure function of a column compared by identity: equal values are identical", (expression, column), [typing])
+    expression = expression.closed
+    match expression:
+        case ir.ColumnRef() | ir.Constant() | ir.NullLiteral():
+            return Result(True, "The column itself", (expression, column))
+        case ir.Call(arguments=arguments):
+            properties = call_properties(expression)
+            parts: list[Result[bool]] = []
+            for argument, respects in zip(arguments, properties.value.respects):
+                if column not in (ir.determinants(argument) or ()):
+                    continue
+                if not respects:
+                    why = f"{expression.description} may tell apart values that compare equal"
+                    return Result(False, why, (expression, column), [properties, typing])
+                parts.append(respects_equality(argument, column))
+            return _respected(expression, column, parts, "Each call on the way respects equality", [properties])
+        case ir.IsNull(operand=operand) | ir.IsNotNull(operand=operand):
+            return _respected(expression, column, [respects_equality(operand, column)], "Equal values are both NULL or both not")
+        case ir.And(parts=operands) | ir.Or(parts=operands):
+            return _respected(expression, column, [respects_equality(part, column) for part in operands], "A function of booleans")
+        case ir.Equality(left=left, right=right) | ir.NullSafeEquality(left=left, right=right):
+            return _compared(expression, column, (left, right))
+        case ir.InList(operand=operand, values=values):
+            return _compared(expression, column, (operand, *values))
+        case ir.Coalesce(arguments=arguments):
+            return _returned(expression, column, (), arguments)
+        case ir.SimpleCase(operand=operand, whens=whens, thens=thens, default=default):
+            return _returned(expression, column, (operand, *whens), (*thens, default))
+        case ir.OpaquePureFunction(description=description):
+            why = f"{description} may tell apart values that compare equal: sqlassert does not model it"
+            return Result(False, why, (expression, column), [typing])
+        case ir.Elements() | ir.OpaqueExpression() | ir.Count() | ir.AnyAggregate() | ir.Accumulation():
+            return Result(False, "Its value is not known to follow the column's", (expression, column), [typing])
+        case _:
+            assert_never(expression)
+
+
+def _respected(
+    expression: ir.ScalarExpr, column: ir.OutputColumn, parts: Sequence[Result[bool]], reason: str, premises: Sequence[Result] = (),
+) -> Result[bool]:
+    failed = next((part for part in parts if not part.value), None)
+    if failed is not None:
+        return Result(False, _why(failed), (expression, column), [*premises, failed])
+    return Result(True, reason, (expression, column), [*premises, *parts])
+
+
+def _why(result: Result) -> str:
+    """A result's own reason, under the claim an analysis wraps it in."""
+    while result.kind == "claim" and result.premises:
+        result = result.premises[0]
+    return result.reason
+
+
+def _alike(a: ir.ValueTyping | None, b: ir.ValueTyping | None) -> bool:
+    """Whether values of `a`, compared with or turned into values of `b`,
+    keep the equality they compare by: `a` compares by identity, or both are
+    text (of the one default collation), both floats, or one type."""
+    if a is None or b is None:
+        return False
+    return a.identity_comparison or a.text and b.text or a.floating and b.floating or a.comparison_type == b.comparison_type
+
+
+def _compared(expression: ir.ScalarExpr, column: ir.OutputColumn, operands: Sequence[ir.ScalarExpr]) -> Result[bool]:
+    """A comparison of `operands` respects equality in `column` when each
+    operand that reads it does, and compares alike with every other operand."""
+    typings = [scalar_typing(operand).value for operand in operands]
+    for operand, typing in zip(operands, typings):
+        if column in (ir.determinants(operand) or ()) and not all(_alike(typing, other) for other in typings):
+            why = f"{expression.origin.detail or 'A comparison'} may compare its sides differently from how they compare alone"
+            return Result(False, why, (expression, column))
+    parts = [respects_equality(operand, column) for operand in operands]
+    return _respected(expression, column, parts, "A comparison of sides that compare alike")
+
+
+def _returned(
+    expression: ir.ScalarExpr, column: ir.OutputColumn, compared: Sequence[ir.ScalarExpr], results: Sequence[ir.ScalarExpr],
+) -> Result[bool]:
+    """COALESCE or a simple CASE: the `compared` operands (a CASE's operand
+    and WHEN values) compare alike, and each of `results` compares as the
+    expression's own result does."""
+    typings = [scalar_typing(operand).value for operand in compared]
+    result = scalar_typing(expression).value
+    alike = all(
+        all(_alike(typing, other) for other in typings) for operand, typing in zip(compared, typings) if column in (ir.determinants(operand) or ())
+    ) and all(_alike(scalar_typing(value).value, result) for value in results if column in (ir.determinants(value) or ()))
+    if not alike:
+        why = f"{expression.origin.detail or 'A COALESCE or CASE'} may turn values that compare equal into ones that do not"
+        return Result(False, why, (expression, column))
+    parts = [respects_equality(operand, column) for operand in (*compared, *results)]
+    return _respected(expression, column, parts, "Each value it returns respects equality")
+
+
+def respected_inputs(expression: ir.ScalarExpr) -> Result[tuple[ir.OutputColumn, ...] | None]:
+    """The columns `expression` is determined by (`ir.determinants`), when it
+    respects equality in each (`respects_equality`); None when it does not, or
+    is not a function of its columns."""
+    inputs = ir.determinants(expression)
+    if inputs is None:
+        return Result(None, "Not a function of the columns it reads", (expression,))
+    parts = [respects_equality(expression, column) for column in inputs]
+    failed = next((part for part in parts if not part.value), None)
+    if failed is not None:
+        return Result(None, _why(failed), (expression,), [failed])
+    return Result(inputs, "Determined by the columns it reads", (expression,), parts)
+
+
 def _widest_integer(typings: Sequence[ir.ValueTyping]) -> ir.ValueTyping | None:
     """The widest of `typings`, when each is a signed integer type: an integer
     type is all that every engine promotes them to."""

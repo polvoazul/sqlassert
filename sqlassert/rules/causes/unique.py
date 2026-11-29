@@ -37,7 +37,7 @@ from sqlassert.reporting import CauseTag, Step
 from sqlassert.rules.column_set import Attribute, Closure, RowIdentity
 from sqlassert.rules.equality import _constant_value, _typed_arms
 from sqlassert.rules.join_cardinality import Side, _unsupported_under, many_to_one_join, one_to_many_join, unproved_join
-from sqlassert.rules.value_typing import untyped_source
+from sqlassert.rules.value_typing import respected_inputs, stopping_call, untyped_source
 from sqlassert.rules.uniqueness import _closure, _definite, _distinct_tags, _functional_dependencies, _one_to_one, _padded_with
 
 # Who can act on each Unproved Join Reason. A cascade is no Cause of its own:
@@ -131,8 +131,9 @@ def walk_dependent(closure: Result[Closure], target: ir.OutputColumn, place: _Pl
                 if inner is not None and all(column in inner.value.columns for column in read):
                     # Its inputs are fixed, yet two equal inputs may give it different values.
                     written = brief(target.origin.detail.rsplit(" AS ", 1)[0])
+                    details = (respected_inputs(target.scalar_expr).reason, _RESPECTS_HINT)
                     return (Step(f"{quoted(target.name)} = {written}: inputs that compare equal may give it different values", False, at.origin,
-                                 "sqlassert", "not-identity", ("only inputs compared by identity fix a computed value: -0.0 = 0.0 as a DOUBLE, but not as text",)),)
+                                 "sqlassert", "not-identity", details),)
             return _follow_value(closure, target, source, place)
         case ir.Join():
             side = join_side(relation, target)
@@ -292,13 +293,34 @@ def _project(closure: Result[Closure], project: ir.Project, source: ir.RelationE
     return (*(_follow(closure, source, place) if passed or not causes else ()), *causes)
 
 
+# What fixes a computed value, for a Cause where a function does not.
+_RESPECTS_HINT = "a function fixes its value only where inputs that compare equal give equal values: -0.0 = 0.0 as a DOUBLE, but not as text"
+
+# What keeps rows apart, for a Cause where a computed key does not.
+_KEEPS_HINT = "only a column, or a function that keeps different values different (x + 1 over integers, a CAST that widens), keeps rows apart"
+
+
 def computed_column(column: ir.OutputColumn, place: _Place) -> Step:
-    """A column whose expression may give rows that differ one value."""
+    """A column whose expression may give rows that differ one value, with
+    the call that may (`merging_call`)."""
     written = brief(column.origin.detail.rsplit(" AS ", 1)[0])
     if isinstance(column.scalar_expr, ir.OpaqueExpression):
         return Step(f"{quoted(column.name)} = {written}: sqlassert does not model its values", False, place.origin, "sqlassert", "opaque-column")
+    merging = merging_call(column.scalar_expr)
     return Step(f"{quoted(column.name)} = {written} may give two rows one value", False, place.origin, "sql", "computed-column",
-                ("only a column itself, or an exact one-to-one function of one (x + 1), keeps rows apart",))
+                (*((merging,) if merging else ()), _KEEPS_HINT))
+
+
+def merging_call(expression: ir.ScalarExpr) -> str | None:
+    """The call in `expression` that may give two values one result, and its
+    property function's reason (`stopping_call`), `CAST(s AS INT): a cast
+    from VARCHAR to INT may make two values one (...)`; None when no one call
+    is to blame."""
+    stop = stopping_call(expression)
+    if stop is None:
+        return None
+    call, reason = stop
+    return f"{brief(call.description)}: {reason}"
 
 
 def _opaque(relation: ir.RelationExpr, place: _Place) -> Step:
@@ -358,12 +380,31 @@ def join_cause(join: ir.Join, matched: Side, side: tuple[Step, ...]) -> Step:
         details.append(f"{reason.construct} is not supported by sqlassert yet")
     if reason.untyped is not None:
         details.append(_type_lost(reason.untyped, reason.detail))
+    merging = _merging_keys(join, matched) if reason.reason == "expression-key" else []
+    details.extend(merging)
     code = reason.reason if reason.detail is None else f"{reason.reason} ({reason.detail})"
     # A key the matched input lacks because of something below it: that is the Cause.
     deferred = reason.reason == "no-unique-set" and any(step.causes() for step in nested)
     tag = None if deferred else _JOIN_TAGS.get(reason.detail or "", _JOIN_TAGS.get(reason.reason, "sql"))
+    if merging:
+        tag = "sql"  # A call that may merge values: the SQL, not sqlassert, matches several rows.
     verb = "is not many-to-one" if matched == "right" else "is not one-to-many"
     return Step(f"{subject} {verb}", False, join.origin, tag, code if tag is not None else None, tuple(details), tuple(nested))
+
+
+def _merging_keys(join: ir.Join, matched: Side) -> list[str]:
+    """For each ON equality, the call in its operand over `matched` that may
+    give two of its rows one value (`merging_call`)."""
+    side = join.right if matched == "right" else join.left
+    found: dict[str, None] = {}
+    for equality in join.conjuncts:
+        if not isinstance(equality, ir.Equality | ir.NullSafeEquality):
+            continue
+        for operand in (equality.left, equality.right):
+            read = ir.determinants(operand)
+            if read and all(column in side.output_columns for column in read) and (merging := merging_call(operand)) is not None:
+                found[merging] = None
+    return list(found)
 
 
 def _type_lost(column: ir.OutputColumn, loss: str | None) -> str:

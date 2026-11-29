@@ -463,7 +463,8 @@ check. `tests/sqltest.py` defines the format (setup, `-- include:`,
 `-- dialect:`, `-- case:`, inline, standalone and `--~!` annotations) and the
 pytest collector. Matching is exhaustive, so a case states every outcome and
 every Diagnostic, warnings included. Quoted substrings after an outcome must
-appear in that assertion's `evidence.explain()`; after a code, in the
+appear in that assertion's `evidence.explain()` or its explanation (the
+walk to its Causes); after a code, in the
 Diagnostic's message. One marker per line; a bare outcome inline, an outcome
 with substrings and every Diagnostic on its own line under the line it checks;
 an annotation goes on its own line when inline it would pass 88 columns.
