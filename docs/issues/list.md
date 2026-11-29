@@ -32,7 +32,7 @@ One line per issue; how to work on them is in [README.md](README.md). Issues 11 
 - [78. Read casts that keep a literal's value in CHECK constraints](0078-read-casts-that-keep-a-literals-value-in-check-constraints.md) — not planned (P4: `'2020-01-01'::date` in a catalog CHECK loses its ENUM; accept casts generally)
 - [73. Pending lowering and classification decisions](0073-pending-lowering-and-classification-decisions.md) — open (P3, needs decisions: QUALIFY and windows, VALUES, computed types, table functions, set operations, join keys, Unproved Join Reason)
 - [46. Certify dialect facts against real engines](0046-certify-dialect-facts.md) — open (probes, runner and provenance done; DuckDB, SQLite, Postgres, MySQL, ClickHouse, Trino certified; Spark 4.3 partly: CAST and zoned-timestamp probes left)
-- [81. One function catalog: each function's typing and properties, decided for every dialect](0081-one-function-catalog.md) — open (P2, needs discussion: one entry per function per dialect, a completeness test, probes over a type grid)
+- [81. One function table: each function's typing and properties, decided for every dialect](0081-one-function-table.md) — open (P2, design settled: one entry per SQLGlot node, typing decided per dialect, a completeness test; phase 1 next)
 - [82. dbt: read what a custom generic test checks from its SQL](0082-dbt-custom-tests-read-from-their-sql.md) — open (P3: project wrappers of built-in tests map to no Property; recognize exact failing-row shapes)
 
 ## Order
@@ -44,8 +44,8 @@ Priorities:
 - **P1:** none open. #41 and #38 are done.
 - **P2:** #79 (profile and optimize analysis time: quadratic in chain depth;
   lowering recursion).
-- **P2, needs discussion:** #81 (one function catalog: typing and
-  properties per function, decided for every dialect).
+- **P2, design settled:** #81 (one function table: typing and
+  properties per function, decided for every dialect; phase 1 next).
 - **P3, needs downloaded corpora:** #69 (DuckDB logic tests, TPC-H/TPC-DS,
   public dbt projects, VeriEQL's LeetCode pairs, run through the oracle
   unchanged), which unblocks #11

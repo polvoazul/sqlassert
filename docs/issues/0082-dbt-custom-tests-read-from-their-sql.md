@@ -32,6 +32,54 @@ by the full Property (it is skippable) but declares nothing downstream, as a
 test with a `where:` config today. A test with no filter could also be a
 Property Declaration.
 
+## Alternative idea: prove the test query empty
+
+A data test passes exactly when its query returns no rows. Instead of
+matching shapes, prove that the compiled test query is empty, whatever the
+test is called or how it is written. A query is empty when its filter is
+never TRUE on any row, and each fact sqlassert has rules out one kind of
+filter:
+
+| Filter in the test | Never TRUE when | Covers |
+|---|---|---|
+| `c is null` | `c` is Not Null | `not_null`, `incremental_not_null` |
+| `c not in (v1, ...)` | `c`'s Enumerated Domain is within `{v1, ...}` | `accepted_values` |
+| `count(*) > 1` per group of `k` | `k` is a Unique Set: every group has one row | `unique`, `unique_combination_of_columns` |
+| `row_number() over (partition by k) > 1` | same: `row_number()` is always 1 | `incremental_unique` |
+
+The rest composes: `false AND F` is false whatever `F` is (unknown
+functions included; WHERE keeps only TRUE rows), and filtering, projecting
+or joining an empty relation is empty, as is a union of empty ones. "At most
+one row per `k`" is the Unique Set itself; other row bounds (at most one row
+overall) fit the same model if a test needs them.
+
+Tradeoffs against shape matching:
+
+- **+ One mechanism for every test:** built-in, package, custom and singular
+  tests alike. dbt's own `unique` compiles to `group by col having count(*) > 1`,
+  so the name mapping could go for proving.
+- **+ Sound by construction:** it proves what the SQL does through the same
+  rules as everything else, no reading of intent; a near-miss shape just
+  stays unproved instead of needing a careful matcher.
+- **+ Composes:** extra filters, CTEs, joins to other relations and `select *`
+  are handled by the general rules, not enumerated.
+- **− New analysis:** a relation Property (Empty) and predicates that are
+  never TRUE from facts (contradiction), which sqlassert does not have.
+  Larger than a matcher.
+- **− Windows:** the `row_number()` case needs window functions, which are
+  in #42 (not planned) and #73 (QUALIFY, undecided). Only
+  `row_number() over (partition by k)` with `k` unique (always 1) is needed.
+- **− Proving only, not declaring:** "this test passed" as a fact for
+  downstream models still needs to know which Property it states, so
+  declarations keep the name mapping (a filtered test declares nothing
+  anyway). Reading facts back out of "this query is empty" is much harder.
+- **− Explanations:** an UNKNOWN must say which row could survive (which
+  fact was missing), not just "not empty", to stay as useful as today's
+  "its Property is not proved".
+- **− Cost:** every test becomes a program to lower and analyze, not a
+  lookup; with thousands of tests per project (1,224 in stellar), it adds
+  to analysis time (#79).
+
 ## Open questions
 
 - How strict the shape match must be to stay sound (a CTE, a `select *`, a
