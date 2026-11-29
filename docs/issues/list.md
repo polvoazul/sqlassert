@@ -31,6 +31,7 @@ One line per issue; how to work on them is in [README.md](README.md). Issues 11 
 - [77. Range joins against small constant tables](0077-range-joins-against-constant-tables.md) — not planned (P4: needs row-count and non-overlap facts; 12 joins in a client audit)
 - [78. Read casts that keep a literal's value in CHECK constraints](0078-read-casts-that-keep-a-literals-value-in-check-constraints.md) — not planned (P4: `'2020-01-01'::date` in a catalog CHECK loses its ENUM; accept casts generally)
 - [83. Flags to distrust declared constraints by source](0083-flags-to-distrust-declared-constraints-by-source.md) — not planned (P4: every declared constraint is trusted (ADR 0012); an opt-out per source, if anyone asks)
+- [84. ClickHouse key semantics: ORDER BY, table engines and FINAL](0084-clickhouse-key-semantics.md) — not planned (P4: a ClickHouse PRIMARY KEY proves uniqueness it never promises; uniqueness comes from ORDER BY under a merging engine with FINAL)
 - [73. Pending lowering and classification decisions](0073-pending-lowering-and-classification-decisions.md) — open (P3, needs decisions: QUALIFY and windows, VALUES, computed types, table functions, set operations, join keys, Unproved Join Reason)
 - [46. Certify dialect facts against real engines](0046-certify-dialect-facts.md) — open (probes, runner and provenance done; DuckDB, SQLite, Postgres, MySQL, ClickHouse, Trino certified; Spark 4.3 partly: CAST and zoned-timestamp probes left)
 - [82. dbt: read what a custom generic test checks from its SQL](0082-dbt-custom-tests-read-from-their-sql.md) — open (P3: project wrappers of built-in tests map to no Property; recognize exact failing-row shapes)
@@ -69,6 +70,7 @@ Priorities:
   literal's value, e.g. `'2020-01-01'::date`, not only text, integer and NUMERIC).
 - **P4, not planned:** #83 (flags to distrust declared constraints by source:
   unenforced, NOT VALID, catalog, dbt contracts; ADR 0012 trusts them all).
+- **P4, not planned:** #84 (ClickHouse: PRIMARY KEY is no Unique Set; ORDER BY is, under a merging engine read with FINAL, per partition).
 - **P4, not planned:** #51-54 (validate Snowflake, BigQuery, Databricks and
   Redshift against a real engine; needs warehouse credentials).
 

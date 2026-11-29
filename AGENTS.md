@@ -71,14 +71,17 @@ the common, well-defined SQL.
 - **On each commit:** run only the focused tests for what changed (the
   `.sqltest` files and test modules it touches) and `ty check sqlassert
   tests`. No full suite, no oracle.
-- **At push time:** whoever pushes runs the full suite and
+
+## Before pushing
+
+If user asks for 'quick push' then skip all of these.
+
+- **Tests:** whoever pushes runs the full suite and
   `pytest --soundness-oracle` on everything not yet pushed
   (`git log @{upstream}..HEAD`), fixes any failure with that context,
   commits the fix, runs the checks below, pushes, then updates the local
   issue tracker (`tmp/issue_tracker.yaml`, rebuilt with
-  `tmp/build_issue_tracker.py`).
-
-## Before pushing
+  `tmp/build_issue_tracker.py`). 
 
 The repository is public. Before every push, check that nothing private
 leaves:
