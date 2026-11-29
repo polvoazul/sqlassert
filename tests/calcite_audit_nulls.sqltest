@@ -148,7 +148,7 @@ SELECT empno, sal FROM emp_nullables WHERE nullif(sal, 0) > 1
 -- case: strong_trim_and_floor
 -- inspired by Strong.createPolicyMap (TRIM, FLOOR are Policy.ANY)
 -- Both are strict Builtins (issue 45, item 13).
-SELECT empno, ename, sal FROM emp_nullables WHERE trim(ename) = 'a' AND floor(sal) = 1  --~ unknown-function "floor()"
+SELECT empno, ename, sal FROM emp_nullables WHERE trim(ename) = 'a' AND floor(sal) = 1
 /**ASSERT NOT NULL(ename)**/  --~ PROVED
 /**ASSERT NOT NULL(sal)**/  --~ PROVED
 
@@ -356,14 +356,14 @@ SELECT sal % comm AS m FROM emp
 -- case: nullability_of_greatest_duckdb
 -- inspired by SqlLibraryOperators.GREATEST_PG (kind GREATEST_PG, not Policy.ANY)
 -- DuckDB's greatest skips NULLs, so one non-null argument suffices (as PostgreSQL's).
-SELECT greatest(mgr, 1) AS g, least(1, mgr) AS l, greatest(mgr, mgr) AS n FROM emp  --~ unknown-function "greatest()", unknown-function "greatest()", unknown-function "least()"
+SELECT greatest(mgr, 1) AS g, least(1, mgr) AS l, greatest(mgr, mgr) AS n FROM emp
 /**ASSERT NOT NULL(g, l)**/  --~ PROVED
 /**ASSERT NOT NULL(n)**/  --~ UNKNOWN
 
 -- case: nullability_of_greatest_mysql
 -- dialect: mysql
 -- MySQL's greatest is NULL when any argument is: not modelled.
-SELECT greatest(mgr, 1) AS g FROM emp  --~ unknown-function "greatest()"
+SELECT greatest(mgr, 1) AS g FROM emp
 /**ASSERT NOT NULL(g)**/  --~ UNKNOWN
 
 -- case: nullability_of_grouped_max_and_sum

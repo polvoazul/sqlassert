@@ -62,12 +62,12 @@ SELECT id FROM t /**ASSERT NOT NULL(id)**/  --~ PROVED
 -- case: bigquery_concat_is_null_when_an_argument_is
 -- dialect: bigquery
 CREATE TABLE t (s STRING);
-SELECT concat(s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN, unknown-function "concat()"
+SELECT concat(s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
 
 -- case: bigquery_concat_of_non_null_arguments_is_non_null
 -- dialect: bigquery
 CREATE TABLE t (n INT64 NOT NULL);
-SELECT concat(CAST(n AS STRING), 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED, unknown-function "concat()"
+SELECT concat(CAST(n AS STRING), 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
 
 -- case: databricks_a_primary_key_is_knowledge
 -- dialect: databricks
@@ -106,7 +106,7 @@ SELECT n, sum(n) AS s FROM t GROUP BY n /**ASSERT NOT NULL(s)**/  --~ PROVED
 -- case: spark_greatest_skips_nulls
 -- dialect: spark
 CREATE TABLE t (n INT NOT NULL, m INT);
-SELECT greatest(m, n) AS g FROM t /**ASSERT NOT NULL(g)**/  --~ PROVED, unknown-function "greatest()"
+SELECT greatest(m, n) AS g FROM t /**ASSERT NOT NULL(g)**/  --~ PROVED
 
 -- case: spark_a_subscript_is_null_for_a_null_array
 -- dialect: spark
@@ -178,12 +178,12 @@ SELECT code FROM t /**ASSERT UNIQUE(code)**/  --~ PROVED
 -- Unlike Spark's and Postgres's, Snowflake's concat_ws does not skip NULL.
 -- dialect: snowflake
 CREATE TABLE t (s VARCHAR);
-SELECT concat_ws(',', s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN, unknown-function "concat_ws()"
+SELECT concat_ws(',', s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
 
 -- case: snowflake_concat_ws_of_non_null_arguments_is_non_null
 -- dialect: snowflake
 CREATE TABLE t (s VARCHAR NOT NULL);
-SELECT concat_ws(',', s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED, unknown-function "concat_ws()"
+SELECT concat_ws(',', s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
 
 -- case: clickhouse_concat_ws_is_null_when_a_value_is
 -- dialect: clickhouse

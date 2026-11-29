@@ -31,7 +31,6 @@
     "function(Ceil)": {"tentative": "from BigQuery's function reference pages and memory, not certified; documented at https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/mathematical_functions; the type grid's probes have not run here"},
     "function(Chr)": {"tentative": "from BigQuery's function reference pages and memory, not certified; the type grid's probes have not run here"},
     "function(Concat)": {"tentative": "from BigQuery's function reference pages and memory, not certified; documented at https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/string_functions#concat; the type grid's probes have not run here"},
-    "function(ConcatWs)": {"tentative": "from BigQuery's function reference pages and memory, not certified; the type grid's probes have not run here"},
     "function(Cos)": {"tentative": "from BigQuery's function reference pages and memory, not certified; the type grid's probes have not run here"},
     "function(DPipe)": {"tentative": "from BigQuery's function reference pages and memory, not certified; documented at https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/string_functions#concat; the type grid's probes have not run here"},
     "function(DateDiff)": {"tentative": "from BigQuery's function reference pages and memory, not certified; the type grid's probes have not run here"},

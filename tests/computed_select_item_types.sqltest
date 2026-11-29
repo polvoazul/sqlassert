@@ -133,12 +133,12 @@ FROM wanted
 -- case: mysql_hashes_of_non_null_values_are_non_null
 -- MySQL claims md5 and sha1 strict and total, but not sha2: its length is free.
 -- dialect: mysql
-SELECT md5(COALESCE(code, '')) AS k1, sha1(COALESCE(code, '')) AS k2 FROM badges  --~ unknown-function "md5()", unknown-function "sha()"
+SELECT md5(COALESCE(code, '')) AS k1, sha1(COALESCE(code, '')) AS k2 FROM badges
 /**ASSERT NOT NULL(k1, k2)**/  --~ PROVED
 
 -- case: mysql_sha2_of_a_non_null_value_is_not_known_non_null
 -- dialect: mysql
-SELECT sha2(COALESCE(code, ''), 256) AS k FROM badges  --~ unknown-function "sha2()"
+SELECT sha2(COALESCE(code, ''), 256) AS k FROM badges
 /**ASSERT NOT NULL(k)**/  --~ UNKNOWN
 
 -- case: trino_digests_of_non_null_values_are_non_null

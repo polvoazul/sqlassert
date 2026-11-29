@@ -19,7 +19,7 @@ SELECT n / 2 AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
 
 -- case: greatest_skips_nulls
 -- greatest and least are NULL only when every argument is.
-SELECT greatest(m, 1) AS g, least(m, n) AS l, greatest(m, m) AS x FROM t  --~ unknown-function "greatest()", unknown-function "greatest()", unknown-function "least()"
+SELECT greatest(m, 1) AS g, least(m, n) AS l, greatest(m, m) AS x FROM t
 /**ASSERT NOT NULL(g, l)**/  --~ PROVED
 /**ASSERT NOT NULL(x)**/  --~ UNKNOWN
 
