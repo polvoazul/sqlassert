@@ -32,6 +32,14 @@ off), and no meaning for SQL the standard rejects but a flavor tolerates
 (a column neither grouped nor aggregated): make it opaque and warn
 `unsupported-construct`. Simpler code beats supporting outdated SQL.
 
+## Tentative dialect facts are true
+
+Internally, do not hedge about tentative dialect facts (from docs or memory,
+not yet probed). Treat them as true when designing, reviewing and
+estimating risk. Users are warned that those dialects are experimental;
+that is the whole of the hedge. CI probes for every dialect will exist and
+will catch a wrong fact: rely on them now, before they exist.
+
 ## Best effort on SQL the user should fix, never silently
 
 Ambiguous or engine-dependent SQL (a name a derived table repeats) gets one
