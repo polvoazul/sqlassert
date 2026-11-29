@@ -752,8 +752,9 @@ turns each dialect's spelling into a node. An entry gives
   included), `family(i)` (its base type, parameters dropped), `on_arg(i,
   {FAMILY: ...}, otherwise=...)` (by the argument's `ir.TypeFamily`),
   `common(i, j, ...)`, `target` (a CAST's), `ABSENT` (no SQL in the dialect
-  parses to the node), `UNDECIDED` (not looked at yet) or
-  `unmodelled(Reason.X)` (looked at, not modelled, and why).
+  parses to the node), `UNDECIDED` (not looked at yet; a test pins how many remain, and the number may
+  only fall) or `unmodelled(Reason.X)` (looked at, not modelled, and why). `ABSENT`
+  is also where the engine has no such function: any type claimed would be vacuous.
 
 A missing keyword is an error for the type checker and at import, so every
 dialect is decided explicitly. A function with a result type is a `Call` of a
@@ -763,6 +764,12 @@ where it is written. An argument of unknown type gives an unknown result,
 silently. Arithmetic's type is the shorthand `PROMOTED`, built from the same
 words. The dialects not listed in `dialects.py` decide nothing: their entries
 are `UNDECIDED`.
+
+DuckDB's keywords are proposed from the engine: `scripts/propose_typing.py`
+runs `typeof(f(x))` in the in-process DuckDB over one literal per
+`ir.TypeFamily` for each entry's example, and prints the keyword it implies beside
+the current one. Every other dialect's are decided from its documentation and
+memory (tentative facts are true, AGENTS.md).
 
 Provenance of a result type is per fact (`result_type(Node)=TYPE` and
 `result_type(Node,ARGTYPE)=TYPE`, "Certifying facts"). A decision outside the

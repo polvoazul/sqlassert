@@ -509,6 +509,11 @@ _ARGUMENT_VALUES: dict[str, str] = {
     "TIMESTAMP WITH TIME ZONE": "CAST('2020-01-15 10:00+00' AS TIMESTAMP WITH TIME ZONE)", "INTERVAL": "INTERVAL 3 DAY",
     "VARCHAR": "CAST('a' AS VARCHAR)", "BLOB": "CAST('a' AS BLOB)",
 }
+_ARGUMENT_VALUES.update({
+    "integer": "CAST(1 AS INTEGER)", "decimal": "CAST(1.5 AS DECIMAL(10, 2))", "float": "CAST(1.5 AS DOUBLE)", "text": "CAST('a' AS VARCHAR)",
+    "boolean": "true", "uuid": "uuid()", "date": "DATE '2020-01-15'", "time": "TIME '10:00:00'", "timestamp": "TIMESTAMP '2020-01-15 10:00:00'",
+    "timestamptz": "CAST('2020-01-15 10:00:00+00' AS TIMESTAMP WITH TIME ZONE)",
+})
 # Argument types a function keeping its argument's type (`("*", "=")`) is probed over.
 _KEPT_VALUES = (
     "CAST(1 AS INTEGER)", "CAST(1 AS BIGINT)", "CAST(1 AS SMALLINT)", "CAST(1 AS TINYINT)", "CAST(1 AS HUGEINT)", "CAST(1 AS UTINYINT)",
@@ -551,25 +556,58 @@ def _fixed_result_types(dialect: str) -> list[tuple[str, str]]:
     ]
 
 
+# Arithmetic is typed by its operands, not by the family of its first (`PROMOTED`, `NEGATED`): no fact.
+_OPERAND_TYPED = {"Add", "Sub", "Mul", "Neg"}
+
+
 def _argument_result_types(dialect: str) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
     """The functions whose result type follows an argument's, each as (node,
-    ((argument type, result type), ...)), `("*", "=")` for one that keeps it."""
+    ((argument type, result type), ...)): `("*", "=")` for one that keeps any
+    type, and per family of the first argument its result type, `=` where it
+    keeps the argument's and `~` where it keeps the base type, the parameters
+    dropped. The argument types are those of `_ARGUMENT_TYPES`, else the family's name."""
     found: list[tuple[str, tuple[tuple[str, str], ...]]] = []
     for function in functions.FUNCTIONS:
         typing = functions.keyword(function, dialect)
+        if function.key in _OPERAND_TYPED:
+            continue
         if isinstance(typing, function_table.Keep) and typing.index == 0:
             found.append((function.key, (("*", "="),)))
-        elif (
-            isinstance(typing, function_table.OnArg) and typing.index == 0
-            and all(isinstance(branch, str) for branch in typing.branches.values())
-        ):
-            mapping = tuple(
-                (argument_type, str(branch)) for family, branch in typing.branches.items()
-                for argument_type in _ARGUMENT_TYPES.get(dialect, {}).get(family, ())
-            )
+        elif isinstance(typing, function_table.OnArg) and typing.index == 0:
+            mapping = []
+            for family, branch in typing.branches.items():
+                if isinstance(branch, str):
+                    result = branch
+                elif isinstance(branch, function_table.Keep) and branch.index == 0:
+                    result = "="
+                elif isinstance(branch, function_table.FamilyOf) and branch.index == 0:
+                    result = "~"
+                else:
+                    continue
+                mapping.extend((argument_type, result) for argument_type in _ARGUMENT_TYPES.get(dialect, {}).get(family, (family,)))
             if mapping:
-                found.append((function.key, mapping))
+                found.append((function.key, tuple(mapping)))
     return found
+
+
+def _example(function_key: str) -> str | None:
+    function = next(function for function in functions.FUNCTIONS if function.key == function_key)
+    return function.example if function.spelling == "duckdb" else None
+
+
+def _template(function_key: str) -> str | None:
+    """The function's example with `{0}` for its first argument (DuckDB spelling)."""
+    function = next(function for function in functions.FUNCTIONS if function.key == function_key)
+    if function.spelling != "duckdb":
+        return None
+    call = sqlglot.parse_one("SELECT " + function.example, read="duckdb").expressions[0]
+    if isinstance(call, exp.Anonymous):
+        call.set("expressions", [exp.var("__ARG__"), *call.expressions[1:]])
+    elif "this" in call.args:
+        call.set("this", exp.var("__ARG__"))
+    else:
+        return None
+    return call.sql(dialect="duckdb").replace("{", "{{").replace("}", "}}").replace("__ARG__", "{0}")
 
 
 def _result_type_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
@@ -582,7 +620,9 @@ def _result_type_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact
         if node in names:
             shape = _shape(names[node], dialect)
             calls.append(getattr(exp, node)(this=shape.ordinary[0], **dict(shape.extra)))
-        for call in _RESULT_TYPE_CALLS.get(node, ()):
+        for call in _RESULT_TYPE_CALLS.get(node) or (_example(node),):
+            if call is None:
+                continue
             parsed = sqlglot.parse_one(call, read="duckdb")
             if (f"Anonymous:{parsed.name.lower()}" if isinstance(parsed, exp.Anonymous) else type(parsed).__name__) == node and _writable(parsed, dialect):
                 calls.append(parsed)
@@ -601,7 +641,7 @@ def _result_type_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact
         )
         yield Fact(f"result_type({node})={type_name}", remedy, checks)
     for node, mapping in _argument_result_types(dialect):
-        template = _ARGUMENT_RESULT_CALLS.get(node)
+        template = _ARGUMENT_RESULT_CALLS.get(node) or _template(node)
         for argument_type, type_name in mapping:
             name = f"result_type({node},{argument_type})={type_name}"
             remedy = f"drop {argument_type} of {node} for {dialect} from functions/table.py"
@@ -619,8 +659,18 @@ def _result_type_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact
                     for index, value in enumerate(_KEPT_VALUES)
                 )
             else:
-                call = _dialect_sql(template.format(_ARGUMENT_VALUES[argument_type]), dialect)
-                checks = (Check(f"SELECT CASE WHEN lower({_TYPE_OF[dialect].format(call)}) = lower('{type_name}') THEN 1 ELSE 0 END", "true"),)
+                value = _ARGUMENT_VALUES[argument_type]
+                call = _TYPE_OF[dialect].format(_dialect_sql(template.format(value), dialect))
+                if type_name in ("=", "~"):
+                    # Keeps the argument's type, or its base type with the parameters dropped.
+                    argument = _TYPE_OF[dialect].format(_dialect_sql(value, dialect))
+                    if type_name == "~":
+                        call, argument = (f"split_part({text}, '(', 1)" for text in (call, argument))
+                    query = f"SELECT CASE WHEN {call} = {argument} THEN 1 ELSE 0 END"
+                else:
+                    query = f"SELECT CASE WHEN lower({call}) = lower('{type_name}') THEN 1 ELSE 0 END"
+                # An engine rejecting the argument type at bind time claims nothing for it.
+                checks = (Check(query, "true", accepted_error=_BIND_ERROR),)
             yield Fact(name, remedy, checks)
 
 

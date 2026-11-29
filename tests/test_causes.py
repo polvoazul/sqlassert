@@ -491,7 +491,7 @@ def test_an_untyped_key_names_where_its_type_is_lost():
 
 @pytest.mark.parametrize(("key", "why"), [
     ("CASE WHEN id > 0 THEN concat(doc, 'a') ELSE 'b' END", "CONCAT(doc, 'a') has no result type sqlassert knows"),
-    ("greatest(id, 2) + 1", "GREATEST(id, 2) has no result type sqlassert knows"),
+    ("array_length(doc) + 1", "ARRAY_LENGTH(doc) has no result type sqlassert knows"),
     ("my_udf(doc)", "sqlassert does not model it"),
 ])
 def test_an_untyped_key_says_why_its_type_is_unknown(key: str, why: str):

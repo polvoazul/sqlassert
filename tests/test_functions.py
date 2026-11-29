@@ -10,6 +10,7 @@ from sqlglot import exp
 from sqlassert import functions, ir
 from sqlassert.declared_types import declared_typing
 from sqlassert.dialects import MODELLED_DIALECTS, semantics
+from sqlassert.sql_parse import sqlassert_dialect
 from sqlassert.functions import table
 from sqlassert.functions.load import _entries
 
@@ -91,3 +92,43 @@ def test_a_function_without_a_result_type_is_untyped_and_one_with_is_typed():
     for dialect, typed in (("sqlite", False), ("duckdb", True)):
         found = functions.call(dialect, exp.Abs(this=exp.column("a")))
         assert found is not None and found[0].typed is typed
+
+
+# The number of keywords still `UNDECIDED`: it may only fall (issue 81, target 5).
+PINNED_UNDECIDED = 0
+
+
+def test_the_undecided_keywords_only_fall():
+    undecided = [
+        (function.key, dialect) for function in functions.FUNCTIONS for dialect in table.DIALECTS
+        if isinstance(functions.keyword(function, dialect), table.Undecided)
+    ]
+
+    assert len(undecided) <= PINNED_UNDECIDED, undecided
+
+
+def _item(sql: str, dialect: str) -> exp.Expr:
+    select = sqlglot.parse_one("SELECT " + sql, read=sqlassert_dialect(dialect))
+    assert isinstance(select, exp.Select)
+    return select.expressions[0]
+
+
+def test_every_example_is_its_node_in_every_dialect_not_absent():
+    """The example, read in its spelling's dialect (DuckDB's), is the entry's node
+    when written in each dialect, or when the same text is read in it."""
+    failures = []
+    for function in functions.FUNCTIONS:
+        source = _item(function.example, function.spelling)
+        for dialect in table.DIALECTS:
+            if isinstance(functions.keyword(function, dialect), table.Absent):
+                continue
+            found = []
+            for read in (lambda: _item(source.sql(dialect=sqlassert_dialect(dialect)), dialect), lambda: _item(function.example, dialect)):
+                try:
+                    found.append(functions.key(read()))
+                except Exception as error:  # noqa: BLE001 - a dialect that cannot write or read it
+                    found.append(type(error).__name__)
+            if function.key not in found:
+                failures.append((function.key, dialect, found))
+
+    assert failures == []
