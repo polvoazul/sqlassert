@@ -27,6 +27,7 @@ nav = [
 [project.theme]
 language = "en"
 favicon = "assets/favicon.svg"
+logo = "assets/favicon.svg"
 features = [
   "content.code.copy",
   "navigation.sections",

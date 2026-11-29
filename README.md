@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/polvoazul/sqlassert/main/docs/site/assets/favicon.svg" width="72" alt="sqlassert logo">
+
 # sqlassert
 
 [![PyPI version](https://img.shields.io/pypi/v/sqlassert)](https://pypi.org/project/sqlassert/)

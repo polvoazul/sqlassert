@@ -25,7 +25,8 @@ PAGE = """<!doctype html>
 <style>
 :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #0b1119; color: #edf5fc; }
 body { max-width: 80rem; margin: 0 auto; padding: clamp(1rem, 4vw, 3rem); }
-h1 { margin: 0 0 .4rem; font-size: 2.6rem; }
+h1 { margin: 0 0 .4rem; font-size: 2.6rem; display: flex; align-items: center; gap: .5rem; }
+.mark { flex: none; }
 header p { margin: 0 0 1.8rem; color: #b0c1d3; }
 nav, footer { display: flex; flex-wrap: wrap; gap: .6rem; }
 footer { justify-content: space-between; margin-top: 1.15rem; }
@@ -49,7 +50,7 @@ mark { color: #ffdb9e; background: #3d3022; border-left: 3px solid #ffc979; padd
 .removed { color: #ff9eaa; }
 @media (max-width: 52rem) { .columns { grid-template-columns: 1fr; } }
 </style>
-<header><h1>sqlassert</h1><p>Simplify and catch SQL bugs before they ship</p></header>
+<header><h1><svg class="mark" viewBox="0 0 64 64" width="2.6rem" height="2.6rem" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#0f172a"/><path d="M14 18v28c0 5 8 9 18 9s18-4 18-9V18" fill="#1e40af"/><ellipse cx="32" cy="18" rx="18" ry="8" fill="#3b82f6"/><path d="M22 37l7 7 13-14" fill="none" stroke="#a7f3d0" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg> sqlassert</h1><p>Simplify and catch SQL bugs before they ship</p></header>
 <nav aria-label="Choose an example">%%BUTTONS%%</nav>
 <main>%%SLIDES%%</main>
 <footer aria-label="Walkthrough controls">
