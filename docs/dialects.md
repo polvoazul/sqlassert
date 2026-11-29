@@ -750,7 +750,8 @@ turns each dialect's spelling into a node. An entry gives
   argument is no call of the function (`floor(x, 2)` is not `floor(x)`) and is
   typed but not modelled, unless the key is in `ignores`;
 - an `example` call, in DuckDB spelling (`spelling` names another dialect
-  where DuckDB has none), which a test reads as the node in every dialect not `ABSENT`;
+  where DuckDB has none), which a test reads as the node in every dialect not
+  `UNREACHABLE`, and as no such node in each `UNREACHABLE` one;
 - `VOLATILE` in place of a property function for a function that is no
   function of its arguments (`now()`, `random()`, `current_date`): it has a type
   but lowers to an `OpaqueExpression` carrying it, never to a `Call`;
@@ -760,10 +761,14 @@ turns each dialect's spelling into a node. An entry gives
   {FAMILY: ...}, otherwise=...)` (by the argument's `ir.TypeFamily`),
   `on_literal(key, {value: ...}, otherwise=...)` (by a literal the call is
   written with: `extract(epoch FROM ts)`, MySQL's `str_to_date` format),
-  `common(i, j, ...)`, `target` (a CAST's), `ABSENT` (no SQL in the dialect
-  parses to the node), `UNDECIDED` (not looked at yet; a test pins how many remain, and the number may
-  only fall) or `unmodelled(Reason.X)` (looked at, not modelled, and why). `ABSENT`
-  is also where the engine has no such function: any type claimed would be vacuous.
+  `on_arity({n: ...}, otherwise=...)` (by the number of arguments: Postgres's
+  `round(x)` and `round(x, k)`), `common(i, j, ...)`, `target` (a CAST's),
+  `UNREACHABLE` (no SQL of the dialect lowers to the node: SQLGlot has no
+  spelling of it there, or reads it as another node), `ABSENT` (SQLGlot reads
+  the dialect's SQL as the node, but the engine has no such function; probed as
+  `absent(Node)`: the engine rejects the call), `UNDECIDED` (not looked at yet;
+  a test pins how many remain, and the number may only fall) or
+  `unmodelled(Reason.X)` (looked at, not modelled, and why).
 
 A missing keyword is an error for the type checker and at import, so every
 dialect is decided explicitly. A function with a result type is a `Call` of a

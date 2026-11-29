@@ -93,3 +93,20 @@ WITH floors AS (SELECT DISTINCT floor(n) AS k FROM t)
 SELECT *
 FROM t
 /**ASSERT MANY TO ONE**/ JOIN floors ON t.n = floors.k  --~ UNKNOWN
+
+-- case: try_cast_keeps_a_key_where_the_cast_would
+-- The NULLs of failed casts equal nothing, so TRY_CAST is one-to-one where CAST is.
+SELECT TRY_CAST(id AS VARCHAR) AS k FROM items /**ASSERT UNIQUE(k)**/  --~ PROVED
+
+-- case: try_cast_of_a_non_null_value_may_be_null
+SELECT TRY_CAST(id AS VARCHAR) AS k FROM items /**ASSERT NOT NULL(k)**/  --~ UNKNOWN
+
+-- case: postgres_round_is_typed_by_its_number_of_arguments
+-- `on_arity`: `round(n)` of an integer is a double precision, `round(n, 2)` a numeric; both typed.
+-- dialect: postgres
+CREATE TABLE t (n INTEGER NOT NULL);
+SELECT round(n) AS a, round(n, 2) AS b FROM t
+
+-- case: round_of_a_non_null_value_is_non_null
+-- Strict, and total where arithmetic is checked (DuckDB), as `floor` is.
+SELECT round(id) AS r, round(id, 2) AS s FROM items /**ASSERT NOT NULL(r, s)**/  --~ PROVED

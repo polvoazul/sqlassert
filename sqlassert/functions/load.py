@@ -16,8 +16,8 @@ from sqlassert import ir
 from sqlassert.declared_types import declared_typing
 from sqlassert.dialects import DialectSemantics, semantics
 from sqlassert.functions.table import (
-    CONSERVATIVE, FUNCTIONS, Absent, Common, FamilyOf, Function, Keep, OnArg, OnLiteral, PerDialect, Properties, Shape, Target, Typing,
-    Undecided, Unmodelled, Volatile,
+    CONSERVATIVE, FUNCTIONS, Absent, Common, FamilyOf, Function, Keep, OnArg, OnArity, OnLiteral, PerDialect, Properties, Shape, Target, Typing,
+    Undecided, Unmodelled, Unreachable, Volatile,
 )
 
 # What a decimal is after any function of it: its precision and scale are not
@@ -56,24 +56,24 @@ def call(dialect: str, expression: Expr) -> tuple[ir.Builtin, list[Expr]] | None
         if entry.modelled:
             builtin = entry.builtin(Shape(function.name, sum(not name.startswith("*") for name in signature), any(name.startswith("*") for name in signature)))
             if builtin.accepts(len(values)):
-                return _by_literal(entry, builtin, expression), values
+                return _by_literal(entry, builtin, expression, len(values)), values
         elif entry.typed:
-            return _by_literal(entry, entry.conservative(Shape(function.name, len(values))), expression), values
+            return _by_literal(entry, entry.conservative(Shape(function.name, len(values))), expression, len(values)), values
     if entry.typed:
         values = list(expression.iter_expressions())
-        return _by_literal(entry, entry.conservative(Shape(function.name, len(values))), expression), values
+        return _by_literal(entry, entry.conservative(Shape(function.name, len(values))), expression, len(values)), values
     return None
 
 
-def _by_literal(entry: _Entry, builtin: ir.Builtin, expression: Expr) -> ir.Builtin:
+def _by_literal(entry: _Entry, builtin: ir.Builtin, expression: Expr, arity: int) -> ir.Builtin:
     """`builtin`, typed by the literal the call is written with where its
     keyword branches on one (`on_literal`)."""
     if not entry.literal_keys:
         return builtin
-    resolved = _resolve(entry.typing, expression)
+    resolved = _resolve(entry.typing, expression, arity)
     compiled = _compile(resolved, entry.dialect)
     return replace(
-        builtin, typing=compiled.function, typing_reads=compiled.reads, typed=not isinstance(resolved, Absent | Undecided | Unmodelled),
+        builtin, typing=compiled.function, typing_reads=compiled.reads, typed=not isinstance(resolved, Absent | Unreachable | Undecided | Unmodelled),
     )
 
 
@@ -85,13 +85,15 @@ def _literal(expression: Expr, key: str) -> str | None:
     return None
 
 
-def _resolve(typing: Typing, expression: Expr) -> Typing:
+def _resolve(typing: Typing, expression: Expr, arity: int | None = None) -> Typing:
     """`typing` with each `on_literal` replaced by the branch the call's literal picks."""
     match typing:
         case OnLiteral(key, branches, otherwise):
-            return _resolve(branches.get(_literal(expression, key) or "", otherwise), expression)
+            return _resolve(branches.get(_literal(expression, key) or "", otherwise), expression, arity)
+        case OnArity(branches, otherwise):
+            return _resolve(branches.get(arity, otherwise) if arity is not None else otherwise, expression, arity)
         case OnArg(index, branches, otherwise):
-            return OnArg(index, {family: _resolve(branch, expression) for family, branch in branches.items()}, _resolve(otherwise, expression))
+            return OnArg(index, {family: _resolve(branch, expression, arity) for family, branch in branches.items()}, _resolve(otherwise, expression, arity))
         case _:
             return typing
 
@@ -205,7 +207,7 @@ class _Entry:
     @property
     def typed(self) -> bool:
         """Whether the dialect gives it a result type, fixed or following its arguments."""
-        return not isinstance(self.typing, Absent | Undecided | Unmodelled)
+        return not isinstance(self.typing, Absent | Unreachable | Undecided | Unmodelled)
 
     def builtin(self, shape: Shape) -> ir.Builtin:
         return self._build(shape, self.properties)
@@ -264,6 +266,8 @@ def _indices(typing: Typing) -> list[int]:
             return [index]
         case OnArg(index, branches, otherwise):
             return [index, *(i for branch in (*branches.values(), otherwise) for i in _indices(branch))]
+        case OnArity(branches, otherwise):
+            return [i for branch in (*branches.values(), otherwise) for i in _indices(branch)]
         case OnLiteral(_, branches, otherwise):
             return [i for branch in (*branches.values(), otherwise) for i in _indices(branch)]
         case Common(indices):
@@ -274,7 +278,7 @@ def _indices(typing: Typing) -> list[int]:
 
 def _has_literal(typing: Typing) -> bool:
     match typing:
-        case OnLiteral():
+        case OnLiteral() | OnArity():
             return True
         case OnArg(_, branches, otherwise):
             return any(_has_literal(branch) for branch in (*branches.values(), otherwise))
@@ -331,7 +335,7 @@ def _compile(typing: Typing, dialect: str) -> _Compiled:
             return _Compiled(lambda arguments: ir.common_typing([_argument(arguments, index) for index in indices]), indices)
         case Unmodelled(reason):
             return _Compiled(lambda arguments: (None, reason.value), ())
-        case Target() | Absent() | Undecided():
+        case Target() | Absent() | Unreachable() | Undecided():
             return _Compiled(ir.untyped, ())
         case _:
             raise TypeError(f"not a typing: {typing!r}")

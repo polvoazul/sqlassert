@@ -200,6 +200,7 @@ _SHAPES: dict[str, _Shape] = {
         "VARCHAR", (exp.Literal.string("1"),), bad=((_X,), (exp.Literal.string("99999999999999999999"),)),
         extra=(("to", exp.DataType.build("BIGINT")),),
     ),
+    "TRY_CAST": _Shape("VARCHAR", (exp.Literal.string("1"),), extra=(("to", exp.DataType.build("BIGINT")),)),
     "BETWEEN": _Shape("INT", (_n(1), _n(0), _n(2)), bad=((_n(1), _X, _n(2)),)),
     "||": _Shape("VARCHAR", (exp.Literal.string("a"), exp.Literal.string("b"))),
     "concat": _Shape("VARCHAR", (exp.Literal.string("a"),)),
@@ -217,6 +218,7 @@ _SHAPES: dict[str, _Shape] = {
     "abs": _Shape("BIGINT", (_n(-1),), overflow=((_BIGINT_MIN,),), bad=((_X,),)),
     "floor": _Shape("DOUBLE", (exp.Literal.number("1.5"),), bad=((_X,),)),
     "ceil": _Shape("DOUBLE", (exp.Literal.number("1.5"),), bad=((_X,),)),
+    "round": _Shape("DOUBLE", (exp.Literal.number("1.5"),), bad=((_X,),)),
     "nullif": _Shape("INT", (_n(1), _n(2))),
     "to_base64": _Shape("VARBINARY", (_cast("a", "VARBINARY"),)),
     "timestamp": _Shape("DATE", (_cast("2020-01-01", "DATE"),)),
@@ -240,7 +242,7 @@ def _shape(name: str, dialect: str) -> _Shape:
 
 
 # The flag each Builtin's totality and injectivity rest on (`functions/table.py`).
-_ARITHMETIC = {"+", "-", "*", "unary -", "CAST", "abs", "floor", "ceil"}
+_ARITHMETIC = {"+", "-", "*", "unary -", "CAST", "abs", "floor", "ceil", "round"}
 _DIVISION = {"/", "//", "%"}
 _TEXT = {
     "||": "make `||` CONSERVATIVE in functions/table.py", "concat": "make concat CONSERVATIVE in functions/table.py",
@@ -346,6 +348,10 @@ _DATA_ERROR = (
 _SPELLINGS: dict[str, tuple[str, ...]] = {"//": ("{0} DIV {1}",)}
 
 
+# A Builtin's name a dialect's engine does not call it by (Spark's is `base64`).
+_NO_SPELLING = {(dialect, "to_base64") for dialect in ("spark", "databricks", "hive")}
+
+
 def _spell(node: Expr, name: str, dialect: str) -> dict[str, str]:
     """`node` as the dialect's users may write it, by way of writing: each SQL
     that sqlassert parses back to the same node type (SQLGlot writes DuckDB's
@@ -356,7 +362,7 @@ def _spell(node: Expr, name: str, dialect: str) -> dict[str, str]:
     written = [argument.sql(dialect=dialect) for argument in [*arguments, *listed]]
     spellings = {"sqlglot": node.sql(dialect=dialect)}
     spellings.update((f"form {i}", spelling.format(*written)) for i, spelling in enumerate(_SPELLINGS.get(name, ())))
-    if name.isidentifier():  # A function: also its own name with the arguments as written.
+    if name.isidentifier() and (dialect, name) not in _NO_SPELLING:  # A function: also its own name with the arguments as written.
         spellings["function"] = f"{name}({', '.join(written)})"
     found: dict[str, str] = {}
     for key, text in spellings.items():
@@ -480,7 +486,7 @@ _FIXTURES: dict[str, _Fixture] = {
     ),
     "interval": _Fixture("3 days", ("1 day", "2 days", "1 month"), (("30 days", "1 month"),)),
     "bytes": _Fixture("a", ("a", "A", "01", "1", "a ")),
-    "json": _Fixture('{"a": 1}', ('{"a": 1}', '{"a": 2}', "[1]")),
+    "json": _Fixture("[1, 2]", ('{"a": 1}', '{"a": 2}', "[1]")),  # an array, which every JSON function takes
     # A value starting with `=` is SQL, not text to cast.
     "array": _Fixture("=[1, 2]", ("=[1, 2]", "=[1, 3]", "=[2, 1]")),
     "struct": _Fixture("={'a': 1}", ("={'a': 1}", "={'a': 2}", "={'a': 3}")),
@@ -489,6 +495,9 @@ _FIXTURES: dict[str, _Fixture] = {
 # The families a dialect has no literal of (its engine rejects the type itself, not a call of it): nothing is probed over them.
 _NO_FIXTURE: dict[str, frozenset[str]] = {
     "duckdb": frozenset({"geography"}),
+    "postgres": frozenset({"struct", "geography"}),  # a row is no literal of its own; geography needs PostGIS
+    "mysql": frozenset({"uuid"}),
+    "spark": frozenset({"geography"}),
     "sqlite": frozenset({"interval", "json", "array", "struct", "geography", "uuid", "boolean", "date", "time", "timestamp", "timestamptz", "decimal"}) - {"decimal"},
 }
 
@@ -498,7 +507,10 @@ def _families(dialect: str) -> list[str]:
     return [family for family in _FIXTURES if family not in _NO_FIXTURE.get(dialect, ())]
 # The literal of a family's value, written for a dialect, where transpiling the
 # DuckDB spelling does not give one the dialect reads (none yet).
-_DIALECT_FIXTURES: dict[tuple[str, str, str], str] = {}
+_DIALECT_FIXTURES: dict[tuple[str, str, str], str] = {
+    # MySQL casts to BINARY, not VARBINARY.
+    **{("mysql", "bytes", value): f"CAST('{value}' AS BINARY)" for value in _FIXTURES["bytes"].values},
+}
 
 
 def _literal(dialect: str, family: str, value: str) -> str:
@@ -516,11 +528,17 @@ def _duckdb_literal(family: str, value: str) -> str:
 
 # The engine's function naming a value's type.
 _TYPE_OF = {"duckdb": "typeof({})", "postgres": "pg_typeof({})::text", "trino": "typeof({})", "spark": "typeof({})", "databricks": "typeof({})"}
-# A grid call that raises claims nothing for its family, whatever the error: the
-# engine rejects the argument type at bind time, cannot spell the fixture (a
-# STRUCT literal in Postgres), or the fixture's value is out of the function's
-# domain (`acos(7)`). Only a call that runs and returns another type fails.
-_GRID_ERROR = r"(?s)."
+# The errors that are an engine rejecting a call's argument types at bind time:
+# no program has that call, so it claims nothing for that family. Matched
+# narrowly, per message: any other error is a mistake on our side (a fixture,
+# a spelling, a probe) and fails (AGENTS.md: fail fast).
+_BIND_ERROR = (
+    r"(?i)no function matches|unexpected parameters \(.*\) for function|function .*\(.*\) does not exist|binder error|best candidate"
+    r"|explicit cast|operator does not exist|cannot be applied|no matching signature|cannot apply operator"
+    r"|argument of \w+ must be type"  # Postgres: `NOT 7`
+    r"|name=TYPE_MISMATCH"  # Trino
+    r"|\[DATATYPE_MISMATCH\."  # Spark
+)
 # How an engine's type function spells a type the table names otherwise (lower case).
 _TYPE_SPELLINGS = {
     "postgres": {
@@ -554,7 +572,11 @@ def _template(function: function_table.Function) -> str | None:
     if function.spelling != "duckdb":
         return None
     call = sqlglot.parse_one("SELECT " + function.example, read="duckdb").expressions[0]
+    if function.key in _NOT_A_VALUE_FIRST or call.find(exp.Column) is not None:
+        return None  # its first argument is no value (`extract`'s unit), or the example reads columns: no runnable grid call
     if isinstance(call, exp.Anonymous):
+        if not call.expressions:
+            return None  # `now()`: no argument to vary
         call.set("expressions", [exp.var("__ARG__"), *call.expressions[1:]])
     elif "this" in call.args:
         call.set("this", exp.var("__ARG__"))
@@ -567,9 +589,32 @@ def _keyword(key: str, dialect: str) -> function_table.Typing:
     return functions.keyword(next(function for function in functions.FUNCTIONS if function.key == key), dialect)
 
 
+# Examples SQLGlot writes in a spelling the engine rejects: Postgres's `CURRENT_TIME()`.
+_NO_EXAMPLE: set[tuple[str, str]] = {("postgres", "CurrentTime")}
+
+
 # Calls over a family that SQLGlot does not write as the function itself: DuckDB's
 # `left` of bytes is written as an emulation (`UNHEX(LEFT(HEX(x), ...))`) the engine would reject.
-_NO_GRID = {("duckdb", "Left", "bytes"), ("duckdb", "Right", "bytes")}
+# Each declared: an undeclared error fails the probe (fail fast).
+_NO_GRID = {
+    ("duckdb", "Left", "bytes"), ("duckdb", "Right", "bytes"),
+    ("trino", "TimestampTrunc", "time"),  # the example's MONTH is no unit of a TIME
+    # Spark 4.3 raises INTERNAL_ERROR for `to_timestamp` of a number and a format.
+    *(("spark", "StrToTime", family) for family in ("integer", "decimal", "float")),
+}
+# Functions whose first argument is no value to vary over the grid.
+_NOT_A_VALUE_FIRST = {"Extract"}
+# The value a function is probed with for a family, where the family's ordinary
+# value is outside the function's domain (`acos(7)`, `to_timestamp('a', ...)`).
+_GRID_VALUES: dict[tuple[str, str], str] = {
+    **{(key, family): value for key in ("Acos", "Asin") for family, value in (("integer", "1"), ("decimal", "0.50"), ("float", "0.5"))},
+    **{(key, "text"): "2024-01-15" for key in ("StrToTime", "StrToDate")},
+}
+
+
+def _grid_value(key: str, family: str) -> str:
+    """The value of `family` a function is probed with (DuckDB spelling)."""
+    return _duckdb_literal(family, _GRID_VALUES.get((key, family), _FIXTURES[family].ordinary))
 
 
 def _grid_call(function: function_table.Function, dialect: str, family: str) -> str | None:
@@ -579,7 +624,7 @@ def _grid_call(function: function_table.Function, dialect: str, family: str) -> 
     if template is None or (dialect, function.key, family) in _NO_GRID:
         return None
     try:
-        written = _dialect_sql(template.format(_dialect_free(family)), dialect)
+        written = _dialect_sql(template.format(_grid_value(function.key, family)), dialect)
         # Transpiled, it is kept only where the dialect reads it back as the function: SQLGlot
         # writes Spark's `date_trunc` of a DATE as `trunc`, another node with another type. In
         # DuckDB, the example's own dialect, it is the call as written (`date_add` is `d + i`).
@@ -588,11 +633,6 @@ def _grid_call(function: function_table.Function, dialect: str, family: str) -> 
         return None
     expected = exp.Anonymous if isinstance(function.node, str) else function.node
     return written if dialect == "duckdb" or isinstance(back, expected) else None
-
-
-def _dialect_free(family: str) -> str:
-    """The family's ordinary value in DuckDB spelling."""
-    return _duckdb_literal(family, _FIXTURES[family].ordinary)
 
 
 def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
@@ -607,14 +647,21 @@ def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
         if function.key in _OPERAND_TYPED:
             continue
         typing = functions.keyword(function, dialect)
+        if isinstance(typing, function_table.OnArity):
+            # Probed at the example's number of arguments, which the grid keeps.
+            example = sqlglot.parse_one("SELECT " + function.example, read=function.spelling).expressions[0]
+            typing = typing.branches.get(len(list(example.iter_expressions())), typing.otherwise)
         group = f"function({function.key})"
         remedy = f"make {function.key} UNDECIDED for {dialect} in functions/table.py"
+        if isinstance(typing, function_table.Absent):
+            yield _absent_fact(function, dialect, group)
+            continue
 
         def checks(family: str, query: Callable[[str], str]) -> list[Check]:
             call = _grid_call(function, dialect, family)
             if call is None or dialect not in _TYPE_OF:
                 return []
-            return [Check(query(call), "true", accepted_error=_GRID_ERROR, family=family)]
+            return [Check(query(call), "true", accepted_error=_BIND_ERROR, family=family)]
 
         def of(text: str) -> str:
             return _TYPE_OF[dialect].format(text)
@@ -633,10 +680,10 @@ def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
                 found += checks(family, lambda call: _type_is(dialect, of(call), typing))
             if dialect in _TYPE_OF and function.spelling == "duckdb":  # the example itself too: a function of no argument has no grid
                 example = sqlglot.parse_one("SELECT " + function.example, read="duckdb").expressions[0]
-                if _writable(example, dialect):
-                    # Guarded: an example SQLGlot writes in a way the engine rejects claims nothing (Postgres `CURRENT_TIME()`).
+                if _writable(example, dialect) and example.find(exp.Column) is None:  # an example reading columns cannot run alone
                     written = example.sql(dialect=sqlassert_dialect(dialect))
-                    found.append(Check(_type_is(dialect, of(written), typing), "true", guard=(f"SELECT {written}",)))
+                    if (dialect, function.key) not in _NO_EXAMPLE:
+                        found.append(Check(_type_is(dialect, of(written), typing), "true"))
             yield Fact(name, remedy, tuple(found) or (_no_probe(dialect, function.key),), group=group)
         elif isinstance(typing, function_table.OnLiteral) and function.spelling == "duckdb" and dialect in _TYPE_OF:
             example = sqlglot.parse_one("SELECT " + function.example, read="duckdb").expressions[0]
@@ -657,16 +704,16 @@ def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
         elif isinstance(typing, function_table.Keep) and typing.index == 0:
             found = []
             for family in _families(dialect):
-                found += checks(family, lambda call, family=family: _same_type(dialect, call, family, base=False))
+                found += checks(family, lambda call, family=family: _same_type(dialect, call, function.key, family, base=False))
             yield Fact(f"result_type({function.key},*)==", remedy, tuple(found) or (_no_probe(dialect, function.key),), group=group)
         elif isinstance(typing, function_table.OnArg) and typing.index == 0:
             for family, branch in typing.branches.items():
                 if isinstance(branch, str):
                     expected, query = branch, lambda call, branch=branch: _type_is(dialect, of(call), branch)
                 elif isinstance(branch, function_table.Keep) and branch.index == 0:
-                    expected, query = "=", lambda call, family=family: _same_type(dialect, call, family, base=False)
+                    expected, query = "=", lambda call, family=family: _same_type(dialect, call, function.key, family, base=False)
                 elif isinstance(branch, function_table.FamilyOf) and branch.index == 0:
-                    expected, query = "~", lambda call, family=family: _same_type(dialect, call, family, base=True)
+                    expected, query = "~", lambda call, family=family: _same_type(dialect, call, function.key, family, base=True)
                 else:
                     continue
                 found = checks(family, query)
@@ -676,13 +723,60 @@ def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
                 )
 
 
+# The errors that are an engine having no function of the name called.
+_NO_FUNCTION = (
+    r"(?i)function .* does not exist|no such function|unknown function|FUNCTION_NOT_FOUND|UNRESOLVED_ROUTINE"
+    r"|Scalar Function with name .* (does not exist|is not in the catalog)"  # DuckDB; the latter: an extension not loaded by default
+)
+
+
+# The engines that reject a missing function's syntax rather than its name, each declared.
+_SYNTAX = {
+    "sqlite": r"syntax error", "duckdb": r"syntax error", "postgres": r"syntax error at or near", "mysql": r"\(1064, ",
+    "trino": r"name=SYNTAX_ERROR", "clickhouse": r"Syntax error",
+}
+_ABSENT_ERRORS: dict[tuple[str, str], str] = {
+    **{(dialect, key): _SYNTAX[dialect] for dialect, keys in {
+        "sqlite": ("TryCast",),
+        "duckdb": ("Timestamp",),  # TIMESTAMP is a type keyword, no function
+        "postgres": ("DateSub", "Timestamp", "TryCast"),
+        "mysql": ("Array", "ArraySize", "ArrayToString", "Bracket", "Contains", "Overlay", "SHA2Digest", "TryCast"),
+        "trino": ("DateSub", "Left", "Right"),
+    }.items() for key in keys},
+    ("mysql", "Struct"): r"Incorrect parameters in the call to stored function",  # no built-in: read as a stored function
+    ("clickhouse", "Anonymous:timezone"): r"Number of arguments for function timezone doesn't match",  # its timezone() takes none
+    ("clickhouse", "JSONFormat"): r"Cannot insert data into JSON column",  # its JSON holds objects only; no JSON_FORMAT reached
+    **{("clickhouse", key): r"Unknown expression or function identifier `DAY`" for key in ("TsOrDsAdd", "TsOrDsDiff")},
+}
+
+
+def _absent_fact(function: function_table.Function, dialect: str, group: str) -> Fact:
+    """`absent(Node)`: the dialect's SQL for the node (the example, as the
+    dialect writes it) is rejected because the engine has no such function.
+    It fails where the call runs, and on any other error (fail fast)."""
+    example = sqlglot.parse_one("SELECT " + function.example, read=function.spelling).expressions[0]
+    # The example as SQLGlot writes it for the dialect, where that is still the node; else its
+    # own text (SQLGlot writes SQLite's `TRY_CAST` as a CAST the engine runs).
+    node = exp.Anonymous if isinstance(function.node, str) else function.node
+    transpiled = example.sql(dialect=sqlassert_dialect(dialect))
+    back = sqlglot.parse_one("SELECT " + transpiled, read=sqlassert_dialect(dialect)).expressions[0]
+    written = transpiled if isinstance(back, node) else function.example
+    if example.find(exp.Column) is not None:  # an example reading columns cannot run alone
+        return Fact(f"absent({function.key})", "", (_no_probe(dialect, function.key),), group=group)
+    query = f"SELECT CASE WHEN ({written}) IS NULL THEN 0 ELSE 0 END"
+    return Fact(
+        f"absent({function.key})", f"type {function.key} for {dialect} in functions/table.py: the engine has it",
+        (Check(query, "true", accepted_error=_ABSENT_ERRORS.get((dialect, function.key), _NO_FUNCTION)),), group=group,
+    )
+
+
 def _no_probe(dialect: str, key: str) -> Check:
     return Check("", "true", problem=f"{dialect} has no type function, or there is no probe call for {key}")
 
 
-def _same_type(dialect: str, call: str, family: str, *, base: bool) -> str:
+def _same_type(dialect: str, call: str, key: str, family: str, *, base: bool) -> str:
     """The call's type is its argument's (`base`: with the parameters dropped)."""
-    argument = _TYPE_OF[dialect].format(_literal(dialect, family, _FIXTURES[family].ordinary))
+    argument = _TYPE_OF[dialect].format(_dialect_sql(_grid_value(key, family), dialect))
     result = _TYPE_OF[dialect].format(call)
     if base:
         result, argument = (f"split_part({text}, '(', 1)" for text in (result, argument))
@@ -736,9 +830,7 @@ def _property_facts(
             if claimed.reflects[position]:
                 for text in written(None).values():
                     query = f"SELECT CASE WHEN count(DISTINCT x) = count(DISTINCT {text}) THEN 1 ELSE 0 END FROM ({union}) t"
-                    # Guarded: a fixture or a spelling the engine rejects (MySQL's `CAST(x AS UUID)`) claims nothing.
-                    guard = (f"SELECT count(DISTINCT {text}) FROM ({union}) t",)
-                    reflecting.append(Check(query, "true", guard=guard, accepted_error=_DATA_ERROR, family=family))
+                    reflecting.append(Check(query, "true", accepted_error=_DATA_ERROR, family=family))
             if claimed.respects[position] and typing is not None and not typing.identity_comparison:
                 for first, second in fixture.equal:
                     spelled_q = written("q")
@@ -751,8 +843,7 @@ def _property_facts(
                             f"SELECT CASE WHEN p.x = q.x THEN CASE WHEN ({text_p} = {text_q}) OR ({text_p} IS NULL AND {text_q} IS NULL) "
                             f"THEN 1 ELSE 0 END ELSE 1 END FROM (SELECT {left} AS x{nothing}) p, (SELECT {right} AS x{nothing}) q"
                         )
-                        guard = (f"SELECT count(*) FROM (SELECT {left} AS x{nothing}) p, (SELECT {right} AS x{nothing}) q",)
-                        respecting.append(Check(query, "true", guard=guard, accepted_error=_DATA_ERROR, family=family))
+                        respecting.append(Check(query, "true", accepted_error=_DATA_ERROR, family=family))
         if reflecting:
             yield Fact(
                 f"reflects({label},{family})", f"make {label} one-to-one in no {family} argument in functions/table.py", tuple(reflecting),

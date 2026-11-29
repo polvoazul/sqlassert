@@ -113,22 +113,35 @@ def _item(sql: str, dialect: str) -> exp.Expr:
     return select.expressions[0]
 
 
-def test_every_example_is_its_node_in_every_dialect_not_absent():
-    """The example, read in its spelling's dialect (DuckDB's), is the entry's node
-    when written in each dialect, or when the same text is read in it."""
-    failures = []
-    for function in functions.FUNCTIONS:
-        source = _item(function.example, function.spelling)
-        for dialect in table.DIALECTS:
-            if isinstance(functions.keyword(function, dialect), table.Absent):
-                continue
-            found = []
-            for read in (lambda: _item(source.sql(dialect=sqlassert_dialect(dialect)), dialect), lambda: _item(function.example, dialect)):
-                try:
-                    found.append(functions.key(read()))
-                except Exception as error:  # noqa: BLE001 - a dialect that cannot write or read it
-                    found.append(type(error).__name__)
-            if function.key not in found:
-                failures.append((function.key, dialect, found))
+def _reaches(function: table.Function, dialect: str) -> bool:
+    """Whether the example, read in its spelling's dialect (DuckDB's), is the
+    entry's node when written in `dialect`, or when the same text is read in it."""
+    source = _item(function.example, function.spelling)
+    found = []
+    for read in (lambda: _item(source.sql(dialect=sqlassert_dialect(dialect)), dialect), lambda: _item(function.example, dialect)):
+        try:
+            found.append(functions.key(read()))
+        except Exception as error:  # noqa: BLE001 - a dialect that cannot write or read it
+            found.append(type(error).__name__)
+    return function.key in found
+
+
+def test_every_example_is_its_node_in_every_dialect_it_reaches():
+    """The node is reached in every dialect not UNREACHABLE, ABSENT included
+    (the engine lacks the function, but its SQL lowers to the node)."""
+    failures = [
+        (function.key, dialect) for function in functions.FUNCTIONS for dialect in table.DIALECTS
+        if not isinstance(functions.keyword(function, dialect), table.Unreachable) and not _reaches(function, dialect)
+    ]
+
+    assert failures == []
+
+
+def test_an_unreachable_node_is_not_reached():
+    """UNREACHABLE only where no SQL of the dialect is the node: else it is ABSENT or typed."""
+    failures = [
+        (function.key, dialect) for function in functions.FUNCTIONS for dialect in table.DIALECTS
+        if isinstance(functions.keyword(function, dialect), table.Unreachable) and _reaches(function, dialect)
+    ]
 
     assert failures == []

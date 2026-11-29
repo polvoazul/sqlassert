@@ -427,16 +427,14 @@ functions, the generated docs table (`docs/site/functions.md`) and the audit's
 
 What deviated from the plan:
 
-- `ABSENT` means no SQL parses to the node, or the engine has no such function.
+- `ABSENT` was split in two checked claims: `UNREACHABLE` (no SQL of the dialect is the node; a test checks the example is not the node) and `ABSENT` (the engine lacks the function; the certifier's `absent(Node)` probe checks it rejects the call). The probe found about 25 `ABSENT` cells wrong (ClickHouse `TRY_CAST`, `SHA1`, `split`; Trino `date_add`, `ends_with`; MySQL `to_seconds`; Spark `try_divide`, `current_time`; DuckDB `yearweek`, `str_split_regex`), now typed from each engine.
 - `Builtin.modelled` exists, only to drive explanations (the `OpaquePureFunction` reasons and `not-modelled` steps).
 - A function SQLGlot does not know (`Anonymous:<name>`) stays an `OpaqueExpression`, typed by its fixed result type only.
 - A dialect not listed in `dialects.py` (`tsql`) decides nothing, so it loses arithmetic, NULLIF and TRY_CAST typing.
-- `round` has `CONSERVATIVE` properties; there is no `on_arity`, so Postgres `round` of an integer is `unmodelled` (`round(int)` is a double precision, `round(int, k)` a numeric).
+- `on_arity` was added: Postgres `round` and `log` are typed by their number of arguments. `round` is `STRICT_CHECKED` like `floor`, probed. TRY_CAST has CAST's properties, never total.
 - `ONE_TO_ONE` became `one_to_one(*families)`, named per function (`to_base64` over bytes, `timestamp` over a date): MySQL showed `timestamp` of an integer merges values. Not `unix_seconds` (it truncates sub-second precision).
-- The grid was then run on Postgres 18.6, MySQL 8.4, ClickHouse 26.10, Trino 484 and Spark 4.3 in Docker (DuckDB and SQLite in process). It found wrong typings, all fixed: Postgres `substring`/`overlay`/`reverse` of bytea give bytea, `date + interval` a timestamp without zone, two-argument `log` a numeric; Trino `sign` of a decimal is a decimal(1,0); Spark `abs` and shifts of text or decimals are not their argument's type, `left`/`substring` of binary give binary; MySQL `timestamp` of an integer merges values (hence `one_to_one(...)`); ClickHouse cannot hold a Time with a fraction (its `time -> text` cast entry is gone). A grid call that errors claims nothing for its family, and the type comparison reads each engine's spelling (`timestamp without time zone`, `varchar(5)`).
+- The grid was then run on Postgres 18.6, MySQL 8.4, ClickHouse 26.10, Trino 484 and Spark 4.3 in Docker (DuckDB and SQLite in process). It found wrong typings, all fixed: Postgres `substring`/`overlay`/`reverse` of bytea give bytea, `date + interval` a timestamp without zone, two-argument `log` a numeric; Trino `sign` of a decimal is a decimal(1,0); Spark `abs` and shifts of text or decimals are not their argument's type, `left`/`substring` of binary give binary; MySQL `timestamp` of an integer merges values (hence `one_to_one(...)`); ClickHouse cannot hold a Time with a fraction (its `time -> text` cast entry is gone). The certifier fails fast: only a narrowly matched bind rejection or a missing function is an expected error, every other expected failure is declared by name per dialect, and the type comparison reads each engine's spelling (`timestamp without time zone`, `varchar(5)`).
 
 Follow-ups:
 
-- An `on_arity` typing primitive.
-- Probes for `round`'s strictness and totality.
 - A composite `ValueTyping` (`split`, `array`, `struct`, `json_extract_array`, element access).
