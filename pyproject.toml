@@ -23,7 +23,7 @@ classifiers = [
 ]
 dependencies = [
   "case-conversion>=3.0.2",
-  "sqlglot>=30.30,<31",
+  "sqlglot>=30.33,<30.34",
 ]
 
 [project.urls]
@@ -39,6 +39,7 @@ test = [
   "duckdb>=2.0",
   "hypothesis",
   "markdown-it-py",
+  "pyyaml",
   "pytest",
   "pytest-xdist",
 ]
