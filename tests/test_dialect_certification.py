@@ -23,7 +23,7 @@ LOCAL_ENGINES = {"duckdb", "sqlite", "postgres", "mysql", "clickhouse", "trino"}
 # but only these were probed there.
 ENGINE_CERTIFIED = {
     ("spark", name) for name in (
-        "checked_sum", "skips_null(greatest)", "skips_null(least)", "strict([])",
+        "checked_sum", "strict([])",
         "values_type(string)=string", "values_type(integer)=int", "values_type(bigint)=bigint", "values_type(decimal)=decimal",
         "literal_type(decimal)=DECIMAL", "literal_type(exponent)=DOUBLE", "text_is_binary", "star_modifier(except)",
     )
@@ -44,15 +44,17 @@ certify = _script()
 
 @pytest.mark.parametrize("dialect", sorted(MODELLED_DIALECTS))
 def test_every_fact_has_a_provenance(dialect: str):
+    """One record per fact, and one per function (`Fact.group`) holding all its facts."""
     provenance = certify.load_provenance()[dialect]
-    names = {fact.name for fact in certify.facts(dialect)}
+    names = {fact.record for fact in certify.facts(dialect)}
 
     assert set(provenance) == names
     for name, entry in provenance.items():
         probed = bool(entry.keys() & {"engine", "undefined"})
         local = dialect in LOCAL_ENGINES
         if probed:
-            assert entry.keys() <= {"engine", "undefined"} and all(entry.values()), name
+            assert entry.keys() <= {"engine", "undefined", "families", "rejected"} and entry.get("engine", entry.get("undefined")), name
+            assert set(entry.get("families", ())) <= set(certify._FIXTURES) and set(entry.get("rejected", ())) <= set(certify._FIXTURES), name
         elif "tentative" in entry:
             # From memory, neither probed nor read, until a probe promotes it (AGENTS.md).
             assert entry.keys() == {"tentative"} and entry["tentative"], name
@@ -60,6 +62,25 @@ def test_every_fact_has_a_provenance(dialect: str):
         else:
             assert entry.keys() == {"doc", "read"} and entry["doc"].startswith("https://"), name
         assert probed == (local or (dialect, name) in ENGINE_CERTIFIED), name
+
+
+def test_every_type_family_has_a_fixture():
+    from typing import get_args
+
+    from sqlassert import ir
+
+    assert set(get_args(ir.TypeFamily.__value__)) == set(certify._FIXTURES)
+    for family, fixture in certify._FIXTURES.items():
+        assert fixture.ordinary in fixture.values or family in ("decimal",), family
+        assert len(set(fixture.values)) == len(fixture.values) >= 2, family
+
+
+@pytest.mark.parametrize("dialect", sorted(MODELLED_DIALECTS))
+def test_the_grid_generates_property_probes_for_what_a_function_claims(dialect: str):
+    names = {fact.name for fact in certify.facts(dialect)}
+
+    # `a + 1` of an exact number is one-to-one in `a`.
+    assert any(name.startswith("reflects(+,") for name in names), dialect
 
 
 @pytest.mark.parametrize(("dialect", "connect"), [("duckdb", lambda: duckdb.connect()), ("sqlite", lambda: sqlite3.connect(":memory:"))])

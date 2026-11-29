@@ -787,7 +787,12 @@ table's keywords, `values_type(KIND)=TYPE`, from `values_types`, `literal_type(K
 version or date}` when read in the engine's documentation, and
 `{"tentative": why}` when stated from memory,
 neither probed nor read: a claim to verify, recorded rather than left out.
-A probe that passes replaces a `doc` or `tentative` provenance. A weak setting (unchecked arithmetic, text not
+Function facts (`strict`, `total`, `skips_null`, `reflects`, `respects`, `result_type`) share one
+record per function and dialect, `function(Node)`, as weak as its weakest fact
+(an `engine` record only when every fact of the function passed there), with the
+type families probed (`families`) and those the engine rejected at bind time
+(`rejected`); the status is bookkeeping for the "experimental" warning, not a
+reason to claim less. A probe that passes replaces a `doc` or `tentative` provenance. A weak setting (unchecked arithmetic, text not
 compared by identity) claims nothing and has none.
 `tests/test_dialect_certification.py` checks that every fact has one, that
 every fact of a local engine (DuckDB, SQLite, PostgreSQL, MySQL, ClickHouse, Trino)
@@ -806,7 +811,13 @@ promotes the fact later. A dialect is left out only where the function or constr
 does not exist in it, with a comment saying so.
 
 `scripts/certify_dialects.py` (not part of the package) generates one probe
-per fact from the fact itself: the Builtin called with a typed NULL (strict),
+per fact from the fact itself. A type grid of one fixture per `ir.TypeFamily`
+(DuckDB spelling, transpiled per dialect) drives the function probes: for each
+Builtin and family, wherever its property function claims `reflects` the probe
+is `count(DISTINCT x) = count(DISTINCT f(x))` over the family's values, wherever it
+claims `respects` for a type not compared by identity it is `f(x) = f(y)` over
+values that compare equal (`-0.0`, `0.0`), and each result type is `typeof(f(x))`
+over the family's ordinary value: the Builtin called with a typed NULL (strict),
 with overflowing, zero-dividing and badly cast arguments (total),
 with every argument NULL but one (skips_null), `sum` and `avg` of
 overflowing BIGINTs and DOUBLEs, infinities and NaN (`checked_sum`; vacuous

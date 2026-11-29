@@ -42,7 +42,7 @@ import importlib
 import json
 import re
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -53,6 +53,7 @@ from sqlglot import Expr, exp
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from sqlassert.declared_types import declared_typing  # noqa: E402
 from sqlassert.dialects import MODELLED_DIALECTS, DialectSemantics, semantics  # noqa: E402
 from sqlassert.ir import model as ir  # noqa: E402
 from sqlassert import functions  # noqa: E402
@@ -103,16 +104,27 @@ class Check:
     # An error whose message matches is a pass; any other error fails. A check
     # that declares none fails on every error.
     accepted_error: str = ""
+    # The type family a generated check probes (`_FIXTURES`), if it does.
+    family: str = ""
 
 
 @dataclass(frozen=True)
 class Fact:
     """One claim about a dialect, its probe (every check must hold), and what
-    to set when it fails."""
+    to set when it fails. A claim about a function is one of its `group`
+    (`function(Node)`): provenance is one record per function and dialect, not
+    per fact; `family` is the type family a generated fact probes."""
 
     name: str
     weaken: str
     checks: tuple[Check, ...]
+    group: str = ""
+    family: str = ""
+
+    @property
+    def record(self) -> str:
+        """The key of the provenance record this fact is filed under."""
+        return self.group or self.name
 
 
 # Facts --------------------------------------------------------------------
@@ -122,7 +134,7 @@ def facts(dialect: str, meaning: DialectSemantics | None = None) -> tuple[Fact, 
     """Every claim `meaning` (the dialect's semantics by default) makes, each with its probe."""
     meaning = semantics(dialect) if meaning is None else meaning
     found = [
-        *_builtin_facts(dialect, meaning), *_flag_facts(dialect, meaning), *_result_type_facts(dialect, meaning),
+        *_builtin_facts(dialect, meaning), *_flag_facts(dialect, meaning), *_typing_facts(dialect, meaning),
         *_values_type_facts(dialect, meaning), *_literal_type_facts(dialect, meaning), *_table_function_facts(dialect, meaning),
         *_cast_facts(dialect, meaning), *_star_modifier_facts(dialect, meaning),
     ]
@@ -283,6 +295,7 @@ def _builtin_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
             return tuple(_cast(exp.null(), shape.type) if i in nulls else argument for i, argument in enumerate(arguments))
 
         label = builtin.name
+        group = f"function({node.__name__})"
         guards = _spell(call(ordinary), label, dialect)
 
         def probe(arguments: Sequence[Expr], expect: Expect, accepted_error: str = "") -> Iterable[Check]:
@@ -298,19 +311,20 @@ def _builtin_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
         if strict_positions:
             checks = tuple(check for i in strict_positions for check in probe(null_at(ordinary, [i]), "true"))
             weaken = f"make {label} CONSERVATIVE in functions/table.py" if label in ("greatest", "least") else f"make {label} non-strict in functions/table.py"
-            yield Fact(f"strict({label})", weaken, checks)
+            yield Fact(f"strict({label})", weaken, checks, group=group)
         if total is not None:
             free = [i for i, flag in enumerate(total) if not flag]
             cases = [ordinary, *(case + ordinary[len(case):] for case in (*shape.overflow, *shape.bad))]
             checks = tuple(check for case in cases for check in probe(null_at(case, free), "error or true", accepted_error=_DATA_ERROR))
-            yield Fact(f"total({label})", _total_flag(label), checks)
+            yield Fact(f"total({label})", _total_flag(label), checks, group=group)
         if builtin.skips_null:
             # Non-null whenever any argument is: every other one NULL.
             checks = tuple(
                 check for i in range(count)
                 for check in probe(null_at(ordinary, [j for j in range(count) if j != i]), "error or true", accepted_error=_DATA_ERROR)
             )
-            yield Fact(f"skips_null({label})", f"make {label} CONSERVATIVE in functions/table.py", checks)
+            yield Fact(f"skips_null({label})", f"make {label} CONSERVATIVE in functions/table.py", checks, group=group)
+        yield from _property_facts(dialect, builtin, label, node.__name__, call, meaning)
 
 
 # The messages of an error that is the engine checking a value: integer overflow, a
@@ -428,176 +442,69 @@ def _sum_checks(dialect: str) -> Iterable[Check]:
             )
 
 
-# Calls of each function over different argument types (DuckDB spelling, read
-# as the dialect's), and the engine's function naming a value's type.
-_RESULT_TYPE_CALLS: dict[str, tuple[str, ...]] = {
-    "MD5": ("md5('a')", "md5(CAST('a' AS BLOB))", "md5(CAST(NULL AS VARCHAR))"),
-    "SHA": ("sha1('a')", "sha1(CAST('a' AS BLOB))"),
-    "SHA2": ("sha256('a')", "sha256(CAST('a' AS BLOB))"),
-    "Lower": ("lower('A')", "lower(CAST(NULL AS VARCHAR))"),
-    "Upper": ("upper('a')",),
-    "Trim": ("trim(' a ')",),
-    "Replace": ("replace('ab', 'a', 'c')",),
-    "Left": ("left('abc', 2)",),
-    "Right": ("right('abc', 2)",),
-    "Substring": ("substring('abcd', 2, 2)", "substring('abcd', 2)"),
-    "ConcatWs": ("concat_ws('-', 'a', 1)", "concat_ws('-', [1], [2])", "concat_ws('-', DATE '2020-01-01')"),
-    "Dayname": ("dayname(DATE '2020-01-01')", "dayname(TIMESTAMP '2020-01-01 10:00')"),
-    "Monthname": ("monthname(DATE '2020-01-01')", "monthname(TIMESTAMPTZ '2020-01-01 10:00+00')"),
-    "Length": ("length('abc')", "length([1, 2])", "length(CAST('a' AS BLOB))"),
-    "StrPosition": ("strpos('abc', 'b')",),
-    "Year": ("year(DATE '2020-01-01')", "year(TIMESTAMP '2020-01-01')", "year(TIMESTAMPTZ '2020-01-01 00:00+00')"),
-    "Month": ("month(DATE '2020-01-01')", "month(TIMESTAMP '2020-01-01')"),
-    "Day": ("day(DATE '2020-01-01')", "day(TIMESTAMP '2020-01-01')", "day(INTERVAL 3 DAY)"),
-    "Pad": ("lpad('a', 3, '0')", "rpad('a', 3, '0')", "lpad(CAST('a' AS BLOB), 3, '0')", "lpad([1], 3, [0])"),
-    "RegexpReplace": ("regexp_replace('a', 'a', 'b')", "regexp_replace('a', 'a', 'b', 'g')", "regexp_replace(CAST('a' AS BLOB), 'a', 'b')"),
-    "Reverse": ("reverse('ab')", "reverse([1, 2])"),
-    "SplitPart": ("split_part('a-b', '-', 1)",),
-    "Translate": ("translate('ab', 'a', 'c')",),
-    "Overlay": ("overlay('abc' PLACING 'x' FROM 1)", "overlay('abc' PLACING 'x' FROM 1 FOR 2)"),
-    "Chr": ("chr(65)",),
-    "TimeToStr": ("strftime(DATE '2020-01-01', '%Y')", "strftime(TIMESTAMP '2020-01-01', '%Y')", "strftime(TIMESTAMPTZ '2020-01-01 00:00+00', '%Y')"),
-    "ArrayToString": ("array_to_string([1, 2], ',')", "array_to_string(['a'], ',')"),
-    "Format": ("format('{}', 1)",),
-    "Anonymous:nfc_normalize": ("nfc_normalize('a')",),
-    "Hour": ("hour(TIMESTAMP '2020-01-01 10:00')", "hour(TIME '10:00')", "hour(INTERVAL 3 HOUR)", "hour(TIMESTAMPTZ '2020-01-01 10:00+00')"),
-    "Minute": ("minute(TIMESTAMP '2020-01-01 10:00')", "minute(INTERVAL 3 MINUTE)"),
-    "Second": ("second(TIMESTAMP '2020-01-01 10:00')", "second(INTERVAL 3 SECOND)"),
-    "Quarter": ("quarter(DATE '2020-01-01')", "quarter(INTERVAL 3 MONTH)"),
-    "Week": ("week(DATE '2020-01-01')", "week(TIMESTAMP '2020-01-01')"),
-    "DayOfWeek": ("dayofweek(DATE '2020-01-01')", "dayofweek(TIMESTAMP '2020-01-01')"),
-    "DayOfYear": ("dayofyear(DATE '2020-01-01')",),
-    "DayOfWeekIso": ("isodow(DATE '2020-01-01')",),
-    "DateDiff": (
-        "date_diff('day', DATE '2020-01-01', DATE '2020-02-01')", "date_diff('day', TIMESTAMP '2020-01-01', TIMESTAMP '2020-02-01')",
-        "date_diff('hour', TIME '10:00', TIME '11:00')",
+# The type grid ------------------------------------------------------------
+#
+# One fixture per `ir.TypeFamily`, written once in DuckDB spelling (a value is
+# the text a `CAST('value' AS family-type)` reads) and transpiled to each
+# dialect; `_DIALECT_FIXTURES` overrides only where transpiling fails.
+# `ordinary` is one value; `values` are values a function claimed to be
+# one-to-one must keep apart (`reflects`); each `equal` pair holds two values
+# the type compares equal though they are written differently, which a
+# function claimed to respect equality must treat alike (`respects`), where the
+# type's equality is not identity.
+
+
+@dataclass(frozen=True)
+class _Fixture:
+    ordinary: str
+    values: tuple[str, ...]
+    equal: tuple[tuple[str, str], ...] = ()
+
+
+_FIXTURES: dict[str, _Fixture] = {
+    "integer": _Fixture("7", ("0", "1", "-1", "7", "2147483648")),
+    "decimal": _Fixture("1.50", ("0.1", "1.5", "2.5", "100.05"), (("1.0", "1.00"),)),
+    "float": _Fixture("1.5", ("0.5", "1.5", "10000000000000000", "10000000000000001"), (("-0.0", "0.0"),)),
+    "text": _Fixture("a", ("a", "A", "01", "1", "a "), (("a", "A"), ("a", "a "))),
+    "boolean": _Fixture("true", ("true", "false")),
+    "uuid": _Fixture("00000000-0000-0000-0000-000000000001", ("00000000-0000-0000-0000-000000000001", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")),
+    "date": _Fixture("2024-01-15", ("2024-01-15", "2024-01-16", "1924-01-15")),
+    "time": _Fixture("10:00:00", ("10:00:00", "10:00:00.001", "22:00:00")),
+    "timestamp": _Fixture("2024-01-15 10:00:00", ("2024-01-15 10:00:00", "2024-01-15 10:00:00.001", "2024-01-16 10:00:00")),
+    "timestamptz": _Fixture(
+        "2024-01-15 10:00:00+00", ("2024-01-15 10:00:00+00", "2024-01-15 10:00:00.001+00", "2024-01-16 10:00:00+00"),
+        (("2024-01-15 10:00:00+00", "2024-01-15 11:00:00+01"),),
     ),
-    "BitLength": ("bit_length('a')", "bit_length(CAST('1' AS BIT))", "bit_length(CAST('a' AS BLOB))"),
-    "Anonymous:octet_length": ("octet_length(CAST('a' AS BLOB))", "octet_length(CAST('1' AS BIT))", "octet_length(CAST('a' AS VARCHAR))"),
-    "Anonymous:strlen": ("strlen('a')",),
-    "Ln": ("ln(2)", "ln(2.5)", "ln(CAST(2 AS DECIMAL(10, 2)))", "ln(CAST(2 AS HUGEINT))"),
-    "Exp": ("exp(2)", "exp(CAST(2 AS DECIMAL(4, 1)))"),
-    "Sqrt": ("sqrt(2)", "sqrt(CAST(2 AS DECIMAL(4, 1)))"),
-    "Pow": ("power(2, 2)", "power(CAST(2 AS DECIMAL(4, 1)), 2)"),
-    "Log": ("log(2)", "log10(2)", "log2(2)", "log(2, 8)", "log(CAST(2 AS DECIMAL(4, 1)))"),
-    **{name: (f"{name.lower()}(0.5)", f"{name.lower()}(CAST(1 AS DECIMAL(4, 1)))") for name in ("Sin", "Cos", "Tan", "Asin", "Acos", "Atan")},
-    "Atan2": ("atan2(1, 2)",),
-    "RegexpLike": ("regexp_matches('a', 'a')", "regexp_matches('a', 'a', 'i')"),
-    "RegexpFullMatch": ("regexp_full_match('a', 'a')",),
-    "StartsWith": ("starts_with('ab', 'a')",),
-    "EndsWith": ("ends_with('ab', 'b')",),
-    "Contains": ("contains('ab', 'a')", "contains([1], 1)", "contains(MAP {1: 2}, 1)"),
-    "Anonymous:prefix": ("prefix('ab', 'a')",),
-    "Anonymous:suffix": ("suffix('ab', 'b')",),
-    "Ascii": ("ascii('a')",),
-    "Sign": ("sign(1)", "sign(1.5)", "sign(CAST(1 AS HUGEINT))", "sign(CAST(1 AS DOUBLE))"),
-    "LastDay": ("last_day(DATE '2020-01-01')", "last_day(TIMESTAMP '2020-01-01')", "last_day(TIMESTAMPTZ '2020-01-01 00:00+00')"),
-    "DateFromParts": ("make_date(2020, 1, 1)", "make_date(CAST(2020 AS BIGINT), 1, 1)"),
 }
-# Calls of a function whose result type follows an argument's
-# (`functions/table.py`), with `{}` for that argument
-# (DuckDB spelling, read as the dialect's); and literals of each argument type.
-_ARGUMENT_RESULT_CALLS: dict[str, str] = {
-    "TimestampTrunc": "date_trunc('month', {})",
-    "DPipe": "{} || 'b'",
-    "Repeat": "repeat({}, 2)",
-    "Abs": "abs({})",
-}
-_ARGUMENT_VALUES: dict[str, str] = {
-    "DATE": "DATE '2020-01-15'", "TIMESTAMP": "TIMESTAMP '2020-01-15 10:00'", "TIMESTAMP_S": "CAST('2020-01-15' AS TIMESTAMP_S)",
-    "TIMESTAMP_MS": "CAST('2020-01-15' AS TIMESTAMP_MS)", "TIMESTAMP_NS": "CAST('2020-01-15' AS TIMESTAMP_NS)",
-    "TIMESTAMP WITH TIME ZONE": "CAST('2020-01-15 10:00+00' AS TIMESTAMP WITH TIME ZONE)", "INTERVAL": "INTERVAL 3 DAY",
-    "VARCHAR": "CAST('a' AS VARCHAR)", "BLOB": "CAST('a' AS BLOB)",
-}
-_ARGUMENT_VALUES.update({
-    "integer": "CAST(1 AS INTEGER)", "decimal": "CAST(1.5 AS DECIMAL(10, 2))", "float": "CAST(1.5 AS DOUBLE)", "text": "CAST('a' AS VARCHAR)",
-    "boolean": "true", "uuid": "uuid()", "date": "DATE '2020-01-15'", "time": "TIME '10:00:00'", "timestamp": "TIMESTAMP '2020-01-15 10:00:00'",
-    "timestamptz": "CAST('2020-01-15 10:00:00+00' AS TIMESTAMP WITH TIME ZONE)",
-})
-# Argument types a function keeping its argument's type (`("*", "=")`) is probed over.
-_KEPT_VALUES = (
-    "CAST(1 AS INTEGER)", "CAST(1 AS BIGINT)", "CAST(1 AS SMALLINT)", "CAST(1 AS TINYINT)", "CAST(1 AS HUGEINT)", "CAST(1 AS UTINYINT)",
-    "CAST(1.5 AS DECIMAL(10, 2))", "CAST(1.5 AS DOUBLE)", "CAST(1.5 AS FLOAT)", "INTERVAL 3 DAY",
-)
-# The engine's function naming a value's type, as a template.
+# The literal of a family's value, written for a dialect, where transpiling the
+# DuckDB spelling does not give one the dialect reads (none yet).
+_DIALECT_FIXTURES: dict[tuple[str, str, str], str] = {}
+
+
+def _literal(dialect: str, family: str, value: str) -> str:
+    """The value of `family` as a literal of `dialect`."""
+    if (written := _DIALECT_FIXTURES.get((dialect, family, value))) is not None:
+        return written
+    if family == "boolean":
+        return _dialect_sql(value.upper(), dialect)
+    return _dialect_sql(f"CAST('{value}' AS {_FAMILY_TYPES[family]})", dialect)
+
+
+# The engine's function naming a value's type, and the errors that are an engine
+# rejecting a call's argument types at bind time: no program has that call.
 _TYPE_OF = {"duckdb": "typeof({})", "postgres": "pg_typeof({})::text", "trino": "typeof({})", "spark": "typeof({})", "databricks": "typeof({})"}
-# An engine rejecting a call's argument types at bind time: no program has that call.
-_BIND_ERROR = r"(?i)no function matches|unexpected parameters \(.*\) for function|function .*\(.*\) does not exist"
-
-
-# The function table's result types as facts: a fixed type (`result_type(Node)=TYPE`),
-# one that keeps its argument's (`result_type(Node,*)==`), and one that follows
-# the family of its argument, probed over the types of each family the
-# dialect's table was certified with (`result_type(Node,ARGTYPE)=TYPE`).
+_BIND_ERROR = (
+    r"(?i)no function matches|unexpected parameters \(.*\) for function|function .*\(.*\) does not exist|binder error|best candidate"
+    r"|explicit cast|operator does not exist|cannot be applied|no matching signature|cannot apply operator"
+)
+# Hashes take bytes in some dialects: they are called as their Builtin shape says.
 _HASH_NODES = {"MD5", "SHA", "SHA2", "MD5Digest", "SHA1Digest", "SHA2Digest"}
-_ARGUMENT_TYPES: dict[str, dict[str, tuple[str, ...]]] = {
-    "duckdb": {
-        "date": ("DATE",), "timestamp": ("TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS"),
-        "timestamptz": ("TIMESTAMP WITH TIME ZONE",), "text": ("VARCHAR",),
-    },
-    "postgres": {
-        "date": ("DATE",), "timestamp": ("TIMESTAMP",), "timestamptz": ("TIMESTAMP WITH TIME ZONE",), "text": ("TEXT", "VARCHAR"),
-        "integer": ("SMALLINT", "INTEGER", "BIGINT"), "float": ("REAL", "DOUBLE PRECISION"), "decimal": ("NUMERIC",),
-    },
-    "redshift": {"date": ("DATE",), "timestamp": ("TIMESTAMP",), "timestamptz": ("TIMESTAMP WITH TIME ZONE",), "text": ("VARCHAR",)},
-    "snowflake": {"text": ("VARCHAR",)},
-    "trino": {"text": ("VARCHAR",)},
-    "spark": {"text": ("STRING",)},
-    "databricks": {"text": ("STRING",)},
-    "bigquery": {"integer": ("INT64",), "float": ("FLOAT64",), "decimal": ("NUMERIC",)},
-}
-
-
-def _fixed_result_types(dialect: str) -> list[tuple[str, str]]:
-    """The functions whose result type the dialect's table fixes, each as (node, type)."""
-    return [
-        (function.key, typing) for function in functions.FUNCTIONS
-        if isinstance(typing := functions.keyword(function, dialect), str)
-    ]
-
-
 # Arithmetic is typed by its operands, not by the family of its first (`PROMOTED`, `NEGATED`): no fact.
 _OPERAND_TYPED = {"Add", "Sub", "Mul", "Neg"}
 
 
-def _argument_result_types(dialect: str) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
-    """The functions whose result type follows an argument's, each as (node,
-    ((argument type, result type), ...)): `("*", "=")` for one that keeps any
-    type, and per family of the first argument its result type, `=` where it
-    keeps the argument's and `~` where it keeps the base type, the parameters
-    dropped. The argument types are those of `_ARGUMENT_TYPES`, else the family's name."""
-    found: list[tuple[str, tuple[tuple[str, str], ...]]] = []
-    for function in functions.FUNCTIONS:
-        typing = functions.keyword(function, dialect)
-        if function.key in _OPERAND_TYPED:
-            continue
-        if isinstance(typing, function_table.Keep) and typing.index == 0:
-            found.append((function.key, (("*", "="),)))
-        elif isinstance(typing, function_table.OnArg) and typing.index == 0:
-            mapping = []
-            for family, branch in typing.branches.items():
-                if isinstance(branch, str):
-                    result = branch
-                elif isinstance(branch, function_table.Keep) and branch.index == 0:
-                    result = "="
-                elif isinstance(branch, function_table.FamilyOf) and branch.index == 0:
-                    result = "~"
-                else:
-                    continue
-                mapping.extend((argument_type, result) for argument_type in _ARGUMENT_TYPES.get(dialect, {}).get(family, (family,)))
-            if mapping:
-                found.append((function.key, tuple(mapping)))
-    return found
-
-
-def _example(function_key: str) -> str | None:
-    function = next(function for function in functions.FUNCTIONS if function.key == function_key)
-    return function.example if function.spelling == "duckdb" else None
-
-
-def _template(function_key: str) -> str | None:
+def _template(function: function_table.Function) -> str | None:
     """The function's example with `{0}` for its first argument (DuckDB spelling)."""
-    function = next(function for function in functions.FUNCTIONS if function.key == function_key)
     if function.spelling != "duckdb":
         return None
     call = sqlglot.parse_one("SELECT " + function.example, read="duckdb").expressions[0]
@@ -610,68 +517,100 @@ def _template(function_key: str) -> str | None:
     return call.sql(dialect="duckdb").replace("{", "{{").replace("}", "}}").replace("__ARG__", "{0}")
 
 
-def _result_type_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
-    """Each claimed result type, probed over every listed argument type. The
-    first call must run (a hash's from its Builtin shape); the others may be
-    rejected for their argument types, which claims nothing there."""
-    names = {function.key: function.name for function in functions.FUNCTIONS if function.key in _HASH_NODES}
-    for node, type_name in _fixed_result_types(dialect):
-        calls: list[Expr] = []
-        if node in names:
-            shape = _shape(names[node], dialect)
-            calls.append(getattr(exp, node)(this=shape.ordinary[0], **dict(shape.extra)))
-        for call in _RESULT_TYPE_CALLS.get(node) or (_example(node),):
-            if call is None:
-                continue
-            parsed = sqlglot.parse_one(call, read="duckdb")
-            if (f"Anonymous:{parsed.name.lower()}" if isinstance(parsed, exp.Anonymous) else type(parsed).__name__) == node and _writable(parsed, dialect):
-                calls.append(parsed)
-        remedy = f"make {node} UNDECIDED for {dialect} in functions/table.py"
-        if dialect not in _TYPE_OF or not calls:
-            yield Fact(f"result_type({node})={type_name}", remedy, (
-                Check("", "true", problem=f"{dialect} has no type function, or there is no probe call for {node}"),
-            ))
+def _grid_call(function: function_table.Function, dialect: str, family: str) -> str | None:
+    """The function's example with its first argument the family's ordinary
+    value, written for the dialect; None where there is no such call."""
+    template = _template(function)
+    if template is None:
+        return None
+    try:
+        return _dialect_sql(template.format(_dialect_free(family)), dialect)
+    except (ValueError, sqlglot.errors.SqlglotError):
+        return None
+
+
+def _dialect_free(family: str) -> str:
+    """The family's ordinary value in DuckDB spelling."""
+    fixture = _FIXTURES[family]
+    return fixture.ordinary.upper() if family == "boolean" else f"CAST('{fixture.ordinary}' AS {_FAMILY_TYPES[family]})"
+
+
+def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
+    """The function table's result types as facts: a fixed type
+    (`result_type(Node)=TYPE`) over the ordinary value of every family; one that
+    keeps its argument's (`result_type(Node,*)==`); and, per family of the
+    first argument, `result_type(Node,family)=TYPE`, `=` where the result is the
+    argument's type, `~` its base type with the parameters dropped. An engine
+    rejecting a family's call at bind time claims nothing for it."""
+    shapes = {function.key: _shape(function.name, dialect) for function in functions.FUNCTIONS if function.key in _HASH_NODES}
+    for function in functions.FUNCTIONS:
+        if function.key in _OPERAND_TYPED:
             continue
-        checks = tuple(
-            Check(
-                f"SELECT CASE WHEN lower({_TYPE_OF[dialect].format(call.sql(dialect=sqlassert_dialect(dialect)))}) = lower('{type_name}') THEN 1 ELSE 0 END",
-                "true", accepted_error=_BIND_ERROR if index else "",
-            )
-            for index, call in enumerate(calls)
-        )
-        yield Fact(f"result_type({node})={type_name}", remedy, checks)
-    for node, mapping in _argument_result_types(dialect):
-        template = _ARGUMENT_RESULT_CALLS.get(node) or _template(node)
-        for argument_type, type_name in mapping:
-            name = f"result_type({node},{argument_type})={type_name}"
-            remedy = f"drop {argument_type} of {node} for {dialect} from functions/table.py"
-            if dialect not in _TYPE_OF or template is None or (argument_type != "*" and argument_type not in _ARGUMENT_VALUES):
-                yield Fact(name, remedy, (Check("", "true", problem=f"{dialect} has no type function, or there is no probe call for {node}"),))
-                continue
-            if argument_type == "*":
-                # Keeps its argument's type: the same type name, over each type the engine accepts.
-                checks = tuple(
-                    Check(
-                        f"SELECT CASE WHEN {_TYPE_OF[dialect].format(_dialect_sql(template.format(value), dialect))}"
-                        f" = {_TYPE_OF[dialect].format(_dialect_sql(value, dialect))} THEN 1 ELSE 0 END",
-                        "true", accepted_error=_BIND_ERROR if index else "",
-                    )
-                    for index, value in enumerate(_KEPT_VALUES)
-                )
-            else:
-                value = _ARGUMENT_VALUES[argument_type]
-                call = _TYPE_OF[dialect].format(_dialect_sql(template.format(value), dialect))
-                if type_name in ("=", "~"):
-                    # Keeps the argument's type, or its base type with the parameters dropped.
-                    argument = _TYPE_OF[dialect].format(_dialect_sql(value, dialect))
-                    if type_name == "~":
-                        call, argument = (f"split_part({text}, '(', 1)" for text in (call, argument))
-                    query = f"SELECT CASE WHEN {call} = {argument} THEN 1 ELSE 0 END"
+        typing = functions.keyword(function, dialect)
+        group = f"function({function.key})"
+        remedy = f"make {function.key} UNDECIDED for {dialect} in functions/table.py"
+
+        def checks(family: str, query: Callable[[str], str]) -> list[Check]:
+            call = _grid_call(function, dialect, family)
+            if call is None or dialect not in _TYPE_OF:
+                return []
+            return [Check(query(call), "true", accepted_error=_BIND_ERROR, family=family)]
+
+        def of(text: str) -> str:
+            return _TYPE_OF[dialect].format(text)
+
+        if isinstance(typing, str):
+            name = f"result_type({function.key})={typing}"
+            found: list[Check] = []
+            if function.key in shapes:
+                shape = shapes[function.key]
+                node = getattr(exp, function.key)(this=shape.ordinary[0], **dict(shape.extra))
+                if dialect in _TYPE_OF and _writable(node, dialect):
+                    found.append(Check(
+                        f"SELECT CASE WHEN lower({of(node.sql(dialect=sqlassert_dialect(dialect)))}) = lower('{typing}') THEN 1 ELSE 0 END", "true",
+                    ))
+            for family in _FIXTURES:
+                found += checks(family, lambda call: f"SELECT CASE WHEN lower({of(call)}) = lower('{typing}') THEN 1 ELSE 0 END")
+            if not found and dialect in _TYPE_OF and function.spelling == "duckdb":
+                example = sqlglot.parse_one("SELECT " + function.example, read="duckdb").expressions[0]
+                if _writable(example, dialect):
+                    found.append(Check(
+                        f"SELECT CASE WHEN lower({of(example.sql(dialect=sqlassert_dialect(dialect)))}) = lower('{typing}') THEN 1 ELSE 0 END", "true",
+                    ))
+            yield Fact(name, remedy, tuple(found) or (_no_probe(dialect, function.key),), group=group)
+        elif isinstance(typing, function_table.Keep) and typing.index == 0:
+            found = []
+            for family in _FIXTURES:
+                found += checks(family, lambda call, family=family: _same_type(dialect, call, family, base=False))
+            yield Fact(f"result_type({function.key},*)==", remedy, tuple(found) or (_no_probe(dialect, function.key),), group=group)
+        elif isinstance(typing, function_table.OnArg) and typing.index == 0:
+            for family, branch in typing.branches.items():
+                if isinstance(branch, str):
+                    expected, query = branch, lambda call, branch=branch: f"SELECT CASE WHEN lower({of(call)}) = lower('{branch}') THEN 1 ELSE 0 END"
+                elif isinstance(branch, function_table.Keep) and branch.index == 0:
+                    expected, query = "=", lambda call, family=family: _same_type(dialect, call, family, base=False)
+                elif isinstance(branch, function_table.FamilyOf) and branch.index == 0:
+                    expected, query = "~", lambda call, family=family: _same_type(dialect, call, family, base=True)
                 else:
-                    query = f"SELECT CASE WHEN lower({call}) = lower('{type_name}') THEN 1 ELSE 0 END"
-                # An engine rejecting the argument type at bind time claims nothing for it.
-                checks = (Check(query, "true", accepted_error=_BIND_ERROR),)
-            yield Fact(name, remedy, checks)
+                    continue
+                found = checks(family, query)
+                yield Fact(
+                    f"result_type({function.key},{family})={expected}", f"drop {family} of {function.key} for {dialect} from functions/table.py",
+                    tuple(found) or (_no_probe(dialect, function.key),), group=group, family=family,
+                )
+
+
+def _no_probe(dialect: str, key: str) -> Check:
+    return Check("", "true", problem=f"{dialect} has no type function, or there is no probe call for {key}")
+
+
+def _same_type(dialect: str, call: str, family: str, *, base: bool) -> str:
+    """The call's type is its argument's (`base`: with the parameters dropped)."""
+    argument = _TYPE_OF[dialect].format(_literal(dialect, family, _FIXTURES[family].ordinary))
+    result = _TYPE_OF[dialect].format(call)
+    if base:
+        result, argument = (f"split_part({text}, '(', 1)" for text in (result, argument))
+    return f"SELECT CASE WHEN {result} = {argument} THEN 1 ELSE 0 END"
 
 
 def _writable(call: Expr, dialect: str) -> bool:
@@ -686,6 +625,64 @@ def _writable(call: Expr, dialect: str) -> bool:
 def _dialect_sql(sql: str, dialect: str) -> str:
     """`sql`, written in DuckDB's spelling, as `dialect` writes it."""
     return sqlglot.parse_one(sql, read="duckdb").sql(dialect=sqlassert_dialect(dialect))
+
+
+# The generated property probes ---------------------------------------------
+
+
+def _property_facts(
+    dialect: str, builtin: ir.Builtin, label: str, key: str, call: Callable[[Sequence[Expr]], Expr], meaning: DialectSemantics,
+) -> Iterable[Fact]:
+    """For each family of the Builtin's one varying argument, what its property
+    function claims there, probed over the family's fixture: `reflects` (different
+    values give different results: `count(DISTINCT x) = count(DISTINCT f(x))`
+    over the family's values) and, for a type whose equality is not identity,
+    `respects` (values that compare equal give results that compare equal)."""
+    if builtin.variadic or builtin.name == "CAST" or builtin.arity == 0:
+        return
+    integer = declared_typing(exp.DataType.build("INT", dialect=sqlassert_dialect(dialect)), dialect)
+    two = ir.Argument(integer, ir.LiteralValue(type="numeric", text="2"))
+    for family, fixture in _FIXTURES.items():
+        typing = declared_typing(exp.DataType.build(_family_type(dialect, family), dialect=sqlassert_dialect(dialect)), dialect)
+        reflecting: list[Check] = []
+        respecting: list[Check] = []
+        for position in range(builtin.arity):
+            arguments = tuple(ir.Argument(typing) if i == position else two for i in range(builtin.arity))
+            claimed = builtin.properties(arguments, None)
+            others = [exp.Literal.number(2)] * builtin.arity
+
+            def written(qualifier: str | None, others: list[Expr] = others, position: int = position) -> dict[str, str]:
+                column = exp.column("x", table=qualifier)
+                return _spell(call([column if i == position else others[i] for i in range(builtin.arity)]), label, dialect)
+
+            union = " UNION ALL ".join(f"SELECT {_literal(dialect, family, value)} AS x{_FROM_NOTHING.get(dialect, '')}" for value in fixture.values)
+            if claimed.reflects[position]:
+                for text in written(None).values():
+                    query = f"SELECT CASE WHEN count(DISTINCT x) = count(DISTINCT {text}) THEN 1 ELSE 0 END FROM ({union}) t"
+                    reflecting.append(Check(query, "true", accepted_error=_DATA_ERROR, family=family))
+            if claimed.respects[position] and typing is not None and not typing.identity_comparison:
+                for first, second in fixture.equal:
+                    spelled_q = written("q")
+                    for spelling, text_p in written("p").items():
+                        text_q = spelled_q[spelling]
+                        left = _literal(dialect, family, first)
+                        right = _literal(dialect, family, second)
+                        nothing = _FROM_NOTHING.get(dialect, "")
+                        query = (
+                            f"SELECT CASE WHEN p.x = q.x THEN CASE WHEN ({text_p} = {text_q}) OR ({text_p} IS NULL AND {text_q} IS NULL) "
+                            f"THEN 1 ELSE 0 END ELSE 1 END FROM (SELECT {left} AS x{nothing}) p, (SELECT {right} AS x{nothing}) q"
+                        )
+                        respecting.append(Check(query, "true", accepted_error=_DATA_ERROR, family=family))
+        if reflecting:
+            yield Fact(
+                f"reflects({label},{family})", f"make {label} one-to-one in no {family} argument in functions/table.py", tuple(reflecting),
+                group=f"function({key})", family=family,
+            )
+        if respecting:
+            yield Fact(
+                f"respects({label},{family})", f"make {label} respect equality in no {family} argument in functions/table.py", tuple(respecting),
+                group=f"function({key})", family=family,
+            )
 
 
 # The literal rows of a VALUES column, by kind of literal (`DialectSemantics.values_types`):
@@ -780,7 +777,7 @@ def _literal_type_check(dialect: str, literal: str, expected: str) -> Check:
 # dialect's differs (Spark's TIMESTAMP is an instant, MySQL casts text only to
 # CHAR, Oracle's VARCHAR2 takes a length).
 _FAMILY_TYPES: dict[str, str] = {
-    "integer": "BIGINT", "decimal": "DECIMAL(10, 2)", "text": "VARCHAR", "sized text": "VARCHAR(2)", "boolean": "BOOLEAN",
+    "integer": "BIGINT", "decimal": "DECIMAL(10, 2)", "float": "DOUBLE", "text": "VARCHAR", "sized text": "VARCHAR(2)", "boolean": "BOOLEAN",
     "uuid": "UUID", "date": "DATE", "time": "TIME", "timestamp": "TIMESTAMP", "timestamptz": "TIMESTAMPTZ",
 }
 _DIALECT_FAMILY_TYPES: dict[str, dict[str, str]] = {
@@ -789,7 +786,7 @@ _DIALECT_FAMILY_TYPES: dict[str, dict[str, str]] = {
     "databricks": {"timestamp": "TIMESTAMP_NTZ"},
     "mysql": {"text": "CHAR", "sized text": "CHAR(2)", "integer": "SIGNED"},
     "oracle": {"text": "VARCHAR2(4000)", "integer": "NUMBER(19)"},
-    "clickhouse": {"integer": "Int64", "decimal": "Decimal(10, 2)", "text": "String", "boolean": "Bool", "date": "Date", "timestamp": "DateTime"},
+    "clickhouse": {"integer": "Int64", "decimal": "Decimal(10, 2)", "float": "Float64", "text": "String", "boolean": "Bool", "date": "Date", "timestamp": "DateTime"},
 }
 # Values of each source family chosen to break a cast that is claimed to keep
 # them apart: integers past 32 bits and negative ones; decimals equal at their
@@ -1010,6 +1007,9 @@ class Result:
     fact: Fact
     outcome: Outcome
     detail: str = ""
+    # The families whose generated checks ran, and those the engine rejected at bind time.
+    probed: tuple[str, ...] = ()
+    rejected: tuple[str, ...] = ()
 
 
 class _ProbeError(Exception):
@@ -1031,7 +1031,8 @@ def _drop(cursor: Any, tables: Iterable[str]) -> None:
 
 def _check(cursor: Any, check: Check) -> tuple[Outcome, str]:
     """Whether `check` holds (PASS or FAIL) or is VACUOUS; raises
-    `_ProbeError` when its setup fails."""
+    `_ProbeError` when its setup fails. A pass by an accepted error says
+    `rejected:` first: the engine rejected the call."""
     if check.problem:
         return "VACUOUS", check.problem
     _drop(cursor, check.tables)
@@ -1056,12 +1057,17 @@ def _check(cursor: Any, check: Check) -> tuple[Outcome, str]:
         except Exception as error:  # noqa: BLE001 - any driver's error
             message = _first_line(error)
             accepted = bool(check.accepted_error) and re.search(check.accepted_error, str(error)) is not None
-            return ("PASS" if accepted else "FAIL"), f"{check.query} raised {message}" + ("" if accepted else f" (accepted: {check.accepted_error!r})")
+            if accepted:
+                return "PASS", f"{_REJECTED}{check.query} raised {message}"
+            return "FAIL", f"{check.query} raised {message} (accepted: {check.accepted_error!r})"
         value = rows[0][0] if rows and rows[0] else None
         truthy = value in (1, True) or value == "1"
         return ("PASS" if truthy else "FAIL"), f"{check.query} returned {value!r}"
     finally:
         _drop(cursor, check.tables)
+
+
+_REJECTED = "rejected: "
 
 
 def _first_line(error: BaseException) -> str:
@@ -1075,8 +1081,11 @@ def run(cursor: Any, dialect: str, probed: Sequence[Fact]) -> list[Result]:
 
 def _run_fact(cursor: Any, fact: Fact) -> Result:
     """FAIL if a check fails, ERROR if one cannot run, PASS if one ran and
-    every one held, VACUOUS if none applied."""
+    every one held, VACUOUS if none applied (or the engine rejected every
+    family a generated fact probes)."""
     vacuous: list[str] = []
+    probed: list[str] = []
+    rejected: list[str] = []
     for check in fact.checks:
         try:
             outcome, detail = _check(cursor, check)
@@ -1086,9 +1095,13 @@ def _run_fact(cursor: Any, fact: Fact) -> Result:
             return Result(fact, "FAIL", detail)
         if outcome == "VACUOUS":
             vacuous.append(detail)
+        elif check.family:
+            (rejected if detail.startswith(_REJECTED) else probed).append(check.family)
     if len(vacuous) == len(fact.checks):
         return Result(fact, "VACUOUS", vacuous[0])
-    return Result(fact, "PASS")
+    if fact.checks[0].family and not probed:
+        return Result(fact, "VACUOUS", "the engine rejects the call for every family", rejected=tuple(sorted(set(rejected))))
+    return Result(fact, "PASS", probed=tuple(sorted(set(probed))), rejected=tuple(sorted(set(rejected) - set(probed))))
 
 
 def engine_version(cursor: Any, dialect: str) -> str:
@@ -1124,31 +1137,45 @@ def write_provenance(provenance: dict[str, dict[str, dict[str, Any]]], path: Pat
 def record(
     provenance: dict[str, dict[str, dict[str, Any]]], dialect: str, version: str, results: Sequence[Result], *, every_fact: bool = True,
 ) -> list[str]:
-    """File `version` under each passing fact's `engine` versions and each
-    vacuous fact's `undefined` ones (replacing a doc provenance), and remove it
-    from each failing fact's; when the results cover `every_fact`, drop facts
-    the dialect no longer has. An ERROR changes nothing. Returns what changed."""
+    """File `version` under each passing record's `engine` versions and each
+    vacuous record's `undefined` ones (replacing a doc or tentative
+    provenance), and remove it from each failing record's; when the results
+    cover `every_fact`, drop records the dialect no longer has. A record is a
+    fact's, or a function's (`Fact.group`): it holds when every fact of it
+    does, and lists the families probed and those the engine rejected. An ERROR
+    changes nothing. Returns what changed."""
     entries = provenance.setdefault(dialect, {})
     changes: list[str] = []
-    current = {result.fact.name for result in results}
-    for name in sorted(set(entries) - current if every_fact else ()):
+    grouped: dict[str, list[Result]] = {}
+    for result in results:
+        grouped.setdefault(result.fact.record, []).append(result)
+    for name in sorted(set(entries) - set(grouped) if every_fact else ()):
         del entries[name]
         changes.append(f"dropped {name}: no longer a fact")
-    for result in results:
-        name, entry = result.fact.name, entries.get(result.fact.name) or {}
+    for name, group in grouped.items():
+        outcomes = {result.outcome for result in group}
+        outcome = "FAIL" if "FAIL" in outcomes else "ERROR" if "ERROR" in outcomes else "PASS" if "PASS" in outcomes else "VACUOUS"
+        entry = entries.get(name) or {}
         lists = {key: [each for each in entry.get(key, ()) if each != version] for key in ("engine", "undefined")}
-        match result.outcome:
+        extra: dict[str, list[str]] = {}
+        match outcome:
             case "PASS":
                 lists["engine"].append(version)
                 change = f"{name}: certified on {version}"
+                probed = sorted({family for result in group for family in result.probed})
+                rejected = sorted({family for result in group for family in result.rejected} - set(probed))
+                extra = {key: families for key, families in (("families", probed), ("rejected", rejected)) if families}
             case "VACUOUS":
                 lists["undefined"].append(version)
                 change = f"{name}: undefined on {version}"
             case "FAIL":
                 change = f"{name}: no longer certified on {version}"
-            case "ERROR":
+                extra = {key: entry[key] for key in ("families", "rejected") if key in entry}
+            case _:
                 continue
-        updated = {key: sorted(versions) for key, versions in lists.items() if versions}
+        updated: dict[str, Any] = {key: sorted(versions) for key, versions in lists.items() if versions}
+        if updated:
+            updated.update(extra)
         if updated == entry:
             continue
         if updated:
