@@ -23,6 +23,9 @@ classifiers = [
 ]
 dependencies = [
   "case-conversion>=3.0.2",
+  # Capped below 30.34: from 30.34 sqlglot reads make_date differently in Postgres and
+  # Redshift (as DateFromParts, twice), so tests/test_functions.py fails (every example
+  # must be its node); 30.33 is the newest that passes. Lift the cap after checking a newer release.
   "sqlglot>=30.33,<30.34",
 ]
 
