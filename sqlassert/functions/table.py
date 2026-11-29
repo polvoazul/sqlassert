@@ -668,7 +668,8 @@ FUNCTIONS: tuple[Function, ...] = (
         trino=on_arg(0, {INT: keep(0), DECIMAL: family(0), FLOAT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED))),
     Function(exp.Round, CONSERVATIVE, signatures=[("this", "decimals", "truncate")], example="round(1.5)",
         duckdb=on_arg(0, {INT: keep(0), DECIMAL: family(0), FLOAT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
-        postgres=on_arg(0, {INT: "DOUBLE PRECISION", DECIMAL: family(0), FLOAT: "DOUBLE PRECISION"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
+        # `round(int)` is a double precision but `round(int, k)` a numeric (only `round(numeric, int)` takes a scale).
+        postgres=on_arg(0, {INT: unmodelled(Reason.OVERLOADED), DECIMAL: family(0), FLOAT: "DOUBLE PRECISION"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
         mysql=on_arg(0, {INT: keep(0), DECIMAL: family(0), FLOAT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
         snowflake=on_arg(0, {INT: keep(0), DECIMAL: family(0), FLOAT: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
         bigquery=on_arg(0, {INT: "FLOAT64", DECIMAL: keep(0), FLOAT: "FLOAT64"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
