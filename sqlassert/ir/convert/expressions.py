@@ -72,8 +72,8 @@ class _Expressions:
         when every source's schema is complete: otherwise the one visible match
         might be shadowed by a column of a source whose columns are unknown.
 
-        A Builtin becomes a Call; any other function or operator an
-        OpaquePureFunction of its lowered arguments, unless its value is not a
+        A Builtin becomes a Call; any other function or operator a
+        Call of a conservative Builtin over its lowered arguments, unless its value is not a
         function of them (`_NOT_A_FUNCTION_OF_ITS_COLUMNS`)."""
         origin = self._origin(expression, line)
         if (grouped := self._grouped_values.get(id(expression))) is not None:
@@ -233,14 +233,18 @@ class _Expressions:
         if isinstance(expression, exp.Case) or isinstance(expression, exp.If):
             # A searched CASE (a simple one is a SimpleCase) or IF: conditions and results, flat.
             parts = _selection_parts(expression)
-            return ir.OpaquePureFunction(
-                origin=origin, arguments=tuple(lower(part) for part, _ in parts), description=description,
-                results=tuple(index for index, (_, is_result) in enumerate(parts) if is_result),
+            results = tuple(index for index, (_, is_result) in enumerate(parts) if is_result)
+            return ir.Call(
+                origin=origin, function=functions.selection(type(expression).__name__.upper(), len(parts), results),
+                arguments=tuple(lower(part) for part, _ in parts), description=description,
             )
         children = list(expression.iter_expressions())
-        return self._typed_call(expression, ir.OpaquePureFunction(origin=origin, arguments=tuple(lower(child) for child in children), description=description))
+        return self._typed_call(expression, ir.Call(
+            origin=origin, function=functions.unmodelled(expression, len(children)),
+            arguments=tuple(lower(child) for child in children), description=description,
+        ))
 
-    def _typed_call[T: ir.Call | ir.OpaquePureFunction | ir.OpaqueExpression](self: IrParser, expression: Expr, call: T) -> T:
+    def _typed_call[T: ir.Call | ir.OpaqueExpression](self: IrParser, expression: Expr, call: T) -> T:
         """`call`, warning `unknown-function` once when it is a function call
         whose result type sqlassert does not know for the dialect: the
         function table (`functions/table.py`) gives it none, fixed or
@@ -249,13 +253,7 @@ class _Expressions:
         written, not as an unknown type further down. Operators, CASE, NULLIF
         and arithmetic are typed by their operands (`rules/value_typing.py`)
         and are not function calls here."""
-        match call:
-            case ir.Call(function=function):
-                untyped = not function.typed
-            case ir.OpaqueExpression(typing=typing):
-                untyped = typing is None
-            case _:
-                untyped = True
+        untyped = not call.function.typed if isinstance(call, ir.Call) else call.typing is None
         if not untyped or not isinstance(expression, exp.Func) or isinstance(expression, _OPERAND_TYPED) or id(expression) in self._untyped_calls:
             return call
         self._untyped_calls.add(id(expression))

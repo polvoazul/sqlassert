@@ -266,7 +266,7 @@ def _expression_domain(expression: ir.ScalarExpr) -> Result[Domain]:
                 return Result(value, f"Its operand is always NULL, so it is {_render(value)}", (expression,), [absent])
             return Result(None, "Its operand may be NULL or not", (expression,), [present, absent])
         case (
-            ir.Constant() | ir.OpaqueExpression() | ir.OpaquePureFunction() | ir.Call() | ir.Count() | ir.Accumulation() | ir.Elements() | ir.Equality()
+            ir.Constant() | ir.OpaqueExpression() | ir.Call() | ir.Count() | ir.Accumulation() | ir.Elements() | ir.Equality()
             | ir.NullSafeEquality() | ir.InList() | ir.And() | ir.Or()
         ):
             return Result(None, "Values of this expression are not enumerated", (expression,))

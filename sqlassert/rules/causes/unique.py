@@ -435,7 +435,7 @@ def _untyped(source: Result, top: ir.ScalarExpr) -> str:
     the type (`untyped_source`): the key's own, or one nested in it, named."""
     subject = source.subjects[0]
     match subject:
-        case ir.Call() | ir.OpaquePureFunction():
+        case ir.Call():
             why = ("no result type is known for its function", "has no result type sqlassert knows")
         case ir.OpaqueExpression():
             why = ("sqlassert does not model it", "is not modelled by sqlassert")

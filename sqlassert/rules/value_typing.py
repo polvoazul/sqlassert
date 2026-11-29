@@ -85,9 +85,7 @@ def scalar_typing(expression: ir.ScalarExpr) -> Result[ir.ValueTyping | None]:
             return scalar_typing(value)
         case ir.Call():
             return _call_typing(expression)
-        case ir.OpaquePureFunction(arguments=arguments, results=tuple() as results):
-            return _common_typing(expression, [arguments[position] for position in results])
-        case ir.OpaquePureFunction() | ir.OpaqueExpression():
+        case ir.OpaqueExpression():
             return _unknown(expression, "sqlassert does not model it, so its type is not known")
         case ir.Constant():
             return _unknown(expression, "sqlassert claims no type for the literal in this dialect")
@@ -165,34 +163,26 @@ def _column_typing(column: ir.OutputColumn) -> Result[ir.ValueTyping | None]:
 
 
 def _common_typing(expression: ir.ScalarExpr, results: Sequence[ir.ScalarExpr]) -> Result[ir.ValueTyping | None]:
-    """The type of an expression that returns one of `results` (or NULL): the
-    one they share (the NULLs take it); among integer types the widest, an
-    integer type being all that every engine promotes them to; a string
-    literal beside text compared by identity, or beside a date, time or
-    timestamp, is that type. None when a result has no known type, or the
-    types differ (the Hazard `Mixed CASE types`)."""
-    values = [result for result in results if not isinstance(result, ir.NullLiteral)]
-    literals = [value for value in values if isinstance(value, ir.Constant) and value.value is not None and value.value.type == "string"]
-    typed = [scalar_typing(value) for value in values if not any(value is literal for literal in literals)]
-    typings = [result.value for result in typed]
-    if None in typings:
-        return _unknown(expression, "A result has no known type", typed)
-    known = [typing for typing in typings if typing is not None]
-    if not known:
-        # Only NULLs and string literals: the literals' type.
-        if not literals:
-            return _unknown(expression, "Every result is NULL")
-        first = scalar_typing(literals[0])
-        return Result(first.value, "Every result is a string literal", (expression,), [first])
-    premises = typed
-    if literals:
-        if not all(typing.binary_text or typing.temporal for typing in known):
-            return _unknown(expression, "A string literal beside a type that is not text compared by identity, nor a date or time")
-    if len(set(known)) == 1:
-        return Result(known[0], "The results share a type", (expression,), premises)
-    if (widest := _widest_integer(known)) is not None:
-        return Result(widest, "The results are integers: the widest", (expression,), premises)
-    return _unknown(expression, "The results have different types")
+    """The type of a COALESCE or simple CASE that returns one of `results` (or
+    NULL): the type they share (`ir.common_typing`, which a call's `common`
+    typing asks too)."""
+    typed = {id(value): scalar_typing(value) for value in results if not isinstance(value, ir.NullLiteral)}
+    arguments = [
+        ir.Argument(
+            typed[id(value)].value if id(value) in typed else None, value.value if isinstance(value, ir.Constant) else None,
+            isinstance(value, ir.NullLiteral),
+        )
+        for value in results
+    ]
+    typing, why = ir.common_typing(arguments)
+    literals = [value for value in results if isinstance(value, ir.Constant) and value.value is not None and value.value.type == "string"]
+    premises = [typed[id(value)] for value in results if id(value) in typed and not any(value is literal for literal in literals)]
+    if typing is None:
+        return _unknown(expression, why, premises if why == ir.NO_KNOWN_TYPE else ())
+    if not premises and literals:
+        first = typed[id(literals[0])]
+        return Result(first.value, why, (expression,), [first])
+    return Result(typing, why, (expression,), premises)
 
 
 @analysis(Stratum.COMPARISON)
@@ -336,6 +326,9 @@ def respects_equality(expression: ir.ScalarExpr, column: ir.OutputColumn) -> Res
     match expression:
         case ir.ColumnRef() | ir.Constant() | ir.NullLiteral():
             return Result(True, "The column itself", (expression, column))
+        case ir.Call(function=ir.Builtin(modelled=False), description=description):
+            why = f"{description} may tell apart values that compare equal: sqlassert does not model it"
+            return Result(False, why, (expression, column), [typing])
         case ir.Call(arguments=arguments):
             properties = call_properties(expression)
             parts: list[Result[bool]] = []
@@ -359,9 +352,6 @@ def respects_equality(expression: ir.ScalarExpr, column: ir.OutputColumn) -> Res
             return _returned(expression, column, (), arguments)
         case ir.SimpleCase(operand=operand, whens=whens, thens=thens, default=default):
             return _returned(expression, column, (operand, *whens), (*thens, default))
-        case ir.OpaquePureFunction(description=description):
-            why = f"{description} may tell apart values that compare equal: sqlassert does not model it"
-            return Result(False, why, (expression, column), [typing])
         case ir.Elements() | ir.OpaqueExpression() | ir.Count() | ir.AnyAggregate() | ir.Accumulation():
             return Result(False, "Its value is not known to follow the column's", (expression, column), [typing])
         case _:
@@ -435,14 +425,6 @@ def respected_inputs(expression: ir.ScalarExpr) -> Result[tuple[ir.OutputColumn,
     if failed is not None:
         return Result(None, _why(failed), (expression,), [failed])
     return Result(inputs, "Determined by the columns it reads", (expression,), parts)
-
-
-def _widest_integer(typings: Sequence[ir.ValueTyping]) -> ir.ValueTyping | None:
-    """The widest of `typings`, when each is a signed integer type: an integer
-    type is all that every engine promotes them to."""
-    if not typings or any(typing.integer is None for typing in typings):
-        return None
-    return max(typings, key=lambda typing: typing.integer or 0)
 
 
 def _string_literal(expression: ir.ScalarExpr) -> bool:

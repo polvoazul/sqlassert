@@ -116,7 +116,7 @@ def _cause(leaf: Result, anchor: ir.OutputColumn | None, place: _Place) -> Step:
                     (f"a CHECK ({subject.name} IN (...)) in {table}, or DECLARE ENUM({subject.name} IN (...)), states its values",))
     if isinstance(subject, ir.ScalarExpr) and leaf.reason == "Values of this expression are not enumerated":
         written = brief(subject.origin.detail)
-        if isinstance(subject, ir.OpaqueExpression | ir.OpaquePureFunction):
+        if isinstance(subject, ir.OpaqueExpression) or isinstance(subject, ir.Call) and not subject.function.modelled:
             return Step(f"{written}: sqlassert does not model its values", False, place.origin, "sqlassert", "not-modelled")
         return Step(f"{written}: its values are not enumerated", False, place.origin, "sql", "computed-value",
                     ("only literals, coalesce and CASE of enumerated values, and enumerated columns enumerate a value",))

@@ -178,7 +178,7 @@ def _expression_sources(expression: ir.ScalarExpr) -> tuple[_Sources, list[Resul
                 return result, []
             reason = f"{expression.function.name} is non-null when its arguments are" if arguments else f"{expression.function.name} is never NULL"
             return {}, [Result(True, reason, (expression,), premises)]
-        case ir.OpaqueExpression(description=description) | ir.OpaquePureFunction(description=description) | ir.Call(description=description):
+        case ir.OpaqueExpression(description=description) | ir.Call(description=description):
             return {ORGANIC: unknown(f"Nullability of {description} is not known", expression)}, []
         case ir.Elements(operand=operand):
             elements = _expression_elements(operand)
@@ -248,7 +248,7 @@ def _expression_elements(expression: ir.ScalarExpr) -> Result[bool]:
         case ir.SimpleCase(thens=thens, default=default):
             return all_of(_expression_elements(arm) for arm in (*thens, default))
         case (
-            ir.Constant() | ir.Count() | ir.Accumulation() | ir.Call() | ir.OpaqueExpression() | ir.OpaquePureFunction() | ir.Elements()
+            ir.Constant() | ir.Count() | ir.Accumulation() | ir.Call() | ir.OpaqueExpression() | ir.Elements()
             | ir.Equality() | ir.NullSafeEquality() | ir.InList() | ir.IsNull() | ir.IsNotNull() | ir.And() | ir.Or()
         ):
             return unknown("Its elements may be NULL", expression)
@@ -505,7 +505,7 @@ def _null_with(expression: ir.ScalarExpr) -> frozenset[Padding]:
         case ir.And(parts=(first, *others)) | ir.Or(parts=(first, *others)):
             return _null_with(first).intersection(*(_null_with(other) for other in others))
         case (
-            ir.And() | ir.Or() | ir.Coalesce() | ir.Constant() | ir.NullLiteral() | ir.SimpleCase() | ir.OpaquePureFunction()
+            ir.And() | ir.Or() | ir.Coalesce() | ir.Constant() | ir.NullLiteral() | ir.SimpleCase()
             | ir.OpaqueExpression() | ir.Count() | ir.AnyAggregate() | ir.Accumulation() | ir.Elements() | ir.IsNull()
             | ir.IsNotNull() | ir.NullSafeEquality()
         ):

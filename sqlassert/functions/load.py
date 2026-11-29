@@ -102,6 +102,27 @@ def fixed_typing(dialect: str, expression: Expr) -> ir.ValueTyping | None:
     return None if kind is None else declared_typing(kind, dialect)
 
 
+def unmodelled(expression: Expr, arity: int) -> ir.Builtin:
+    """A pure function of its arguments sqlassert knows nothing else of (a known
+    SQLGlot node the table does not model or type for the dialect), named after the function."""
+    name = expression.sql_name().lower() if isinstance(expression, exp.Func) else type(expression).__name__.lower()
+
+    def typing(arguments: tuple[ir.Argument, ...]) -> tuple[ir.ValueTyping | None, str]:
+        return None, "sqlassert does not model it, so its type is not known"
+
+    return replace(CONSERVATIVE(Shape(name, arity), DialectSemantics()), typing=typing, modelled=False)
+
+
+def selection(name: str, arity: int, results: tuple[int, ...]) -> ir.Builtin:
+    """A searched CASE or IF over `arity` conditions and results (flat): one of
+    the results at `results`, or NULL, so typed as the type they share; not
+    strict, and nothing else is known of it."""
+    typing = _Compiled(lambda arguments: ir.common_typing([_argument(arguments, index) for index in results]), results)
+    return replace(
+        CONSERVATIVE(Shape(name, arity), DialectSemantics()), typing=typing.function, typed=True, typing_reads=results, modelled=False,
+    )
+
+
 def captured(function: ir.Builtin, target: ir.ValueTyping | None) -> ir.Builtin:
     """`function`, a CAST, typed by the target the call site names."""
 
@@ -152,6 +173,7 @@ class _Entry:
         if cached is None:
             cached = replace(
                 properties(shape, self.meaning), typing=self.compiled.function, typed=self.typed, typing_reads=self.compiled.reads,
+                modelled=properties is not CONSERVATIVE,
             )
             self._builtins[shape, properties is CONSERVATIVE] = cached
         return cached
@@ -245,7 +267,7 @@ def _compile(typing: Typing, dialect: str) -> _Compiled:
             reads = dict.fromkeys((index, *(i for branch in (*compiled.values(), fallback) for i in branch.reads)))
             return _Compiled(on_arg, tuple(reads))
         case Common(indices):
-            return _Compiled(lambda arguments: _common(arguments, indices), indices)
+            return _Compiled(lambda arguments: ir.common_typing([_argument(arguments, index) for index in indices]), indices)
         case Unmodelled(reason):
             return _Compiled(lambda arguments: (None, reason.value), ())
         case Target() | Absent() | Undecided():
@@ -286,31 +308,3 @@ def _base(typing: ir.ValueTyping) -> ir.ValueTyping:
     if typing.length is None and typing.precision is None and typing.scale is None and "(" not in typing.comparison_type:
         return typing
     return replace(typing, comparison_type=typing.comparison_type.split("(")[0].strip(), length=None, precision=None, scale=None)
-
-
-def _common(arguments: tuple[ir.Argument, ...], indices: tuple[int, ...]) -> tuple[ir.ValueTyping | None, str]:
-    """The type of a call that returns one of the arguments at `indices` (or
-    NULL): the one they share (the NULLs take it); among integer types the
-    widest, an integer type being all that every engine promotes them to; a
-    string literal beside text compared by identity, or beside a date, time
-    or timestamp, is that type. None when an argument has no known type, or
-    the types differ (the Hazard `Mixed CASE types`)."""
-    values = [argument for argument in (_argument(arguments, index) for index in indices) if not argument.null]
-    literals = [value for value in values if value.literal is not None and value.literal.type == "string"]
-    rest = [value for value in values if not any(value is literal for literal in literals)]
-    typings = [value.typing for value in rest]
-    if None in typings:
-        return None, "A result has no known type"
-    known = [typing for typing in typings if typing is not None]
-    if not known:
-        # Only NULLs and string literals: the literals' type.
-        if not literals:
-            return None, "Every result is NULL"
-        return literals[0].typing, "Every result is a string literal"
-    if literals and not all(typing.binary_text or typing.temporal for typing in known):
-        return None, "A string literal beside a type that is not text compared by identity, nor a date or time"
-    if len(set(known)) == 1:
-        return known[0], "The results share a type"
-    if known and all(typing.integer is not None for typing in known):
-        return max(known, key=lambda typing: typing.integer or 0), "The results are integers: the widest"
-    return None, "The results have different types"

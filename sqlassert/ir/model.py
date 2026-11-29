@@ -6,7 +6,7 @@ nodes and carry no identifiers.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields
 from functools import cached_property
 from enum import Enum
@@ -160,6 +160,9 @@ class Builtin:
     `typed` says it is statically, and `typing_reads` the positions of the
     arguments it reads. A CAST's target is captured in a Builtin built for
     its call site (`functions.captured`), so `Call.arguments` stay values.
+    A Builtin that is not `modelled` (a function sqlassert knows only as a
+    pure function of its arguments, or a searched CASE) says nothing of its
+    properties: explanations say sqlassert does not model it.
     """
 
     name: str
@@ -172,6 +175,7 @@ class Builtin:
     typing: TypingFunction = field(default=untyped, kw_only=True)
     typed: bool = field(default=False, kw_only=True)
     typing_reads: tuple[int, ...] = field(default=(), kw_only=True)
+    modelled: bool = field(default=True, kw_only=True)
 
     def __post_init__(self) -> None:
         unknown = self.properties((Argument(),) * self.arity, None)
@@ -211,6 +215,38 @@ class Builtin:
 
     def accepts(self, count: int) -> bool:
         return count >= self.arity if self.variadic else count == self.arity
+
+
+NO_KNOWN_TYPE = "A result has no known type"
+
+
+def common_typing(arguments: Sequence[Argument]) -> tuple[ValueTyping | None, str]:
+    """The type of an expression that returns one of `arguments` (or NULL): the
+    one they share (the NULLs take it); among integer types the widest, an
+    integer type being all that every engine promotes them to; a string
+    literal beside text compared by identity, or beside a date, time or
+    timestamp, is that type. None when an argument has no known type, or the
+    types differ (the Hazard `Mixed CASE types`). NULLIF, a searched CASE or
+    IF, COALESCE and a simple CASE all ask this."""
+    values = [argument for argument in arguments if not argument.null]
+    literals = [value for value in values if value.literal is not None and value.literal.type == "string"]
+    rest = [value for value in values if not any(value is literal for literal in literals)]
+    typings = [value.typing for value in rest]
+    if None in typings:
+        return None, NO_KNOWN_TYPE
+    known = [typing for typing in typings if typing is not None]
+    if not known:
+        # Only NULLs and string literals: the literals' type.
+        if not literals:
+            return None, "Every result is NULL"
+        return literals[0].typing, "Every result is a string literal"
+    if literals and not all(typing.binary_text or typing.temporal for typing in known):
+        return None, "A string literal beside a type that is not text compared by identity, nor a date or time"
+    if len(set(known)) == 1:
+        return known[0], "The results share a type"
+    if all(typing.integer is not None for typing in known):
+        return max(known, key=lambda typing: typing.integer or 0), "The results are integers: the widest"
+    return None, "The results have different types"
 
 
 def identity_arguments(arguments: tuple[Argument, ...]) -> tuple[bool, ...]:
@@ -446,20 +482,6 @@ class Call(ScalarExpr):
         return None if flags is None else tuple(argument for argument, total in zip(self.arguments, flags) if total)
 
 
-class OpaquePureFunction(ScalarExpr):
-    """A built-in function or operator whose behaviour is not modelled: a pure
-    function of its arguments, and nothing else is known about it. Searched
-    CASE, and `concat`, `||` or `greatest` where the dialect's is not modelled.
-
-    `results` are the positions of the arguments it returns one of, or NULL,
-    when it only selects among them (a searched CASE, IF): its type is the
-    type they share."""
-
-    arguments: tuple[ScalarExpr, ...]
-    description: str
-    results: tuple[int, ...] | None = None
-
-
 class Count(ScalarExpr):
     """`count(*)` or `count(...)`: never NULL, even over no rows; its value is
     otherwise opaque."""
@@ -649,7 +671,7 @@ def determinants(expression: ScalarExpr) -> tuple[OutputColumn, ...] | None:
         case OpaqueExpression() | Count() | AnyAggregate() | Accumulation():
             return None
         case (
-            Constant() | NullLiteral() | Call() | OpaquePureFunction() | Coalesce() | SimpleCase() | Elements() | Equality()
+            Constant() | NullLiteral() | Call() | Coalesce() | SimpleCase() | Elements() | Equality()
             | NullSafeEquality() | InList() | IsNull() | IsNotNull() | And() | Or()
         ):
             found: dict[OutputColumn, None] = {}
@@ -684,7 +706,7 @@ def total(expression: ScalarExpr) -> bool:
         case Coalesce(arguments=arguments):
             return any(total(argument) for argument in arguments)
         case (
-            Call() | NullLiteral() | SimpleCase() | OpaquePureFunction() | OpaqueExpression() | AnyAggregate() | Accumulation() | Elements()
+            Call() | NullLiteral() | SimpleCase() | OpaqueExpression() | AnyAggregate() | Accumulation() | Elements()
             | Equality() | InList() | And() | Or()
         ):
             return False
@@ -715,7 +737,7 @@ def strict_inputs(expression: ScalarExpr) -> tuple[OutputColumn, ...]:
             rest = [strict_inputs(other) for other in others]
             return tuple(column for column in strict_inputs(first) if all(column in columns for columns in rest))
         case (
-            And() | Or() | Constant() | NullLiteral() | Coalesce() | SimpleCase() | OpaquePureFunction() | OpaqueExpression()
+            And() | Or() | Constant() | NullLiteral() | Coalesce() | SimpleCase() | OpaqueExpression()
             | Count() | AnyAggregate() | Accumulation() | Elements() | IsNull() | IsNotNull() | NullSafeEquality()
         ):
             return ()
@@ -729,7 +751,7 @@ def strict_inputs(expression: ScalarExpr) -> tuple[OutputColumn, ...]:
 # it. tests/test_ir_unions.py checks these stay in sync with the subclasses,
 # which makes `ScalarExpr.closed` and `RelationExpr.closed` sound.
 type AnyScalar = (
-    ColumnRef | Constant | NullLiteral | Coalesce | SimpleCase | Call | OpaquePureFunction | OpaqueExpression
+    ColumnRef | Constant | NullLiteral | Coalesce | SimpleCase | Call | OpaqueExpression
     | Count | AnyAggregate | Accumulation | Elements | Equality | NullSafeEquality | InList | IsNull | IsNotNull | And | Or
 )
 

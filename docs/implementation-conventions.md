@@ -212,7 +212,7 @@ domain language in `CONTEXT.md` and the architecture decisions in
   dialect-fixed result type, one that follows an argument's), a
   `row_number()` window (`ir.OpaqueExpression.typing`), a literal
   (`ir.Constant.typing`, from `DialectSemantics.literal_types`), and which
-  arguments a searched CASE or IF returns (`ir.OpaquePureFunction.results`);
+  arguments a searched CASE or IF returns (the `common` typing of its Builtin, `functions.selection`);
   everything else is derived in `rules/value_typing.py` (docs/dialects.md,
   "Types of computed expressions").
 - `python_engine.py` evaluates Python analysis functions with an analysis-scoped
