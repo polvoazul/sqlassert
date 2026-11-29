@@ -33,20 +33,17 @@ One line per issue; how to work on them is in [README.md](README.md). Issues 11 
 - [83. Flags to distrust declared constraints by source](0083-flags-to-distrust-declared-constraints-by-source.md) — not planned (P4: every declared constraint is trusted (ADR 0012); an opt-out per source, if anyone asks)
 - [73. Pending lowering and classification decisions](0073-pending-lowering-and-classification-decisions.md) — open (P3, needs decisions: QUALIFY and windows, VALUES, computed types, table functions, set operations, join keys, Unproved Join Reason)
 - [46. Certify dialect facts against real engines](0046-certify-dialect-facts.md) — open (probes, runner and provenance done; DuckDB, SQLite, Postgres, MySQL, ClickHouse, Trino certified; Spark 4.3 partly: CAST and zoned-timestamp probes left)
-- [81. One function table: each function's typing and properties, decided for every dialect](0081-one-function-table.md) — open (P2, design settled: one entry per SQLGlot node, typing decided per dialect, a completeness test; phase 1 next)
 - [82. dbt: read what a custom generic test checks from its SQL](0082-dbt-custom-tests-read-from-their-sql.md) — open (P3: project wrappers of built-in tests map to no Property; recognize exact failing-row shapes)
 
 ## Order
 
-Done: 14, 16, 17, 18, 19, 20, 21, 22, 24, 26, 28, 29, 27 Part 1, 30, 31, 32, 33, 34, 35, 36, 38, 40, 41, 44, 47, 48, 50, 55, 56, 15, 23, 45, 70, 71, 75, 80. Closed: 25 (its targets were deleted by 24; the oracle covers soundness).
+Done: 14, 16, 17, 18, 19, 20, 21, 22, 24, 26, 28, 29, 27 Part 1, 30, 31, 32, 33, 34, 35, 36, 38, 40, 41, 44, 47, 48, 50, 55, 56, 15, 23, 45, 70, 71, 75, 80, 81. Closed: 25 (its targets were deleted by 24; the oracle covers soundness).
 
 Priorities:
 
 - **P1:** none open. #41 and #38 are done.
 - **P2:** #79 (profile and optimize analysis time: quadratic in chain depth;
   lowering recursion).
-- **P2, design settled:** #81 (one function table: typing and
-  properties per function, decided for every dialect; phase 1 next).
 - **P3, needs downloaded corpora:** #69 (DuckDB logic tests, TPC-H/TPC-DS,
   public dbt projects, VeriEQL's LeetCode pairs, run through the oracle
   unchanged), which unblocks #11
@@ -125,3 +122,4 @@ Priorities:
 - [74. ADR: when an equality compares exactly (integer arithmetic and implicit casts)](done/0074-adr-on-integer-comparisons-and-implicit-casts.md)
 - [75. Make `--explain` lead to the cause](done/0075-make-explain-lead-to-the-cause.md)
 - [80. Builtin properties as functions of their arguments, one cast table per dialect](done/0080-builtin-properties-as-functions-and-one-cast-table.md)
+- [81. One function table: each function's typing and properties, decided for every dialect](done/0081-one-function-table.md)

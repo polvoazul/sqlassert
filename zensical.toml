@@ -18,6 +18,7 @@ nav = [
     { "Python API" = "python.md" },
     { "For dbt users" = "dbt.md" },
     { "Dialects" = "dialects.md" },
+    { "Function table" = "functions.md" },
     { "Diagnostic codes" = "codes.md" },
   ] },
   { "How proofs work" = "proofs.md" },

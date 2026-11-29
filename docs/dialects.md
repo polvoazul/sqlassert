@@ -732,6 +732,9 @@ would replace that check if another dialect is modelled.
 
 ## Function table
 
+Decided in [ADR 0013](adr/0013-one-function-table.md); the generated table of every
+function and dialect is `docs/site/functions.md` (`scripts/function_table_docs.py`).
+
 `sqlassert/functions/table.py` holds what sqlassert knows of each SQL function
 and operator: one `Function` entry per SQLGlot node (`Anonymous:<name>` for a
 function SQLGlot does not know), never one per spelling, since SQLGlot already

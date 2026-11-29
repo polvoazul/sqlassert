@@ -303,6 +303,24 @@ def opaque_cell(data):
     return f"{reasons.total():,}: " + ", ".join(f"{reason} {count:,}" for reason, count in sorted(reasons.items()))
 
 
+def unknown_functions(results):
+    """The `unknown-function` warnings of analyzed projects as (function, count), most frequent
+    first: what to add to the function table next (`sqlassert/functions/table.py`)."""
+    counts = Counter(problem["message"].split("(", 1)[0].lower()
+                     for result in results for problem in result.get("problems", ()) if problem["code"] == "unknown-function")
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+
+
+def unknown_functions_section(results, limit=30):
+    items = unknown_functions(results)
+    if not items:
+        return ""
+    rows = "".join(f"<tr><td><code>{escape(name)}</code></td><td>{count:,}</td></tr>" for name, count in items[:limit])
+    return (f'<section class="column-guide"><h2>Unknown functions by count</h2>'
+            f"<p>{sum(count for _, count in items):,} warnings over {len(items):,} functions; the top {min(limit, len(items))}.</p>"
+            f"<table><thead><tr><th>Function</th><th>Warnings</th></tr></thead><tbody>{rows}</tbody></table></section>")
+
+
 def percent(part, whole):
     return f"{100 * part / whole:.0f}%" if whole else "—"
 
@@ -421,6 +439,7 @@ def render_html(repositories, rows):
   <p class="headline">{headline}</p>
   <div class="report scroll">{table}</div>
   {failure_section}
+  {unknown_functions_section(analyzed)}
   <section class="column-guide" aria-labelledby="column-guide-heading">
     <h2 id="column-guide-heading">Column guide</h2>
     <dl>

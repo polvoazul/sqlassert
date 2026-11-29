@@ -1,10 +1,10 @@
 # 81. One function table: each function's typing and properties, decided for every dialect
 
-- **State:** open (design settled 2026-11-29; phase 1 next)
+- **State:** done (2026-11-29)
 - **Priority:** P2: Functions with no result type are the largest source of `unknown-function` warnings in the public dbt audits (699 warnings, 40 functions), and nothing stops a Builtin from being added without a type in any dialect (`floor` today).
 - **Theme:** dialects
 - **Created:** 2026-11-28
-- **Source:** M11 public dbt audits; follows [80](done/0080-builtin-properties-as-functions-and-one-cast-table.md) and [ADR 0011](../adr/0011-builtin-properties-are-functions-of-their-arguments.md)
+- **Source:** M11 public dbt audits; follows [80](0080-builtin-properties-as-functions-and-one-cast-table.md) and [ADR 0011](../../adr/0011-builtin-properties-are-functions-of-their-arguments.md)
 
 A large refactoring. Replace the six places that each know part of a
 function with one function table: one entry per SQLGlot node, giving its
@@ -415,3 +415,29 @@ vocabulary and no cell parser.
 ## Open questions
 
 None.
+
+## Outcome
+
+Done in six phases ([ADR 0013](../../adr/0013-one-function-table.md)): the function table
+(`sqlassert/functions/table.py`, 147 entries, every dialect decided, `UNDECIDED` at zero),
+typing as part of the Builtin, `Call` absorbing `OpaquePureFunction`, a type grid
+of generated probes with one provenance record per function and dialect, the audit's backlog
+functions, the generated docs table (`docs/site/functions.md`) and the audit's
+"unknown functions by count" section.
+
+What deviated from the plan:
+
+- `ABSENT` means no SQL parses to the node, or the engine has no such function.
+- `Builtin.modelled` exists, only to drive explanations (the `OpaquePureFunction` reasons and `not-modelled` steps).
+- A function SQLGlot does not know (`Anonymous:<name>`) stays an `OpaqueExpression`, typed by its fixed result type only.
+- A dialect not listed in `dialects.py` (`tsql`) decides nothing, so it loses arithmetic, NULLIF and TRY_CAST typing.
+- `round` has `CONSERVATIVE` properties; there is no `on_arity`, so Postgres `round` of an integer is `unmodelled` (`round(int)` is a double precision, `round(int, k)` a numeric).
+- `ONE_TO_ONE` is narrower than planned: only over families whose values stay apart, and not `unix_seconds` (it truncates sub-second precision).
+- Function provenance is tentative on every engine the grid has not run on (Postgres, MySQL, ClickHouse, Trino, Spark); DuckDB and SQLite are certified in process.
+
+Follow-ups:
+
+- An `on_arity` typing primitive.
+- Probes for `round`'s strictness and totality.
+- Re-certify Postgres, MySQL, ClickHouse, Trino and Spark with the grid.
+- A composite `ValueTyping` (`split`, `array`, `struct`, `json_extract_array`, element access).
