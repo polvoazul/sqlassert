@@ -13,7 +13,7 @@ from sqlassert.sql_parse import SqlParser
 
 
 def table_columns(sql: str, name: str) -> list[str]:
-    program = IrParser("duckdb", True).parse(SqlParser("duckdb").parse(sql)).program
+    program = IrParser("duckdb").parse(SqlParser("duckdb").parse(sql)).program
     (table,) = [
         node for node in program.nodes()
         if isinstance(node, ir.NamedRelation) and node.role is ir.RelationRole.TABLE and node.name == name

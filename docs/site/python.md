@@ -67,8 +67,8 @@ report = analyze_database(sql, DuckDBKnowledgeFetcher(duckdb.connect("warehouse.
 ```
 
 The fetcher reads catalog metadata only (columns, nullability, primary keys,
-unique constraints, unique indexes over plain columns, foreign keys, enforced
-CHECK constraints, view definitions), never table rows. A catalog CHECK
+unique constraints, unique indexes over plain columns, foreign keys, CHECK
+constraints, view definitions), never table rows. A catalog CHECK
 means what the same CHECK in a `CREATE TABLE` means. A
 catalog foreign key is used when the SQL reaches both of its tables. `CREATE` statements in
 the SQL take precedence over catalog objects of the same name; a catalog foreign
@@ -88,10 +88,9 @@ from sqlassert.discovery.postgres import PostgresKnowledgeFetcher
 report = analyze_database(sql, PostgresKnowledgeFetcher(psycopg.connect(dsn)), dialect="postgres")
 ```
 
-Warehouse keys are not enforced: catalog keys there are trusted as Property
-Declarations by default, and `trust_unenforced_keys=False` ignores them (see
-[Dialects](dialects.md)). Snowflake, BigQuery, Redshift and Trino have no
-CHECK constraints; Databricks's come from a Delta table's properties and,
-enforced by Delta, are Knowledge.
+Warehouse keys are not enforced, yet catalog keys there are trusted like any
+declared key (see [Dialects](dialects.md)). Snowflake, BigQuery, Redshift
+and Trino have no CHECK constraints; Databricks's come from a Delta table's
+properties.
 `BigQueryKnowledgeFetcher` also takes the project and default dataset. Trino's catalog has no keys, so
 `TrinoKnowledgeFetcher` reports NOT NULLs only.

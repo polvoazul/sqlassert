@@ -1,44 +1,31 @@
 -- Warehouse semantics the rules depend on (`sqlassert/dialects.py`).
 --
 -- Snowflake, BigQuery, Databricks / Spark and Redshift do not enforce primary,
--- unique or foreign keys; NOT NULL they do. An unenforced key is never
--- Knowledge: where the dialect has `RELY` (Snowflake, Databricks / Spark) a
--- key marked `RELY` is a Property Declaration, and `trust_unenforced_keys`
--- makes every unenforced one a Property Declaration (`test_dialects.py`).
--- Otherwise it is reported and ignored. Text compares by identity under
+-- unique or foreign keys; NOT NULL they do. A declared key is Knowledge all
+-- the same, RELY or not (ADR 0012). Text compares by identity under
 -- the shipped default collation (a setting that changes it is out of scope),
 -- except in Redshift, whose comparisons ignore trailing spaces.
 
--- case: snowflake_a_primary_key_without_rely_is_not_knowledge
--- trust_unenforced_keys: false
+-- case: snowflake_a_primary_key_is_knowledge
 -- dialect: snowflake
 CREATE TABLE t (id INT PRIMARY KEY, n INT NOT NULL);
---~ unenforced-constraint "snowflake does not enforce it" "mark it RELY"
-SELECT id FROM t /**ASSERT UNIQUE(id)**/  --~ UNKNOWN
+SELECT id FROM t /**ASSERT NOT NULL UNIQUE(id)**/  --~ PROVED
 
 -- case: snowflake_not_null_is_enforced
 -- dialect: snowflake
 CREATE TABLE t (n INT NOT NULL);
 SELECT n FROM t /**ASSERT NOT NULL(n)**/  --~ PROVED
 
--- case: snowflake_a_primary_key_with_rely_is_declared
+-- case: snowflake_a_primary_key_with_rely_is_knowledge
 -- dialect: snowflake
 CREATE TABLE t (id INT, CONSTRAINT pk PRIMARY KEY (id) RELY);
-SELECT id FROM t /**ASSERT NOT NULL UNIQUE(id)**/  --~ PROVED "Declared UniqueSet"
+SELECT id FROM t /**ASSERT NOT NULL UNIQUE(id)**/  --~ PROVED
 
--- case: snowflake_a_foreign_key_with_rely_is_declared
--- dialect: snowflake
-CREATE TABLE t (id INT PRIMARY KEY RELY);
-CREATE TABLE o (id INT PRIMARY KEY RELY, t_id INT, CONSTRAINT fk FOREIGN KEY (t_id) REFERENCES t (id) RELY);
-SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ PROVED "Declared ReferentialCoverage"
-
--- case: snowflake_a_foreign_key_with_norely_is_not_knowledge
--- trust_unenforced_keys: false
+-- case: snowflake_a_foreign_key_with_norely_is_knowledge
 -- dialect: snowflake
 CREATE TABLE t (id INT PRIMARY KEY RELY);
 CREATE TABLE o (id INT PRIMARY KEY RELY, t_id INT, CONSTRAINT fk FOREIGN KEY (t_id) REFERENCES t (id) NORELY);
---~ unenforced-constraint "foreign key ('t_id')"
-SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ UNKNOWN
+SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ PROVED
 
 -- case: snowflake_pipes_reject_a_null_operand
 -- dialect: snowflake
@@ -62,12 +49,10 @@ SELECT s FROM t WHERE s IN ('a', 'b') AND s = 'a' /**ASSERT ENUM(s IN ('a'))**/ 
 CREATE TABLE t (s VARCHAR);
 SELECT s FROM t WHERE s IN ('a', 'a ') AND s = 'a' /**ASSERT ENUM(s IN ('a'))**/  --~ UNKNOWN
 
--- case: bigquery_keys_are_not_enforced
--- trust_unenforced_keys: false
+-- case: bigquery_a_not_enforced_key_is_knowledge
 -- dialect: bigquery
 CREATE TABLE t (id INT64 NOT NULL, s STRING, PRIMARY KEY (id) NOT ENFORCED);
---~ unenforced-constraint "NOT ENFORCED"
-SELECT id FROM t /**ASSERT UNIQUE(id)**/  --~ UNKNOWN
+SELECT id FROM t /**ASSERT UNIQUE(id)**/  --~ PROVED
 
 -- case: bigquery_not_null_is_enforced
 -- dialect: bigquery
@@ -84,17 +69,10 @@ SELECT concat(s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN, unknown
 CREATE TABLE t (n INT64 NOT NULL);
 SELECT concat(CAST(n AS STRING), 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED, unknown-function "concat()"
 
--- case: databricks_a_primary_key_with_rely_is_declared
--- dialect: databricks
-CREATE TABLE t (id INT NOT NULL, CONSTRAINT pk PRIMARY KEY (id) RELY);
-SELECT id FROM t /**ASSERT UNIQUE(id)**/  --~ PROVED "Declared UniqueSet"
-
--- case: databricks_a_primary_key_without_rely_is_not_knowledge
--- trust_unenforced_keys: false
+-- case: databricks_a_primary_key_is_knowledge
 -- dialect: databricks
 CREATE TABLE t (id INT NOT NULL, CONSTRAINT pk PRIMARY KEY (id));
---~ unenforced-constraint "databricks does not enforce it"
-SELECT id FROM t /**ASSERT UNIQUE(id)**/  --~ UNKNOWN
+SELECT id FROM t /**ASSERT UNIQUE(id)**/  --~ PROVED
 
 -- Spark and Databricks are modelled with ANSI mode on, their default (ADR 0006).
 
@@ -168,25 +146,22 @@ SEMI JOIN users
     ON events.user_id = users.id
 /**ASSERT UNIQUE(id)**/  --~ PROVED
 
--- case: redshift_keys_are_not_enforced
--- trust_unenforced_keys: false
+-- case: redshift_a_primary_key_is_knowledge
 -- dialect: redshift
 CREATE TABLE t (id INT PRIMARY KEY, n INT NOT NULL);
---~ unenforced-constraint "redshift does not enforce it"
-SELECT id FROM t /**ASSERT UNIQUE(id)**/  --~ UNKNOWN
+SELECT id FROM t /**ASSERT UNIQUE(id)**/  --~ PROVED
 
 -- case: redshift_arithmetic_raises
 -- dialect: redshift
 CREATE TABLE t (n INT NOT NULL);
 SELECT n % 2 + 1 AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
 
--- case: sqlite_foreign_keys_are_not_enforced_by_default
--- trust_unenforced_keys: false
+-- case: sqlite_a_foreign_key_is_knowledge
+-- SQLite checks it only under `PRAGMA foreign_keys = ON`; it is trusted all the same.
 -- dialect: sqlite
 CREATE TABLE t (id INTEGER PRIMARY KEY);
 CREATE TABLE o (id INTEGER PRIMARY KEY, t_id INTEGER REFERENCES t (id));
---~ unenforced-constraint "sqlite does not enforce it"
-SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ UNKNOWN
+SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ PROVED
 
 -- case: sqlite_a_primary_key_may_be_null
 -- Only an INTEGER PRIMARY KEY is never NULL, and SQLGlot reads INT as INTEGER.

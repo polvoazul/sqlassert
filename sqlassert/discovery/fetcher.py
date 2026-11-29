@@ -4,21 +4,19 @@ A `DatabaseKnowledgeFetcher` runs before the engine. It links the Program once
 without a connection to find the external Named Relations it reaches, asks
 its database-specific hooks for their catalog metadata and view definitions,
 and relinks the Program with that metadata turned into ordinary declarations:
-a fetched table becomes a `CREATE TABLE` of its columns and the CHECK
-constraints the database enforces, a fetched view the `CREATE VIEW` the
+a fetched table becomes a `CREATE TABLE` of its columns and its CHECK
+constraints, a fetched view the `CREATE VIEW` the
 database stored. Each relink reveals the Relations the new
 view bodies read, so view expansion recurses until nothing new is reached; a
 cycle among views is left to the linker, which reports it.
 
 A CHECK is declared as written, so the parser reads it as one in the SQL:
-the same Enumerated Domains, trusted as the dialect trusts CHECKs, and the
+the same Enumerated Domains and the
 same `ignored-check-constraint` warning for one it does not read. Other
 catalog constraints never pass through those declarations. `bind` turns them
 into Properties over the final IR's own Output Columns, so the engine sees
-Properties only, never a name, a catalog row, or a connection: Knowledge for
-what the dialect enforces, Property Declarations for unenforced keys the
-caller trusts (`trust_unenforced_keys`), as `ir/convert/` decides for keys
-written in SQL. A catalog foreign key onto a table the SQL declares binds to
+Properties only, never a name, a catalog row, or a connection: Knowledge,
+enforced by the database or not, as for keys written in SQL (ADR 0012). A catalog foreign key onto a table the SQL declares binds to
 that declaration, the table the query reads by that name (ADR 0005): the
 hydration asks the catalog which of the SQL's tables are its target, and
 `bind` warns `unbound-foreign-key` when the declaration lacks a referenced
@@ -128,17 +126,14 @@ class DatabaseHydration:
     declared_targets: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     diagnostics: tuple[Diagnostic, ...] = ()
     dialect: str = "duckdb"
-    trust_unenforced_keys: bool = True
 
 
 @dataclass(frozen=True)
 class CatalogFacts:
-    """What `bind` makes of the catalog: Knowledge the database enforces,
-    Property Declarations it does not but the caller trusts, and a warning
-    for each key left out."""
+    """What `bind` makes of the catalog: Knowledge, and a warning for each
+    foreign key left unbound."""
 
     knowledge: tuple[Property, ...] = ()
-    declarations: tuple[Property, ...] = ()
     warnings: tuple[Diagnostic, ...] = ()
 
 
@@ -149,14 +144,12 @@ class DatabaseKnowledgeFetcher(ABC):
     type_dialect: str | None = None
 
     def hydrate(
-        self, ast: ParsedProgram, *, dialect: str, trust_unenforced_keys: bool = True,
-        required_relations: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        self, ast: ParsedProgram, *, dialect: str, required_relations: tuple[tuple[str, tuple[str, ...]], ...] = (),
     ) -> DatabaseHydration:
-        return _Hydration(self, ast, dialect, trust_unenforced_keys, required_relations).run()
+        return _Hydration(self, ast, dialect, required_relations).run()
 
     def convert(
-        self, ast: ParsedProgram, *, dialect: str, trust_unenforced_keys: bool = True,
-        required_relations: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        self, ast: ParsedProgram, *, dialect: str, required_relations: tuple[tuple[str, tuple[str, ...]], ...] = (),
     ) -> tuple[IrConversionResult, DatabaseHydration]:
         """`hydrate` and `bind` together: the conversion with the catalog's
         declarations, Knowledge and diagnostics merged in, and the hydration.
@@ -164,14 +157,11 @@ class DatabaseKnowledgeFetcher(ABC):
         (`diagnostics.SQL_WARNINGS`): a connection warning asks for what the
         catalog has just answered. `required_relations` are reached as
         `IrParser`'s are."""
-        hydration = self.hydrate(
-            ast, dialect=dialect, trust_unenforced_keys=trust_unenforced_keys, required_relations=required_relations,
-        )
+        hydration = self.hydrate(ast, dialect=dialect, required_relations=required_relations)
         conversion = hydration.conversion
         facts = self.bind(conversion.program, hydration)
         merged = replace(
             conversion,
-            program=replace(conversion.program, declarations=conversion.program.declarations + facts.declarations),
             knowledge=conversion.knowledge + facts.knowledge,
             diagnostics=hydration.diagnostics + conversion.diagnostics,
             warnings=(*facts.warnings, *(warning for warning in conversion.warnings if warning.code in diag.SQL_WARNINGS)),
@@ -181,31 +171,15 @@ class DatabaseKnowledgeFetcher(ABC):
     def bind(self, program: ir.Program, hydration: DatabaseHydration) -> CatalogFacts:
         """Catalog facts as Properties over ``program``'s Output Columns.
 
-        NOT NULL columns are Knowledge. Keys and foreign keys are Knowledge
-        where the dialect enforces them; elsewhere, as for SQL declarations,
-        they are Property Declarations under `trust_unenforced_keys`, and
-        otherwise left out with a warning (`docs/dialects.md`). A foreign key
+        NOT NULL columns, keys and foreign keys are Knowledge, whether or
+        not the database enforces them (ADR 0012). A foreign key
         binds only when the Program reaches its referenced Relation: a
         catalog table, or a table the SQL declares (`declared_targets`) and
         declares once, with every referenced column; otherwise it warns.
         """
         meaning = semantics(hydration.dialect)
         knowledge: list[Property] = []
-        declarations: list[Property] = []
         warnings: list[Diagnostic] = []
-
-        def place(facts: list[Property], enforced: bool, kind: str, columns: tuple[str, ...], metadata: DatabaseRelationMetadata) -> None:
-            if enforced:
-                knowledge.extend(facts)
-            elif hydration.trust_unenforced_keys:
-                declarations.extend(facts)
-            else:
-                warnings.append(Diagnostic(
-                    diag.UNENFORCED_CONSTRAINT,
-                    f"the {kind} ({quoted_all(columns)}) of {metadata.identity} is not Knowledge, since {hydration.dialect} "
-                    "does not enforce it: if the data satisfies it, analyze with trust_unenforced_keys=True",
-                    _origin(metadata),
-                ))
 
         declared = {relation.name.lower(): relation for relation in program.named_relations if relation.role is ir.RelationRole.TABLE}
         tables = [
@@ -215,17 +189,14 @@ class DatabaseKnowledgeFetcher(ABC):
         by_identity: dict[str, list[tuple[ir.NamedRelation, DatabaseRelationMetadata]]] = {}
         for relation, metadata in tables:
             by_identity.setdefault(metadata.identity.lower(), []).append((relation, metadata))
-        keys_enforced = meaning.unique_keys == "enforced"
         for relation, metadata in tables:
             columns = {column.name.lower(): column for column in relation.output_columns}
             non_null = sorted({column.name.lower() for column in metadata.columns if not column.nullable})
             knowledge.extend(NonNullColumn(column=columns[name]) for name in non_null if name in columns)
             for position, unique_set in enumerate(_unique_sets(metadata)):
-                facts: list[Property] = [UniqueSet(columns=frozenset(columns[name.lower()] for name in unique_set))]
-                primary = position == 0 and bool(metadata.primary_key)
-                if primary and (meaning.primary_key_not_null or not keys_enforced):
-                    facts.extend(NonNullColumn(column=columns[name.lower()]) for name in unique_set if name.lower() not in non_null)
-                place(facts, keys_enforced, "primary key" if primary else "unique key", unique_set, metadata)
+                knowledge.append(UniqueSet(columns=frozenset(columns[name.lower()] for name in unique_set)))
+                if position == 0 and metadata.primary_key and meaning.primary_key_not_null:
+                    knowledge.extend(NonNullColumn(column=columns[name.lower()]) for name in unique_set if name.lower() not in non_null)
             for foreign_key in metadata.foreign_keys:
                 identity = foreign_key.referenced.lower()
                 targets = [target for target, target_metadata in by_identity.get(identity, ())
@@ -253,11 +224,11 @@ class DatabaseKnowledgeFetcher(ABC):
                         targets.append(target)
                 for target in targets:
                     referenced = {column.name.lower(): column for column in target.output_columns}
-                    place([ReferentialCoverage(
+                    knowledge.append(ReferentialCoverage(
                         columns=tuple(columns[name.lower()] for name in foreign_key.columns),
                         referenced_columns=tuple(referenced[name.lower()] for name in foreign_key.referenced_columns),
-                    )], meaning.foreign_keys == "enforced", "foreign key", foreign_key.columns, metadata)
-        return CatalogFacts(tuple(knowledge), tuple(declarations), tuple(dict.fromkeys(warnings)))
+                    ))
+        return CatalogFacts(tuple(knowledge), tuple(dict.fromkeys(warnings)))
 
     @abstractmethod
     def fetch_relation_metadata(
@@ -303,13 +274,12 @@ class _Hydration:
     """The state of hydrating one SQL Program: catalog answers are memoized for it alone."""
 
     def __init__(
-        self, fetcher: DatabaseKnowledgeFetcher, ast: ParsedProgram, dialect: str, trust_unenforced_keys: bool,
+        self, fetcher: DatabaseKnowledgeFetcher, ast: ParsedProgram, dialect: str,
         required_relations: tuple[tuple[str, tuple[str, ...]], ...],
     ):
         self.fetcher = fetcher
         self.ast = ast
         self.dialect = dialect
-        self.trust_unenforced_keys = trust_unenforced_keys
         self.required_relations = required_relations
         self.sql_declared = {_qualified_name(table).lower() for table in map(_created_table, ast.create_statements) if table is not None}
         self.sql_tables = {
@@ -328,7 +298,7 @@ class _Hydration:
         while True:
             program = ParsedProgram((*self.declarations.values(), *self.ast.create_statements), self.ast.root_select)
             conversion = IrParser(
-                self.dialect, self.trust_unenforced_keys, self.required_relations,
+                self.dialect, self.required_relations,
                 catalog_primary_keys={key: table.primary_key for key, table in self.tables.items() if table.primary_key},
             ).parse(program)
             pending = tuple(dict.fromkeys(
@@ -337,7 +307,7 @@ class _Hydration:
             if not pending:
                 targets = self._declared_targets()
                 return DatabaseHydration(
-                    conversion, dict(self.tables), targets, tuple(dict.fromkeys(self.diagnostics)), self.dialect, self.trust_unenforced_keys,
+                    conversion, dict(self.tables), targets, tuple(dict.fromkeys(self.diagnostics)), self.dialect,
                 )
             self.resolved.update(self._resolve(tuple(name for name in pending if name.lower() not in self.resolved), None))
             for name in pending:

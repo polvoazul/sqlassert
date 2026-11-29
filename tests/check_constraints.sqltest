@@ -2,9 +2,8 @@
 --
 -- A CHECK passes a row unless its condition is FALSE, so NULL passes. An
 -- AND-ed `col IN (v, ...)` or `col = v` over non-null literals states every
--- non-null value of col, exactly what ENUM states. Trusted like keys:
--- Knowledge where the dialect checks them, a Property Declaration under
--- `trust_unenforced_keys` elsewhere. Any other shape is ignored, with a warning.
+-- non-null value of col, exactly what ENUM states. Knowledge like keys, in
+-- every dialect (ADR 0012). Any other shape is ignored, with a warning.
 
 -- case: a_column_check_in_list_is_an_enumerated_domain
 CREATE TABLE orders (id INTEGER PRIMARY KEY, status VARCHAR CHECK (status IN ('new', 'paid')));
@@ -40,21 +39,13 @@ CREATE TABLE orders (id INTEGER PRIMARY KEY, qty INTEGER CHECK (qty > 0));
 --~ ignored-check-constraint "CHECK (qty > 0) of orders is ignored"
 SELECT qty FROM orders /**ASSERT ENUM(qty IN (1))**/  --~ UNKNOWN
 
--- case: an_unenforced_check_is_a_declaration_by_default
--- dialect: snowflake
-CREATE TABLE orders (id INTEGER PRIMARY KEY RELY, status VARCHAR CHECK (status IN ('new', 'paid')));
-SELECT status FROM orders /**ASSERT ENUM(status IN ('new', 'paid'))**/  --~ PROVED
-
--- case: an_unenforced_check_is_ignored_when_not_trusted
--- trust_unenforced_keys: false
+-- case: a_check_in_a_dialect_without_checks_is_knowledge
+-- BigQuery has no CHECK constraints: one in its SQL describes a table another engine holds.
 -- dialect: bigquery
 CREATE TABLE orders (id INTEGER, status STRING CHECK (status IN ('new', 'paid')));
---~ unenforced-constraint "the check constraint ('status') of orders is not Knowledge, since bigquery does not enforce it"
-SELECT status FROM orders /**ASSERT ENUM(status IN ('new', 'paid'))**/  --~ UNKNOWN
+SELECT status FROM orders /**ASSERT ENUM(status IN ('new', 'paid'))**/  --~ PROVED
 
 -- case: a_delta_check_is_knowledge
--- Databricks enforces CHECKs (Delta tables), unlike its keys.
--- trust_unenforced_keys: false
 -- dialect: databricks
 CREATE TABLE orders (id INT, status STRING, CONSTRAINT s CHECK (status IN ('new', 'paid')));
 SELECT status FROM orders /**ASSERT ENUM(status IN ('new', 'paid'))**/  --~ PROVED

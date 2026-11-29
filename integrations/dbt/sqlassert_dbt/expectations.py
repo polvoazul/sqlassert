@@ -30,14 +30,8 @@ from sqlassert.sql_parse import literal_value
 # Referential Coverage (a dbt relationships test checks no Unique Set on its target).
 type PropertyKind = Literal["unique", "key", "not_null", "enum", "coverage"]
 
-# Constraint types each adapter enforces when a contracted table is built
-# (dbt's per-adapter `CONSTRAINT_SUPPORT`). Every other adapter enforces
-# NOT NULL only; their keys are informational. Constraints never apply to views.
-_ENFORCED_CONSTRAINTS = {
-    "postgres": frozenset({"not_null", "unique", "primary_key", "foreign_key"}),
-    "duckdb": frozenset({"not_null", "unique", "primary_key", "foreign_key"}),
-}
-_NOT_NULL_ONLY = frozenset({"not_null"})
+# Constraints a contracted table declares, whether or not the adapter enforces
+# them (ADR 0012); they never apply to views.
 _CONSTRAINED_MATERIALIZATIONS = {"table", "incremental"}
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -315,7 +309,6 @@ def resolve(
 
 
 def _constraints(relation: Relation, manifest: Manifest) -> Iterator[Expectation]:
-    enforced = _ENFORCED_CONSTRAINTS.get(manifest.adapter_type or "", _NOT_NULL_ONLY)
     for index, constraint in enumerate(relation.constraints):
         kind: PropertyKind
         match constraint.type:
@@ -333,8 +326,6 @@ def _constraints(relation: Relation, manifest: Manifest) -> Iterator[Expectation
             not_a_fact = "the model's contract is not enforced"
         elif relation.materialized not in _CONSTRAINED_MATERIALIZATIONS:
             not_a_fact = f"constraints are not applied to a {relation.materialized} materialization"
-        elif constraint.type not in enforced:
-            not_a_fact = f"{manifest.adapter_type} does not enforce {constraint.type} constraints"
         else:
             not_a_fact = None
         base = Expectation(

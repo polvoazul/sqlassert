@@ -71,8 +71,8 @@ it is opaque and warns `unsupported-construct`. Where the default behaviour
 is not established (not certified on the engine, nor stated in its docs), the
 fact is written from memory and recorded tentative, which makes the dialect
 low support ("Support levels"). A dialect not listed gets `DialectSemantics()`:
-cautious arithmetic, collation and `||`, and enforced keys (the behaviour
-before dialects were listed; see "Not done").
+cautious arithmetic, collation and `||` (the behaviour before dialects
+were listed; see "Not done").
 
 ## Semantics by dialect
 
@@ -90,9 +90,6 @@ before dialects were listed; see "Not done").
 | `concat_ws()` | skips NULL | skips NULL | skips NULL | strict | none | skips NULL | none | not modelled (array overload) |
 | `greatest()`, `least()` | skip NULL | skip NULL | strict | not modelled | not modelled | Spark skip NULL; Databricks not modelled | not modelled | strict |
 | `xs[i]` NULL for a NULL `xs` (`subscript_strict`) | yes | yes | no (no subscripts) | no | no | Spark yes; Databricks no | no | yes |
-| primary / unique keys | enforced | enforced | enforced | `RELY` | unenforced | `RELY` | unenforced | none (unenforced) |
-| foreign keys | enforced | enforced | enforced (InnoDB, NDB; not inline) | `RELY` | unenforced | `RELY` | unenforced | none (unenforced) |
-| CHECK constraints (`check_constraints`) | enforced | enforced | enforced | none (unenforced) | none (unenforced) | enforced (Delta) | none (unenforced) | none (unenforced) |
 | `EXCEPT ALL`, `INTERSECT ALL` (`set_operations_all`) | yes | yes | yes (8.0.31) | no | no | yes | no | yes |
 | VALUES column of literals (`values_types`) | string, integer, bigint, decimal | string, integer, bigint (no decimal: an unscaled NUMERIC) | string, bigint for every integer, decimal (`ROW(...)` rows not lowered) | none (not certified) | none (no VALUES) | Spark string, int, bigint, decimal (engine); Databricks the same from memory | none (no column list) | string, integer, bigint, decimal |
 
@@ -109,12 +106,11 @@ Trino and Spark) and at most 18 digits either side of the point. Mixed kinds
 integer beyond BIGINT (HUGEINT, DECIMAL, NUMERIC or BIGINT UNSIGNED by engine)
 and any expression stay untyped.
 
-Also: SQLite foreign keys are unenforced (`PRAGMA foreign_keys` is off by
-default) and its primary keys may be NULL (only an `INTEGER PRIMARY KEY` may
+Also: SQLite primary keys may be NULL (only an `INTEGER PRIMARY KEY` may
 not, and SQLGlot reads `INT` and `INTEGER` alike, so none is taken to be
-non-null). A ClickHouse primary key never rejects a duplicate, and its
-`concat_ws` is NULL for a NULL value, as Snowflake's. Hive has neither checked
-arithmetic nor enforced keys, and its `concat_ws` is not modelled.
+non-null). ClickHouse's `concat_ws` is NULL for a NULL value, as
+Snowflake's. Hive has no checked arithmetic, and its `concat_ws` is not
+modelled.
 `lower`, `upper` and `length` are strict and never NULL for a non-null
 argument in every dialect; so is `trim`, except where `''` is NULL (Oracle:
 `trim(' ')` is NULL). `abs`, `floor` and `ceil` are strict, and never NULL
@@ -170,9 +166,8 @@ NULL everywhere, but whether a NULL value is skipped differs.
 
 Trino has no key constraints: its `CREATE TABLE` rejects `PRIMARY KEY`,
 `UNIQUE` and `REFERENCES`, so a key in SQL read as Trino's describes a table
-held elsewhere, and is unenforced (trusted only under
-`trust_unenforced_keys`); `NOT NULL` is enforced where a connector accepts
-it. Its VARCHAR compares by code point and it has no collations; its
+held elsewhere, and is Knowledge like any declared key; `NOT NULL` is
+enforced where a connector accepts it. Its VARCHAR compares by code point and it has no collations; its
 connectors keep that by not pushing text predicates down where the source
 compares differently (MySQL: none; SQL Server: only on case-sensitive CHAR,
 otherwise re-checked in Trino; PostgreSQL: `=` and `<>`, not ranges, unless
@@ -212,45 +207,21 @@ MySQL `||` is OR, as SQLGlot parses it: the default `sql_mode` has no
 `PIPES_AS_CONCAT` (ADR 0006), so `a = 1 AND b || c` is `(a = 1 AND b) OR c`.
 MySQL 8.4 deprecates `||` as OR; a deprecation is no reason to warn.
 
-## Unenforced keys (decision)
+## Declared constraints (decision)
 
-An unenforced key is never Knowledge (`Accepted`), so it never proves anything
-the SQL alone does not. It becomes a Property Declaration (`Declared`, as a
-`DECLARE` marker does) when:
+Every declared constraint is Knowledge, in every dialect, whether or not the
+engine checks it ([ADR 0012](adr/0012-trust-every-declared-constraint.md)):
+PRIMARY KEY, UNIQUE, FOREIGN KEY, CHECK, NOT NULL and unique indexes, in the
+SQL or the catalog. Snowflake, BigQuery, Redshift and Databricks keys,
+SQLite foreign keys, a MyISAM table's foreign keys, keys in Trino or
+ClickHouse SQL, and constraints marked `NOT ENFORCED`, `NOT VALID` or
+`DEFERRABLE` all prove what they state, with no warning. If the data
+violates one, proofs that rest on it are wrong; the risk is the declarer's.
+Issue 83 is the opt-out, not planned.
 
-- it is marked `RELY` in a dialect that has `RELY` (Snowflake, Databricks /
-  Spark): the author's statement that the data satisfies it, and the
-  warehouse's own optimizer trusts it on the same terms; or
-- `trust_unenforced_keys` is on, the default of `analyze`,
-  `analyze_database` and `suggest`: every constraint the database does not
-  check, in BigQuery and Redshift (which have no `RELY`) and everywhere else.
-
-With `trust_unenforced_keys=False` it is ignored, and an
-`unenforced-constraint` warning says why and how to trust it. A trusted primary key declares its columns non-null too.
-
-Alternatives not taken: declaring every unenforced key (unsound for exactly
-the data that violates them, and silent about it), or ignoring `RELY` and
-trusting only opt-in (`RELY` is already the warehouse-native statement of
-trust). Redshift's planner trusts declared keys, but that is a reason they
-must be right, not evidence that they are.
-
-Constraints that are written but not enforced on every row are treated the
-same way, in every dialect: `NOT ENFORCED` (BigQuery, PostgreSQL 18),
-`DEFERRABLE` (a transaction may see one violated), a PostgreSQL foreign key
-added by `ALTER TABLE ... NOT VALID`, a MySQL column-level `REFERENCES`
-(parsed and ignored before MySQL 9.0), a foreign key of a MySQL table whose
-`ENGINE` is not InnoDB or NDB, or that names no `ENGINE` (the server's
-`default_storage_engine` decides, and may be MyISAM).
-
-CHECK constraints follow the same rule (`check_constraints`). DuckDB,
-PostgreSQL, SQLite, MySQL 8.4, Oracle, ClickHouse, Databricks and Spark
-check them: only a Delta table declares a CHECK in Databricks and Spark, and
-Delta rejects a write that violates one and checks existing rows before
-`ALTER TABLE ... ADD CONSTRAINT` adds one (their keys stay informational).
-Snowflake, BigQuery, Redshift and Trino have none, so one in the SQL
-describes a table another engine holds; Hive's are not taken as checked. A
-CHECK has no `RELY`. A PostgreSQL CHECK added `NOT VALID` is not Knowledge
-either.
+What a constraint means is still per dialect: a SQLite PRIMARY KEY does not
+make its columns non-null (`primary_key_not_null`), and a CHECK proves only
+in the shapes sqlassert reads (`col IN (...)`, `col = v`, joined by AND).
 
 ## Catalog fetchers
 
@@ -268,14 +239,13 @@ the hooks whose standard view is missing or incomplete there:
   every one, and cannot add one by `ALTER TABLE`.
 - Postgres: every hook reads `pg_catalog`, since `information_schema` shows a
   constraint only to a role with a privilege on its table other than SELECT,
-  and a view's text only to its owner. It keeps only validated, enforced
-  (PostgreSQL 18), non-deferrable constraints (CHECKs included, column- and
-  table-level alike, from `pg_get_expr`), unique indexes over plain key
-  columns (not `INCLUDE` ones, no `WHERE`, no expression), no foreign key
-  onto a table with row-level security (it may hide the referenced row). A
-  table others inherit from returns their rows, which its keys, NOT NULLs
-  and CHECKs need not cover, so it is columns only; so is a foreign table. A NOT NULL
-  added `NOT VALID` does not count. A column under a nondeterministic
+  and a view's text only to its owner. It reads every declared constraint
+  (CHECKs included, column- and table-level alike, from `pg_get_expr`),
+  unique indexes over plain key columns (not `INCLUDE` ones, no `WHERE`, no
+  expression), and no foreign key onto a table with row-level security (it
+  may hide the referenced row). A table others inherit from returns their
+  rows, which its keys, NOT NULLs and CHECKs need not cover, so it is
+  columns only. A column under a nondeterministic
   collation is reported untyped, since the default compares by identity and
   it does not.
   Names that differ only in case are distinct relations, and the analysis
@@ -284,9 +254,8 @@ the hooks whose standard view is missing or incomplete there:
   are on its search path (`t` and `"T"`: whether it was quoted decides).
 - MySQL: `COLUMN_TYPE` (an ENUM's members), unique indexes from `STATISTICS`
   with no functional key part, foreign keys from `KEY_COLUMN_USAGE`'s
-  `REFERENCED_*` columns (only enforcing engines keep them), CHECKs from
-  `CHECK_CONSTRAINTS` whose `TABLE_CONSTRAINTS` row is `ENFORCED = 'YES'`
-  (its `CHECK_CLAUSE` escapes each quote and backslash once more, which is
+  `REFERENCED_*` columns, CHECKs from `CHECK_CONSTRAINTS`, NOT ENFORCED
+  ones too (its `CHECK_CLAUSE` escapes each quote and backslash once more, which is
   undone).
 - Redshift: `current_schema()` only, and view text from `pg_get_viewdef`.
   Redshift has no indexes.
@@ -300,8 +269,7 @@ the hooks whose standard view is missing or incomplete there:
   single-column ones are read.
 - Databricks: the standard views, with `?` parameters. A Delta table's
   CHECKs come from its `SHOW TBLPROPERTIES` (`delta.constraints.<name>`),
-  since Unity Catalog's `CHECK_CONSTRAINTS` is reserved and empty; Delta
-  enforces them. One table whose properties cannot be read keeps its other
+  since Unity Catalog's `CHECK_CONSTRAINTS` is reserved and empty. One table whose properties cannot be read keeps its other
   facts. Unprobed.
 - Trino: each catalog's own `catalog.information_schema`, with `?`
   parameters; a name may be qualified by any catalog. It has no constraint
@@ -311,37 +279,30 @@ the hooks whose standard view is missing or incomplete there:
 Snowflake, BigQuery, Redshift and Trino have no CHECK constraints, so their
 fetchers read none.
 
-A CHECK is read only where the engine enforces it, as the text of its
-condition, and the hydration declares it with its table, so the parser reads
-it as the same CHECK written in SQL (ADR 0005): the same Enumerated Domains,
-the trust the dialect gives CHECKs (`check_constraints`), and the same
+A CHECK is read as the text of its condition, and the hydration declares it
+with its table, so the parser reads it as the same CHECK written in SQL
+(ADR 0005): the same Enumerated Domains and the same
 `ignored-check-constraint` warning for a shape it does not read, whose
-origin is the catalog table (kind `catalog`), as for its keys' warnings. The CHECK
+origin is the catalog table (kind `catalog`). The CHECK
 reading accepts the forms an engine stores a CHECK in: PostgreSQL's
 `col = ANY (ARRAY[...])` for `col IN (...)`, a literal cast to a type that
 keeps its value (`'x'::text`, `(2)::numeric`, `'-1'::integer`), a VARCHAR
 compared as TEXT (`(col)::text`), and MySQL's charset introducers
-(`_utf8mb4'x'`). A CHECK added `NOT VALID` or declared `NOT ENFORCED` is not
-read, as a key so declared is not.
+(`_utf8mb4'x'`).
 
 BigQuery, Databricks and Trino have no unique indexes either. A unique
 index is a Unique Set exactly as `CREATE UNIQUE INDEX` in the SQL is, a lax
-key like UNIQUE (NULLs repeat), with the trust of the catalog's other keys;
-one over the same columns as another key is read once.
+key like UNIQUE (NULLs repeat); one over the same columns as another key is read once.
 
 Collation is the dialect's default, the only one sqlassert supports:
 per-table and per-column collations are not read, except that a column
 declared with a `COLLATE` in DuckDB, or under a nondeterministic collation in
 Postgres, is reported untyped, so it is never taken to compare by identity.
 
-Keys are reported as declared: there is no per-constraint trust field, and
-`RELY` in a warehouse catalog is not read. Whether a catalog key is
-Knowledge is the dialect's `unique_keys` / `foreign_keys` flag, applied by
-`DatabaseKnowledgeFetcher.bind` as `ir/convert/` applies it to keys
-written in SQL: Knowledge where enforced, a Property Declaration under
-`trust_unenforced_keys` (the default), otherwise an `unenforced-constraint`
-warning. So a warehouse key proves what it states unless the caller opts out;
-if one is violated, proofs that depend on it are wrong.
+Every declared constraint is reported, whatever the catalog says of its
+enforcement (`RELY`, `NOT ENFORCED`, `NOT VALID`, `DEFERRABLE` are not
+read), and `DatabaseKnowledgeFetcher.bind` makes it Knowledge, as
+`ir/convert/` does for constraints written in SQL (ADR 0012).
 
 ## Judging soundness without DuckDB
 
@@ -771,7 +732,7 @@ version or date}` when read in the engine's documentation, and
 `{"tentative": why}` when stated from memory,
 neither probed nor read: a claim to verify, recorded rather than left out.
 A probe that passes replaces a `doc` or `tentative` provenance. A weak setting (unchecked arithmetic, text not
-compared by identity, unenforced keys) claims nothing and has none.
+compared by identity) claims nothing and has none.
 `tests/test_dialect_certification.py` checks that every fact has one, that
 every fact of a local engine (DuckDB, SQLite, PostgreSQL, MySQL, ClickHouse, Trino)
 that is not tentative is certified on an engine, which Spark facts are (the
@@ -862,7 +823,7 @@ when credentials do.
 
 ## Not done
 
-- A dialect not listed keeps enforced keys and total comparisons, as before
+- A dialect not listed keeps total comparisons, as before
   (T-SQL, Oracle, Presto, Athena, ...). Oracle's `||` reads NULL as `''`, and `''` is
   NULL there, so it is left unmodelled.
 - MySQL compares a number with a string as DOUBLE, so an integer column above

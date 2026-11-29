@@ -7,9 +7,10 @@ same change, tentative (from memory) where it is neither probed nor read.
 One `DialectSemantics` per dialect name (SQLGlot's), read by `ir/convert/`
 while it lowers SQL: which Builtins raise an error rather than return NULL,
 which text compares by identity, what `||`, `concat()`, `greatest()` and
-subscripts do with NULL, and which constraints the database enforces. A dialect not listed gets
+and subscripts do with NULL. A dialect not listed gets
 `DialectSemantics()`, whose arithmetic, collation and `||` are the cautious
-choice; only its keys are taken as enforced, as before dialects were listed.
+choice. Whether a database enforces its declared constraints is not modelled:
+every declared constraint is trusted (ADR 0012).
 
 Every flag is a claim about the dialect's latest release under its default
 settings, strict modes on (ADR 0006): MySQL's `||` is OR, since the default
@@ -26,10 +27,6 @@ from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from sqlassert.ir.model import CastKind, CastTarget, TypeFamily
-
-# How a dialect treats a declared key (PRIMARY KEY, UNIQUE) or foreign key:
-# enforced; informational, trusted when marked `RELY`; or informational only.
-type KeyTrust = Literal["enforced", "rely", "unenforced"]
 
 # What `a || b` is: concatenation whose NULL operand makes it NULL ("strict"),
 # or concatenation that may skip a NULL operand ("lenient", Postgres arrays);
@@ -125,17 +122,8 @@ class DialectSemantics:
     # it: a name that matches a column only up to case is ignored there, not
     # an error, so the modifier must spell its column exactly.
     case_sensitive_names: bool = False
-    unique_keys: KeyTrust = "enforced"
-    foreign_keys: KeyTrust = "enforced"
-    # CHECK constraints. Where the dialect has none (Snowflake, BigQuery,
-    # Redshift, Trino), one in the SQL describes a table another engine holds.
-    check_constraints: KeyTrust = "enforced"
     # A PRIMARY KEY column is NOT NULL.
     primary_key_not_null: bool = True
-    # A column-level `REFERENCES` is enforced (MySQL before 9.0 parses and ignores it).
-    inline_references: bool = True
-    # The table ENGINEs that enforce foreign keys (lower-cased), None for every table.
-    foreign_key_engines: frozenset[str] | None = None
     # An ENUM's members lose their trailing spaces (MySQL). An ENUM holds only
     # its members: MySQL's '' for any other value, outside strict mode or
     # under INSERT IGNORE, is out of scope (docs/dialects.md).
@@ -208,11 +196,6 @@ class DialectSemantics:
     # still `id`).
     alias_named_table_functions: tuple[str, ...] = ()
 
-    @property
-    def rely(self) -> bool:
-        """Whether the dialect marks an informational constraint trusted with `RELY`."""
-        return "rely" in (self.unique_keys, self.foreign_keys)
-
 
 # The casts every engine keeps apart, by type family (`DialectSemantics.casts`):
 # an integer or decimal written as text in its one canonical form (a decimal
@@ -258,11 +241,6 @@ _SPARK = DialectSemantics(
     checked_sum=True,
     greatest="skips-null",
     subscript_strict=True,
-    unique_keys="rely",
-    foreign_keys="rely",
-    # CHECKs are enforced (the default): only Delta tables declare one, and
-    # Delta rejects a write that violates it and checks existing rows before
-    # `ALTER TABLE ... ADD CONSTRAINT` adds one (docs/dialect-provenance.json).
     set_operations_all=True,
     # Tentative. Not SHA2: `sha2(x, n)` is NULL for an unsupported `n`.
     # Not `concat`, `||` or `reverse` of arrays (arrays), nor `datediff`
@@ -430,8 +408,6 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         concat_ws="skips-null",
         greatest="strict",
         # Not `subscript_strict`: MySQL has no `xs[i]`.
-        inline_references=False,
-        foreign_key_engines=frozenset({"innodb", "ndb", "ndbcluster"}),
         enum_strips_trailing_spaces=True,
         set_operations_all=True,  # Since 8.0.31.
         # No type function to certify result types with. Not SHA2: its length is free.
@@ -468,9 +444,6 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         pipes="strict",
         concat="strict",
         concat_ws="strict",  # `concat_ws(',', 'a', NULL)` is NULL.
-        unique_keys="rely",
-        foreign_keys="rely",
-        check_constraints="unenforced",
         # Tentative (docs/dialect-provenance.json). `md5_binary` is MD5Digest.
         # Tentative, from its docs. `ln` and the like are FLOAT but for a DECFLOAT.
         result_types=(
@@ -509,9 +482,6 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         zoned_timestamp_is_instant=True,
         pipes="strict",
         concat="strict",
-        unique_keys="unenforced",
-        foreign_keys="unenforced",
-        check_constraints="unenforced",
         # Tentative. `md5` and `sha256` return BYTES; `to_hex(md5(x))` parses as MD5.
         # Tentative, from its docs. String functions return STRING or BYTES as
         # their argument is; `floor` and the like of an INT64 are a FLOAT64.
@@ -559,9 +529,6 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # Not `text_is_binary`: a comparison ignores trailing spaces, in VARCHAR too.
         zoned_timestamp_is_instant=True,
         pipes="strict",
-        unique_keys="unenforced",
-        foreign_keys="unenforced",
-        check_constraints="unenforced",
         # Tentative.
         # Tentative, from its docs and memory. A CHAR argument may give a CHAR.
         # `datediff` parses as TsOrDsDiff.
@@ -591,11 +558,10 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         checked_sum=False, greatest=None, subscript_strict=False,
     ),
     "spark": _SPARK,
-    "hive": DialectSemantics(casts_raise=False, pipes="strict", concat="strict", unique_keys="unenforced", foreign_keys="unenforced",
+    "hive": DialectSemantics(casts_raise=False, pipes="strict", concat="strict",
         # Tentative: a DATE beside a TIMESTAMP is its midnight. A cast into
         # VARCHAR(n) truncates.
         casts=_CASTS,
-        check_constraints="unenforced",
         # Tentative. Not SHA2: `sha2(x, n)` is NULL for an unsupported `n`.
         # Tentative, from its docs and memory. Not `concat` (BINARY of BINARY);
         # `last_day` is a STRING.
@@ -621,8 +587,6 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         pipes="strict",
         concat_ws="skips-null",
         using_star_order="left_position",
-        # Foreign keys are checked only under `PRAGMA foreign_keys = ON`, off by default.
-        foreign_keys="unenforced",
         # Only an INTEGER PRIMARY KEY (the rowid) is never NULL.
         primary_key_not_null=False,
         table_functions=(("json_each", _JSON_TABLE_COLUMNS), ("json_tree", _JSON_TABLE_COLUMNS)),
@@ -640,7 +604,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         case_sensitive_names=True,
         # Tentative: a Date beside a DateTime or DateTime64 is its midnight.
         casts=(*_CASTS, _UUID_TO_TEXT),
-        concat_ws="strict", unique_keys="unenforced", foreign_keys="unenforced", hash_functions=("MD5Digest", "SHA", "SHA2"),
+        concat_ws="strict", hash_functions=("MD5Digest", "SHA", "SHA2"),
         # Tentative (probed by hand on 26.10, not certified): of a Nullable or
         # LowCardinality argument, the result is wrapped alike. Not `abs`
         # (Int32 gives UInt32) or `date_trunc` (by the unit).
@@ -718,9 +682,6 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         subscript_strict=True,
         # Not modelled: it skips a NULL VARCHAR, but its ARRAY(VARCHAR)
         # overload is NULL for a NULL array, and SQLGlot parses both alike.
-        unique_keys="unenforced",
-        foreign_keys="unenforced",
-        check_constraints="unenforced",
         set_operations_all=True,
         # `md5`/`sha1`/`sha256` take and return VARBINARY.
         # Beyond the hashes, tentative (probed by hand on 484, not certified).

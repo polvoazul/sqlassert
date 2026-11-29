@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from sqlglot import Expr, exp
 
@@ -15,7 +15,7 @@ from sqlassert import diagnostics as diag
 from sqlassert import ir
 from sqlassert.dialects import DialectSemantics
 from sqlassert.diagnostics import Diagnostic, quoted_all
-from sqlassert.properties import EnumeratedDomain, NonNullColumn, Property, ReferentialCoverage, UniqueSet
+from sqlassert.properties import EnumeratedDomain, NonNullColumn, ReferentialCoverage, UniqueSet
 from sqlassert.provenance import ORIGIN_META, Origin, SQL
 from sqlassert.sql_parse import literal_value
 from sqlassert.ir.convert.shared import _Symbol, _Binding, _ConstraintReference, _source_line, _missing, _qualified_name, _unwrap_query
@@ -115,8 +115,6 @@ class _Schema:
             return
         symbol.constraints.extend(added)
         symbol.not_null.update(not_null)
-        if statement.args.get("not_valid"):
-            self._unvalidated.update(id(constraint) for constraint in added)
 
     def _created_before(self: IrParser, table: exp.Table, statement: Expr) -> _Symbol | None:
         """The table `statement` amends, which a CREATE TABLE earlier in the
@@ -214,11 +212,7 @@ class _Schema:
                     reference.origin,
                 ))
                 continue
-            trust = self._key_trust(reference.node, reference.table, reference.columns)
-            if trust is not None:
-                (self._knowledge if trust == "enforced" else self._declarations).append(
-                    ReferentialCoverage(columns=columns, referenced_columns=referenced)
-                )
+            self._knowledge.append(ReferentialCoverage(columns=columns, referenced_columns=referenced))
 
     def _primary_key(self: IrParser, symbol: _Symbol) -> tuple[str, ...] | None:
         """A declared table's primary key, from its SQL or the catalog alike."""
@@ -228,8 +222,7 @@ class _Schema:
 
     def _table_knowledge(self: IrParser, relation: ir.NamedRelation, symbol: _Symbol) -> None:
         """A declared table's ENUM types, NOT NULL columns, keys and CHECK
-        domains: Knowledge where the dialect enforces them, Property
-        Declarations where they are trusted (`_key_trust`)."""
+        domains: Knowledge, whether or not the database enforces them (ADR 0012)."""
         statement = symbol.statement
         if statement is None:
             return
@@ -269,21 +262,14 @@ class _Schema:
             members = tuple(columns[name.lower()] for name in column_names if name.lower() in columns)
             if len(members) != len(column_names):
                 continue
-            trust = self._key_trust(constraint, symbol, column_names)
-            if trust is None:
-                continue
-            facts: list[Property] = [UniqueSet(columns=frozenset(members))]
-            if primary and (trust == "declared" or self.semantics.primary_key_not_null):
-                facts.extend(NonNullColumn(column=member) for member in members if member.name.lower() not in non_null)
-            (self._knowledge if trust == "enforced" else self._declarations).extend(facts)
+            self._knowledge.append(UniqueSet(columns=frozenset(members)))
+            if primary and self.semantics.primary_key_not_null:
+                self._knowledge.extend(NonNullColumn(column=member) for member in members if member.name.lower() not in non_null)
         for parts, index in symbol.expression_keys:
             members = self._expression_key(relation, parts, index)
             if members is None:
                 continue
-            names = tuple(member.name for member in members)
-            trust = self._key_trust(exp.UniqueColumnConstraint(), symbol, names)
-            if trust is not None:
-                (self._knowledge if trust == "enforced" else self._declarations).append(UniqueSet(columns=frozenset(members)))
+            self._knowledge.append(UniqueSet(columns=frozenset(members)))
         for check in checks:
             self._check_knowledge(check, symbol, columns, types)
 
@@ -302,11 +288,7 @@ class _Schema:
                 self._constraint_origin(check, symbol),
             ))
             return
-        trust = self._key_trust(check, symbol, tuple(dict.fromkeys(name for name, _ in domains)))
-        if trust is None:
-            return
-        facts = [EnumeratedDomain(column=columns[name], values=values) for name, values in domains]
-        (self._knowledge if trust == "enforced" else self._declarations).extend(facts)
+        self._knowledge.extend(EnumeratedDomain(column=columns[name], values=values) for name, values in domains)
 
     def _expression_key(
         self: IrParser, relation: ir.NamedRelation, parts: list[Expr], index: exp.Create
@@ -339,51 +321,6 @@ class _Schema:
             self._unsupported_create(index, f"a unique index whose key states no Unique Set ({problem})")
             return None
         return tuple(found)
-
-    def _key_trust(self: IrParser, constraint: Expr, symbol: _Symbol, columns: tuple[str, ...]) -> Literal["enforced", "declared"] | None:
-        """Whether a key or foreign key constraint holds: enforced by the
-        database (Knowledge), trusted by its author (a Property Declaration:
-        marked `RELY`, or any unenforced one under `trust_unenforced_keys`),
-        or neither, which a warning reports. An unenforced one is never
-        Knowledge, so never proves anything by itself (ADR 0005)."""
-        assert symbol.statement is not None
-        foreign = isinstance(constraint, exp.ForeignKey | exp.Reference)
-        check = isinstance(constraint, exp.CheckColumnConstraint)
-        reference = constraint.args.get("reference") if isinstance(constraint, exp.ForeignKey) else constraint
-        options = {str(option).upper() for option in (reference.args.get("options") or ())} if isinstance(reference, Expr) else set()
-        meaning = self.semantics
-        reason = None
-        if "NOT ENFORCED" in options:
-            reason = "it is declared NOT ENFORCED"
-        elif id(constraint) in self._unvalidated:
-            reason = "ALTER TABLE ... NOT VALID added it, so rows already in the table were never checked"
-        elif "DEFERRABLE" in options or "INITIALLY DEFERRED" in options:
-            reason = "it is DEFERRABLE, so a transaction may see it violated"
-        elif (meaning.check_constraints if check else meaning.foreign_keys if foreign else meaning.unique_keys) != "enforced":
-            reason = f"{self.dialect} does not enforce it"
-        elif isinstance(constraint, exp.Reference) and not meaning.inline_references:
-            reason = f"{self.dialect} before 9.0 ignores a column-level REFERENCES"
-        elif foreign and meaning.foreign_key_engines is not None and (engine := _engine(symbol)) not in meaning.foreign_key_engines:
-            reason = (
-                f"ENGINE={engine} does not enforce foreign keys" if engine is not None
-                else "its table names no ENGINE, and the server's default_storage_engine may not enforce foreign keys"
-            )
-        if reason is None:
-            return "enforced"
-        if ("RELY" in options and meaning.rely) or self.trust_unenforced_keys:
-            return "declared"
-        kind = "check constraint" if check else "foreign key" if foreign else "primary key" if isinstance(constraint, exp.PrimaryKey | exp.PrimaryKeyColumnConstraint) else "unique constraint"
-        fixes = ["mark it RELY"] if meaning.rely and not check else []
-        if foreign and meaning.foreign_key_engines is not None and _engine(symbol) is None:
-            fixes.append("write ENGINE=InnoDB")
-        fixes.append("analyze with trust_unenforced_keys=True")
-        self._warnings.append(Diagnostic(
-            diag.UNENFORCED_CONSTRAINT,
-            f"the {kind} ({quoted_all(columns)}) of {symbol.name} is not Knowledge, since {reason}: "
-            f"if the data satisfies it, {' or '.join(fixes)}",
-            self._constraint_origin(constraint, symbol),
-        ))
-        return None
 
     def _constraint_origin(self: IrParser, constraint: Expr, symbol: _Symbol) -> Origin:
         """Where a table's constraint is stated: the catalog for one a catalog
@@ -597,10 +534,3 @@ def _array_values(array: Expr) -> list[Expr] | None:
         values = _array_values(array.this) if to.this == exp.DataType.Type.ARRAY and len(to.expressions) == 1 else None
         return None if values is None else [exp.Cast(this=value, to=to.expressions[0].copy()) for value in values]
     return [value.copy() for value in array.expressions] if isinstance(array, exp.Array) else None
-
-
-def _engine(symbol: _Symbol) -> str | None:
-    """The storage ENGINE a CREATE TABLE names (lower-cased), if any."""
-    assert symbol.statement is not None
-    engine = symbol.statement.find(exp.EngineProperty)
-    return engine.name.lower() if engine is not None else None

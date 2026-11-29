@@ -15,14 +15,11 @@ What it reports, and what it leaves out:
   one would otherwise be taken as comparing by identity (DuckDB's COLLATE,
   Postgres's nondeterministic collations): such a column is reported untyped.
 - Primary keys, unique constraints, unique indexes and foreign keys are
-  reported as declared; the catalog carries no per-constraint trust. Whether
-  they are Knowledge is the dialect's `DialectSemantics` decision, applied
-  by `DatabaseKnowledgeFetcher.bind`: where the dialect does not enforce them
-  they hold only under `trust_unenforced_keys`.
+  reported as declared, and trusted whether or not the database enforces
+  them (ADR 0012).
 - A unique index with a `WHERE` or an expression key part is never a key.
   One over the same columns as another key is reported once.
-- CHECK constraints are reported only where the database enforces them, as
-  the text of their condition; the hydration declares them with the table,
+- CHECK constraints are reported as the text of their condition; the hydration declares them with the table,
   so they mean what the same CHECK written in SQL means.
 """
 
@@ -167,10 +164,10 @@ ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION
         return foreign_keys_from_pairs(self._rows(sql, (schema, *tables)))
 
     def checks(self, catalog: str, schema: str, tables: Sequence[str]) -> list[tuple[str, str]]:
-        """Each enforced CHECK constraint's condition, as SQL text in the
-        dialect, by table. None here: of the dialects on the standard views
-        alone, Snowflake, BigQuery, Redshift and Trino have no CHECK
-        constraints; a dialect that enforces them overrides this."""
+        """Each CHECK constraint's condition, as SQL text in the dialect, by
+        table. None here: of the dialects on the standard views alone,
+        Snowflake, BigQuery, Redshift and Trino have no CHECK constraints; a
+        dialect that has them overrides this."""
         return []
 
     def view_definition(self, relation: DatabaseRelationMetadata) -> str | None:

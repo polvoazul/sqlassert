@@ -63,7 +63,6 @@ missing (often one a connection would supply) and is treated as unknown.
 | `undeclared-table` (warning) | A table has no `CREATE TABLE` in the program, so its keys, nullability and column types are unknown. | Add its `CREATE TABLE`, or analyze with a connection (`analyze_database`). |
 | `constraint-without-table` | An `ALTER TABLE` or `CREATE INDEX` names a table not created earlier, so its constraints are ignored. | Create the table first. |
 | `invalid-foreign-key-constraint` | A foreign key pairs a different number of columns on each side. | Fix the constraint. |
-| `unenforced-constraint` (warning) | A key or CHECK the engine does not enforce is not trusted (`trust_unenforced_keys=False`, `NOT VALID`, `NOT ENFORCED`, ...). | If the data satisfies it, mark it `RELY` or trust unenforced keys. See [Dialects](dialects.md). |
 | `ignored-check-constraint` (warning) | A CHECK states no Enumerated Domain: only `col IN (...)` and `col = v` over literals, joined by AND, do. | Nothing, or state the domain with `DECLARE ENUM`. |
 
 ### Ambiguous or engine-dependent SQL

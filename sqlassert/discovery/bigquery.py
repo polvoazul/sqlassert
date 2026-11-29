@@ -8,8 +8,8 @@ the default dataset unqualified names resolve in. Every view is read from
 BigQuery has no `REFERENTIAL_CONSTRAINTS`: a foreign key's referenced table
 and columns come from `CONSTRAINT_COLUMN_USAGE`, which does not order them,
 so a foreign key over more than one column is skipped. BigQuery has no
-unique indexes (its search and vector indexes enforce nothing). Keys are not
-enforced: they hold only under `trust_unenforced_keys` (`dialects.py`).
+unique indexes (its search and vector indexes enforce nothing). Its keys
+are not enforced, yet trusted like every declared constraint (ADR 0012).
 BigQuery has no CHECK constraints, so none are read.
 """
 

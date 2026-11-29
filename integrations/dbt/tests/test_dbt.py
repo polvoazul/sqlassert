@@ -539,9 +539,9 @@ def test_a_test_of_an_expression_states_no_property(copy_project):
     ("duckdb", "table", True, True),
     ("duckdb", "view", True, False),
     ("duckdb", "table", False, False),
-    ("snowflake", "table", True, False),
+    ("snowflake", "table", True, True),
 ])
-def test_a_primary_key_constraint_is_a_fact_only_where_it_is_enforced(copy_project, adapter, materialized, enforced, fact):
+def test_a_primary_key_constraint_is_a_fact_only_on_a_contracted_table(copy_project, adapter, materialized, enforced, fact):
     project = copy_project()
 
     def edit(manifest):

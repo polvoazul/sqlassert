@@ -67,8 +67,6 @@ class IrConversionResult:
 @dataclass
 class IrParser(_Schema, _Scopes, _Queries, _Sources, _ValueTypes, _Joins, _Selects, _Subqueries, _Aggregation, _Windows, _Expressions, _Markers):
     dialect: str
-    # Unenforced keys and foreign keys become Property Declarations, as `RELY` makes them.
-    trust_unenforced_keys: bool = True
     # Relations a caller binds Properties onto after conversion, by name as
     # SQL writes it, with the columns it names (the dbt plugin's relationships
     # tests): each is reached as a Foreign Key marker reaches its referenced
@@ -148,8 +146,6 @@ class IrParser(_Schema, _Scopes, _Queries, _Sources, _ValueTypes, _Joins, _Selec
     _marker_targets: dict[int, _Symbol] = field(default_factory=dict)
     _marker_references: list[_MarkerReference] = field(default_factory=list)
     _constraint_references: list[_ConstraintReference] = field(default_factory=list)
-    # Constraints an ALTER TABLE ... NOT VALID added: rows already there were never checked.
-    _unvalidated: set[int] = field(default_factory=set)
     # The USING columns merged so far, for the qualifier of each one's binding.
     _using_columns: int = 0
 

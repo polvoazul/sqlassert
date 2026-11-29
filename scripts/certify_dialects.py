@@ -364,9 +364,9 @@ def _query(sql: str, dialect: str) -> str:
     return sqlglot.transpile(sql, write=dialect)[0]
 
 
-def _table(dialect: str, name: str, columns: str, suffix: str = "") -> str:
+def _table(dialect: str, name: str, columns: str) -> str:
     """A probe table's CREATE, written as the dialect's users write it (not transpiled)."""
-    return f"CREATE TABLE {name} ({columns}){suffix or TABLE_SUFFIX.get(dialect, '')}"
+    return f"CREATE TABLE {name} ({columns}){TABLE_SUFFIX.get(dialect, '')}"
 
 
 def _identity_check(dialect: str, column: str) -> Check:
@@ -379,21 +379,8 @@ def _identity_check(dialect: str, column: str) -> Check:
     )
 
 
-def _foreign_key_check(dialect: str, reference: str, suffix: str = "") -> Check:
-    """No child row survives without its parent: an orphan insert and a parent delete are rejected."""
-    parent, child = "sqlassert_probe_parent", "sqlassert_probe_child"
-    return Check(
-        _query(f"SELECT CASE WHEN count(*) = 0 THEN 1 ELSE 0 END FROM {child} WHERE pid IS NOT NULL AND pid NOT IN (SELECT id FROM {parent})", dialect),
-        "true",
-        setup=(
-            _table(dialect, parent, "id INT PRIMARY KEY", suffix),
-            _table(dialect, child, f"id INT, pid INT{reference}", suffix),
-            f"INSERT INTO {parent} (id) VALUES (1)",
-            f"INSERT INTO {child} (id, pid) VALUES (1, 1)",
-        ),
-        attempts=(f"INSERT INTO {child} (id, pid) VALUES (2, 2)", f"DELETE FROM {parent} WHERE id = 1"),
-        tables=(child, parent),
-    )
+# The engines that check declared keys, where a probe shows what a PRIMARY KEY means.
+_KEYS_CHECKED = frozenset({"duckdb", "postgres", "mysql", "oracle"})
 
 
 def _not_null_key_check(dialect: str, columns: str, attempts: tuple[str, ...]) -> Check:
@@ -887,37 +874,13 @@ def _flag_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
             "true", setup=(_table(dialect, table, f"t {zoned}"), f"INSERT INTO {table} (t) VALUES {rows}"), tables=(table,),
         )
         yield Fact("zoned_timestamp_is_instant", "zoned_timestamp_is_instant=False", (check,))
-    if meaning.unique_keys == "enforced":
-        table = "sqlassert_probe_key"
-        check = Check(
-            _query(f"SELECT CASE WHEN count(*) = count(DISTINCT id) AND count(u) = count(DISTINCT u) THEN 1 ELSE 0 END FROM {table}", dialect),
-            "true",
-            setup=(_table(dialect, table, "id INT PRIMARY KEY, u INT UNIQUE"), f"INSERT INTO {table} (id, u) VALUES (1, 1)"),
-            attempts=tuple(f"INSERT INTO {table} (id, u) VALUES {rows}" for rows in ("(1, 2)", "(2, 1)", "(3, 3), (3, 3)", "(4, 4), (5, 4)")),
-            tables=(table,),
-        )
-        yield Fact("unique_keys=enforced", "unique_keys='unenforced'", (check,))
-        if meaning.primary_key_not_null:
-            yield Fact("primary_key_not_null", "primary_key_not_null=False", (
-                _not_null_key_check(dialect, "a INT PRIMARY KEY, b INT", ("(NULL, 1)", "(1, 1), (NULL, 2)")),
-                _not_null_key_check(dialect, "a INT, b INT, PRIMARY KEY (a, b)", ("(NULL, 1)", "(1, NULL)", "(1, 1), (2, NULL)")),
-            ))
-    if meaning.foreign_keys == "enforced":
-        yield Fact("foreign_keys=enforced", "foreign_keys='unenforced'", (_foreign_key_check(dialect, ", FOREIGN KEY (pid) REFERENCES sqlassert_probe_parent (id)"),))
-        if meaning.inline_references:
-            yield Fact("inline_references", "inline_references=False", (_foreign_key_check(dialect, " REFERENCES sqlassert_probe_parent (id)"),))
-        for engine in sorted(meaning.foreign_key_engines or ()):
-            check = _foreign_key_check(dialect, ", FOREIGN KEY (pid) REFERENCES sqlassert_probe_parent (id)", f" ENGINE = {engine}")
-            yield Fact(f"foreign_key_engines:{engine}", f"drop {engine!r} from foreign_key_engines", (check,))
-    if meaning.check_constraints == "enforced":
-        table = "sqlassert_probe_check"
-        check = Check(
-            _query(f"SELECT CASE WHEN count(*) = 0 THEN 1 ELSE 0 END FROM {table} WHERE a NOT IN (1, 2)", dialect), "true",
-            setup=(_table(dialect, table, "a INT, CONSTRAINT sqlassert_probe_ck CHECK (a IN (1, 2))"), f"INSERT INTO {table} (a) VALUES (1)"),
-            attempts=(f"INSERT INTO {table} (a) VALUES (3)", f"INSERT INTO {table} (a) VALUES (2), (0)", f"UPDATE {table} SET a = 3"),
-            tables=(table,),
-        )
-        yield Fact("check_constraints=enforced", "check_constraints='unenforced'", (check,))
+    # Declared constraints are trusted, not probed (ADR 0012); only what a
+    # PRIMARY KEY means is, where the engine checks its keys.
+    if meaning.primary_key_not_null and dialect in _KEYS_CHECKED:
+        yield Fact("primary_key_not_null", "primary_key_not_null=False", (
+            _not_null_key_check(dialect, "a INT PRIMARY KEY, b INT", ("(NULL, 1)", "(1, 1), (NULL, 2)")),
+            _not_null_key_check(dialect, "a INT, b INT, PRIMARY KEY (a, b)", ("(NULL, 1)", "(1, NULL)", "(1, 1), (2, NULL)")),
+        ))
     # An ENUM holds only its members (as the dialect stores them), whatever is inserted.
     table = "sqlassert_probe_enum"
     stored = "'x', 'y'" if meaning.enum_strips_trailing_spaces else "'x', 'y '"

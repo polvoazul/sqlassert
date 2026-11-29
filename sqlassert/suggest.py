@@ -114,7 +114,7 @@ def annotate(sql: str, items: Iterable[Candidate | Suggestion]) -> str:
 
 
 def suggest(
-    sql: str, *, dialect: str = DEFAULT_DIALECT, max_size: int = DEFAULT_MAX_SIZE, trust_unenforced_keys: bool = True,
+    sql: str, *, dialect: str = DEFAULT_DIALECT, max_size: int = DEFAULT_MAX_SIZE,
 ) -> SuggestionReport:
     """Every Property sqlassert can prove about `sql`, as markers to paste,
     and every Rewrite a proof justifies.
@@ -129,7 +129,7 @@ def suggest(
     Properties the SQL already asserts or declares are left out.
     """
     ast = SqlParser(dialect).parse(sql)
-    return suggest_parsed(sql, ast, IrParser(dialect, trust_unenforced_keys).parse(ast), dialect=dialect, max_size=max_size)
+    return suggest_parsed(sql, ast, IrParser(dialect).parse(ast), dialect=dialect, max_size=max_size)
 
 
 def suggest_parsed(

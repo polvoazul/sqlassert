@@ -20,11 +20,10 @@ fact is a false proof. This needs an account with credentials.
   probe weakens its fact in `sqlassert/dialects.py`, with a `.sqltest` case.
 - [ ] A live catalog test, as `tests/test_postgres_catalog.py`: create
   tables with keys, NOT NULL, Foreign Keys and a view; fetch; check the
-  Knowledge and Declarations (unenforced keys under `trust_unenforced_keys`,
-  on and off). Skips unless an env var names a connection.
+  Knowledge (every declared key, enforced or not). Skips unless an env var names a connection.
 - [ ] Document the setup (driver, connect arguments, env var) in
   `docs/dialects.md`, "Certifying facts".
-- [ ] Check `RELY` on Unity Catalog keys and that NOT NULL and CHECK are enforced.
+- [ ] Check that NOT NULL is enforced.
 - [ ] Probe the fetcher's CHECK reading: a Delta table's `SHOW TBLPROPERTIES` lists each CHECK as `delta.constraints.<name>` with its condition's text, and Unity Catalog's `CHECK_CONSTRAINTS` stays empty.
 - [ ] Confirm on the engine the ANSI-mode facts issue 70 took from the docs (`checked_arithmetic`, `checked_division`, `casts_raise`; ANSI mode is the default, ADR 0006). Local Spark (`spark`) stays in 46.
 

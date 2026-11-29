@@ -1,5 +1,5 @@
-"""Dialect semantics that need more than an outcome: the `trust_unenforced_keys`
-opt-in, parsing, and the defaults for a dialect not listed. Outcomes per
+"""Dialect semantics that need more than an outcome: unenforced keys as
+Knowledge, parsing, and the defaults for a dialect not listed. Outcomes per
 dialect are in `tests/dialect_*.sqltest`."""
 
 from __future__ import annotations
@@ -17,33 +17,19 @@ CREATE TABLE o (id INT64, t_id INT64, FOREIGN KEY (t_id) REFERENCES t (id) NOT E
 """
 
 
-def test_an_unenforced_key_is_ignored_and_reported_when_not_trusted():
-    report = analyze(
-        BIGQUERY + "SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/", dialect="bigquery", trust_unenforced_keys=False,
-    )
-
-    assert [assertion.outcome for assertion in report.assertions] == [Outcome.UNKNOWN]
-    assert [warning.code for warning in report.warnings] == ["unenforced-constraint", "unenforced-constraint"]
-
-
-def test_unenforced_keys_are_trusted_as_declarations_by_default():
+def test_an_unenforced_key_is_knowledge_with_no_warning():
     report = analyze(BIGQUERY + "SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/", dialect="bigquery")
 
     assertion, = report.assertions
     assert assertion.outcome is Outcome.PROVED and assertion.evidence is not None
-    assert "Declared ReferentialCoverage" in assertion.evidence.explain()
-    assert "Declared UniqueSet" in assertion.evidence.explain()
+    assert "Declared" not in assertion.evidence.explain()
     assert report.warnings == ()
 
 
-def test_suggest_trusts_unenforced_keys_only_when_asked():
-    sql = BIGQUERY + "SELECT o.id FROM o JOIN t ON t.id = o.t_id"
+def test_suggest_uses_an_unenforced_key():
+    suggestions = suggest(BIGQUERY + "SELECT o.id FROM o JOIN t ON t.id = o.t_id", dialect="bigquery").suggestions
 
-    def markers(trust: bool) -> list[str]:
-        return [item.marker for item in suggest(sql, dialect="bigquery", trust_unenforced_keys=trust).suggestions]
-
-    assert "/**ASSERT MANY TO ONE**/" not in markers(False)
-    assert "/**ASSERT MANY TO ONE**/" in markers(True)
+    assert "/**ASSERT MANY TO ONE**/" in [item.marker for item in suggestions]
 
 
 def test_mysql_pipes_parse_as_or():
@@ -59,8 +45,8 @@ def test_pipes_are_concatenation_elsewhere():
     assert isinstance(select.expressions[0], exp.DPipe)
 
 
-def test_a_dialect_not_listed_gets_cautious_semantics_and_enforced_keys():
+def test_a_dialect_not_listed_gets_cautious_semantics():
     assert semantics("tsql") == DialectSemantics()
     assert semantics("spark2") == DialectSemantics()  # Older versions are not modelled (ADR 0006).
     assert not DialectSemantics().checked_arithmetic and not DialectSemantics().text_is_binary
-    assert DialectSemantics().pipes is None and DialectSemantics().unique_keys == "enforced"
+    assert DialectSemantics().pipes is None

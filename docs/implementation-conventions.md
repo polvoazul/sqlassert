@@ -304,9 +304,8 @@ domain language in `CONTEXT.md` and the architecture decisions in
   new Relation is reached. Names inside a fetched view are rewritten to
   canonical identities first, because they resolve in the view's own schema.
   Catalog constraints never enter those declarations: `bind` turns them into
-  Properties over the final IR: `Accepted` Knowledge where the dialect
-  enforces them, Property Declarations for unenforced keys under
-  `trust_unenforced_keys` (on by default), otherwise an `unenforced-constraint` warning. SQL declarations win over catalog objects of the same name and
+  Properties over the final IR, all `Accepted` Knowledge, enforced or not
+  (ADR 0012). SQL declarations win over catalog objects of the same name and
   are never fetched; a catalog foreign key onto one binds to it, once the
   catalog resolves the declared name to the key's target
   (`_Hydration._declared_targets`), and warns `unbound-foreign-key` when the
@@ -326,14 +325,12 @@ domain language in `CONTEXT.md` and the architecture decisions in
 - `dialects.py` is what each SQL dialect means by the constructs the rules
   depend on (`DialectSemantics`): which Builtins raise rather than return
   NULL, which text compares by identity, what `||`, `concat()`, `greatest()`
-  and subscripts do with NULL, and which keys
-  are enforced, keys and CHECK constraints alike. Only `ir/convert/` reads it, and `discovery/` for catalog
-  keys. `rewrites.py` also reads which set operations the dialect can write.
+  and subscripts do with NULL. Only `ir/convert/` reads it, and `discovery/`
+  for catalog keys. `rewrites.py` also reads which set operations the dialect can write.
   Analysis Functions see its effect in the IR. A flag claims only what holds under every setting of the dialect, and a
-  dialect not listed gets cautious defaults. An unenforced key is never
-  Knowledge: `RELY` (where the dialect has it) or `trust_unenforced_keys`
-  (on by default) makes it a Property Declaration, otherwise an `unenforced-constraint`
-  warning reports it. A CHECK constraint is trusted the same way; only an AND
+  dialect not listed gets cautious defaults. Whether the engine enforces a
+  declared constraint is not modelled: every one is Knowledge (ADR 0012). Of
+  a CHECK constraint, only an AND
   of `col IN (...)` and `col = v` over non-null literals is read, as the
   column's Enumerated Domain (`convert._check_domains`), and any other shape
   warns `ignored-check-constraint`. The argument for each entry is in `docs/dialects.md`.

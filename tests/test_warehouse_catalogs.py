@@ -3,8 +3,8 @@ scripted DB-API connections. No warehouse runs here: each catalog query is
 answered with the rows that warehouse returns for a `customers` table and an
 `orders` table whose foreign key references it, so what is tested is the
 queries' shape (where they read, their parameter style) and how their rows
-become metadata and proofs. Warehouse keys are not enforced, so they prove
-only under `trust_unenforced_keys`."""
+become metadata and proofs. Warehouse keys are not enforced, yet prove like
+any declared key (ADR 0012)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 
 from sqlassert import Outcome, analyze_database
-from sqlassert.diagnostics import UNENFORCED_CONSTRAINT
 from sqlassert.discovery import DatabaseKnowledgeFetcher, DatabaseMetadataError, DatabaseRelationKind
 from sqlassert.discovery.bigquery import BigQueryKnowledgeFetcher
 from sqlassert.discovery.databricks import DatabricksKnowledgeFetcher
@@ -54,8 +53,8 @@ class _Connection:
 EXACTLY_ONE = "SELECT o.id, c.email FROM orders o /**ASSERT EXACTLY ONE**/ JOIN customers c ON c.id = o.customer_id"
 
 
-def _outcomes(fetcher: DatabaseKnowledgeFetcher, dialect: str, *, trust: bool = False, sql: str = EXACTLY_ONE) -> list[Outcome]:
-    report = analyze_database(sql, fetcher, dialect=dialect, trust_unenforced_keys=trust)
+def _outcomes(fetcher: DatabaseKnowledgeFetcher, dialect: str, *, sql: str = EXACTLY_ONE) -> list[Outcome]:
+    report = analyze_database(sql, fetcher, dialect=dialect)
     assert report.diagnostics == ()
     return [assertion.outcome for assertion in report.assertions]
 
@@ -93,17 +92,13 @@ def test_databricks_reads_the_standard_views_with_qmark_parameters():
     assert any("?" in operation for operation, _ in connection.log)
 
 
-def test_unenforced_catalog_keys_prove_only_when_trusted_which_is_the_default():
-    def fetcher() -> DatabricksKnowledgeFetcher:
-        return DatabricksKnowledgeFetcher(_Connection([("current_catalog()", [("main", "shop")]), *_standard("main", "shop")]))
+def test_unenforced_catalog_keys_prove_with_no_warning():
+    fetcher = DatabricksKnowledgeFetcher(_Connection([("current_catalog()", [("main", "shop")]), *_standard("main", "shop")]))
 
-    report = analyze_database(EXACTLY_ONE, fetcher(), dialect="databricks", trust_unenforced_keys=False)
+    report = analyze_database(EXACTLY_ONE, fetcher, dialect="databricks")
 
-    assert [assertion.outcome for assertion in report.assertions] == [Outcome.UNKNOWN]
-    assert {warning.code for warning in report.warnings} == {UNENFORCED_CONSTRAINT}
-    assert any("trust_unenforced_keys=True" in warning.message for warning in report.warnings)
-    assert _outcomes(fetcher(), "databricks", trust=True) == [Outcome.PROVED]
-    assert [assertion.outcome for assertion in analyze_database(EXACTLY_ONE, fetcher(), dialect="databricks").assertions] == [Outcome.PROVED]
+    assert [assertion.outcome for assertion in report.assertions] == [Outcome.PROVED]
+    assert report.warnings == ()
 
 
 def test_not_null_from_a_warehouse_catalog_is_knowledge():
@@ -117,7 +112,7 @@ def test_a_view_body_is_wrapped_in_create_view():
     view = fetcher.fetch_relation_metadata(("paid",))["paid"]
 
     assert fetcher.fetch_view_definition(view).sql == "CREATE VIEW `paid` AS SELECT id, email FROM customers"
-    assert _outcomes(fetcher, "databricks", trust=True, sql="SELECT id FROM paid /**ASSERT UNIQUE(id)**/") == [Outcome.PROVED]
+    assert _outcomes(fetcher, "databricks", sql="SELECT id FROM paid /**ASSERT UNIQUE(id)**/") == [Outcome.PROVED]
 
 
 def test_databricks_reads_delta_check_constraints_from_table_properties():
@@ -132,7 +127,6 @@ def test_databricks_reads_delta_check_constraints_from_table_properties():
     found = DatabricksKnowledgeFetcher(_Connection(answers)).fetch_relation_metadata(("customers", "orders"))
 
     assert (found["customers"].checks, found["orders"].checks) == (("email IN ('a@x.io', 'b@x.io')",), ())
-    # Delta enforces its CHECKs: Knowledge, with or without trust.
     sql = "SELECT email FROM customers /**ASSERT ENUM(email IN ('a@x.io', 'b@x.io'))**/"
     assert _outcomes(DatabricksKnowledgeFetcher(_Connection(answers)), "databricks", sql=sql) == [Outcome.PROVED]
     # Unreadable properties lose the CHECKs only.
@@ -182,8 +176,7 @@ def test_snowflake_reads_keys_from_show_and_views_as_stored():
     assert (reference.columns, reference.referenced, reference.referenced_columns) == (("CUSTOMER_ID",), "SHOP.PUBLIC.CUSTOMERS", ("ID",))
     assert any('SHOW PRIMARY KEYS IN SCHEMA "SHOP"."PUBLIC"' in operation for operation, _ in connection.log)
     assert fetcher.fetch_view_definition(found["paid"]).sql == "create or replace view PAID as select id, email from customers"
-    assert _outcomes(SnowflakeKnowledgeFetcher(_Connection(SNOWFLAKE)), "snowflake") == [Outcome.UNKNOWN]
-    assert _outcomes(SnowflakeKnowledgeFetcher(_Connection(SNOWFLAKE)), "snowflake", trust=True) == [Outcome.PROVED]
+    assert _outcomes(SnowflakeKnowledgeFetcher(_Connection(SNOWFLAKE)), "snowflake") == [Outcome.PROVED]
 
 
 def test_bigquery_reads_each_datasets_own_information_schema():
@@ -227,7 +220,7 @@ def test_redshift_reads_view_text_from_pg_get_viewdef():
     view = fetcher.fetch_relation_metadata(("paid",))["paid"]
 
     assert fetcher.fetch_view_definition(view).sql == 'CREATE VIEW "paid" AS SELECT customers.id FROM customers'
-    assert _outcomes(RedshiftKnowledgeFetcher(_Connection(connection.answers)), "redshift", trust=True) == [Outcome.PROVED]
+    assert _outcomes(RedshiftKnowledgeFetcher(_Connection(connection.answers)), "redshift") == [Outcome.PROVED]
 
 
 def test_trino_reads_each_catalogs_own_information_schema_and_no_keys():
@@ -247,7 +240,7 @@ def test_trino_reads_each_catalogs_own_information_schema_and_no_keys():
     assert any('"other".information_schema.TABLES' in operation for operation, _ in connection.log)
     assert not any("CONSTRAINT" in operation for operation, _ in connection.log)
     assert all("%s" not in operation for operation, _ in connection.log)
-    assert _outcomes(TrinoKnowledgeFetcher(_Connection(connection.answers)), "trino", trust=True) == [Outcome.UNKNOWN]
+    assert _outcomes(TrinoKnowledgeFetcher(_Connection(connection.answers)), "trino") == [Outcome.UNKNOWN]
 
 
 def test_names_that_differ_only_in_case_do_not_resolve():

@@ -19,8 +19,6 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "certify_dialects.
 # The dialects whose engine runs locally (in process or in docker): each of
 # their facts is certified on an engine, never only documented.
 LOCAL_ENGINES = {"duckdb", "sqlite", "postgres", "mysql", "clickhouse", "trino"}
-# Facts of a local engine that no local engine can run: MySQL Cluster's NDB.
-DOCUMENTED_ONLY = {("mysql", "foreign_key_engines:ndb"), ("mysql", "foreign_key_engines:ndbcluster")}
 # Facts of a documented dialect certified on an engine: Spark 4.3 runs locally,
 # but only these were probed there.
 ENGINE_CERTIFIED = {
@@ -52,7 +50,7 @@ def test_every_fact_has_a_provenance(dialect: str):
     assert set(provenance) == names
     for name, entry in provenance.items():
         probed = bool(entry.keys() & {"engine", "undefined"})
-        local = dialect in LOCAL_ENGINES and (dialect, name) not in DOCUMENTED_ONLY
+        local = dialect in LOCAL_ENGINES
         if probed:
             assert entry.keys() <= {"engine", "undefined"} and all(entry.values()), name
         elif "tentative" in entry:

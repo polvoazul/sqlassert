@@ -108,8 +108,8 @@ an inclusion dependency whose right side is a key. Theory behind issues
   NULL organically). When `o.user_id` is NULL the row is padded: SQL foreign
   keys (`MATCH SIMPLE`) never require NULLs to match.
 - With `o.user_id` NOT NULL as well, the LEFT JOIN behaves as an INNER JOIN.
-- Caveat: many warehouses do not enforce foreign keys; the same trust question
-  as unenforced keys.
+- Caveat: many warehouses do not enforce foreign keys; a declared one is
+  trusted all the same (ADR 0012).
 
 ## Propagation through operators
 

@@ -1,6 +1,6 @@
 """Model contract constraints against dbt itself: the manifest shape `dbt
-compile` writes for them, the adapter table they are read through, and that
-the warehouse (DuckDB) really enforces what the plugin takes as a fact."""
+compile` writes for them, and that the warehouse (DuckDB) builds a contracted
+table only when its data satisfies the constraint."""
 
 from __future__ import annotations
 
@@ -8,12 +8,8 @@ from pathlib import Path
 
 import pytest
 from dbt_runs import copy_source, dbt
-from dbt.adapters.base.impl import ConstraintSupport
-from dbt.adapters.duckdb.impl import DuckDBAdapter
-from dbt_common.contracts.constraints import ConstraintType
 
 from sqlassert_dbt import Status, analyze_project
-from sqlassert_dbt.expectations import _ENFORCED_CONSTRAINTS
 
 
 def statuses(project: Path) -> dict[str, Status]:
@@ -36,14 +32,6 @@ def test_without_an_enforced_contract_the_constraints_are_no_facts(tmp_path):
     found = statuses(project)
     assert found["unique_customer_signups_customer_id"] is Status.NOT_PROVED
     assert found["unique_customer_signups_signup_code"] is Status.NOT_PROVED
-
-
-def test_the_duckdb_constraint_table_is_dbt_duckdbs():
-    enforced = {
-        kind.value for kind, support in DuckDBAdapter.CONSTRAINT_SUPPORT.items()
-        if support is ConstraintSupport.ENFORCED and kind is not ConstraintType.check  # a check states no Property
-    }
-    assert _ENFORCED_CONSTRAINTS["duckdb"] == enforced
 
 
 @pytest.mark.parametrize(("rows", "builds"), [("(1, 'a'), (2, 'b')", True), ("(1, 'a'), (1, 'b')", False)])

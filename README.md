@@ -140,7 +140,7 @@ Proved tests are passed to `dbt build` as `--exclude`, so they never run. See [s
 ## What it proves
 
 | Assertion | Marker | Guards against | `DECLARE` form |
-|---|---|---|---|
+|---|---|---|
 | [Join cardinality](https://polvoazul.github.io/sqlassert/markers/#join-cardinality) | `UNIQUE`, `MANY TO ONE`, `ONE TO MANY`, `ONE TO ONE` before a join | row multiplication | – |
 | [Exactly One Join](https://polvoazul.github.io/sqlassert/markers/#exactly-one-join) | `EXACTLY ONE` before a join | rows multiplied *or dropped*; a LEFT JOIN that pads | – |
 | [Unique Set](https://polvoazul.github.io/sqlassert/markers/#unique-set-and-non-null-unique-set) | `UNIQUE(cols)`, `NOT NULL UNIQUE(cols)`, `PRIMARY KEY(cols)` | duplicate keys, wrong grain | yes |
@@ -161,23 +161,23 @@ Every marker is a SQL comment (`/**ASSERT ...**/`), so annotated SQL still runs 
 | [`sqlassert suggest`](https://polvoazul.github.io/sqlassert/cli/#sqlassert-suggest) | Lists provable markers, proved rewrites, and hazards (fan traps, chasm traps, arbitrary LIMIT, ...). |
 | [`sqlassert-dbt`](https://github.com/polvoazul/sqlassert/tree/main/integrations/dbt#readme) | Checks a dbt project from its manifest and skips the tests the SQL proves. |
 
-| Dialect | Key constraints | Catalog fetcher | Support |
-|---|---|---|---|
-| DuckDB | enforced | yes | high, plus the soundness oracle |
-| PostgreSQL | enforced | yes | low |
-| MySQL 8.4+ (strict `sql_mode`) | enforced | yes | low |
-| Snowflake | unenforced, `RELY` | yes | low |
-| BigQuery | unenforced | yes | low |
-| Databricks / Spark | unenforced, `RELY` | yes | low |
-| Redshift | unenforced | yes | low |
-| Trino | none | yes (NOT NULL only) | low |
+| Dialect | Catalog fetcher | Support |
+|---|---|---|
+| DuckDB | yes | high, plus the soundness oracle |
+| PostgreSQL | yes | low |
+| MySQL 8.4+ (strict `sql_mode`) | yes | low |
+| Snowflake | yes | low |
+| BigQuery | yes | low |
+| Databricks / Spark | yes | low |
+| Redshift | yes | low |
+| Trino | yes (NOT NULL only) | low |
 
 A low-support dialect has dialect facts written from memory and not yet
 probed on the engine, so its analysis can contain mistakes: a PROVED
 assertion there can be wrong. A dialect with no such fact is high support
 (DuckDB, SQLite); see [Support levels](https://github.com/polvoazul/sqlassert/blob/main/docs/dialects.md#support-levels).
 
-Unenforced keys are trusted as declarations by default; `trust_unenforced_keys=False` keeps only those marked `RELY` (see [Dialects](https://polvoazul.github.io/sqlassert/dialects/)).
+Every declared key, foreign key and CHECK is trusted, whether or not the engine enforces it: Snowflake, BigQuery, Databricks and Redshift keys prove what they state (see [Dialects](https://polvoazul.github.io/sqlassert/dialects/)).
 
 ## Documentation
 

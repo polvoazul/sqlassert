@@ -30,6 +30,7 @@ One line per issue; how to work on them is in [README.md](README.md). Issues 11 
 - [76. ASOF JOIN](0076-asof-join.md) — not planned (P4: at most one match per left row; one join in a client audit)
 - [77. Range joins against small constant tables](0077-range-joins-against-constant-tables.md) — not planned (P4: needs row-count and non-overlap facts; 12 joins in a client audit)
 - [78. Read casts that keep a literal's value in CHECK constraints](0078-read-casts-that-keep-a-literals-value-in-check-constraints.md) — not planned (P4: `'2020-01-01'::date` in a catalog CHECK loses its ENUM; accept casts generally)
+- [83. Flags to distrust declared constraints by source](0083-flags-to-distrust-declared-constraints-by-source.md) — not planned (P4: every declared constraint is trusted (ADR 0012); an opt-out per source, if anyone asks)
 - [73. Pending lowering and classification decisions](0073-pending-lowering-and-classification-decisions.md) — open (P3, needs decisions: QUALIFY and windows, VALUES, computed types, table functions, set operations, join keys, Unproved Join Reason)
 - [46. Certify dialect facts against real engines](0046-certify-dialect-facts.md) — open (probes, runner and provenance done; DuckDB, SQLite, Postgres, MySQL, ClickHouse, Trino certified; Spark 4.3 partly: CAST and zoned-timestamp probes left)
 - [81. One function table: each function's typing and properties, decided for every dialect](0081-one-function-table.md) — open (P2, design settled: one entry per SQLGlot node, typing decided per dialect, a completeness test; phase 1 next)
@@ -69,6 +70,8 @@ Priorities:
   #77 (range joins against small constant tables: row-count and non-overlap facts).
 - **P4, not planned:** #78 (CHECK constraints: accept any cast that keeps a
   literal's value, e.g. `'2020-01-01'::date`, not only text, integer and NUMERIC).
+- **P4, not planned:** #83 (flags to distrust declared constraints by source:
+  unenforced, NOT VALID, catalog, dbt contracts; ADR 0012 trusts them all).
 - **P4, not planned:** #51-54 (validate Snowflake, BigQuery, Databricks and
   Redshift against a real engine; needs warehouse credentials).
 

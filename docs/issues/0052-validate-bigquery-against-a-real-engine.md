@@ -20,8 +20,7 @@ fact is a false proof. This needs an account with credentials.
   probe weakens its fact in `sqlassert/dialects.py`, with a `.sqltest` case.
 - [ ] A live catalog test, as `tests/test_postgres_catalog.py`: create
   tables with keys, NOT NULL, Foreign Keys and a view; fetch; check the
-  Knowledge and Declarations (unenforced keys under `trust_unenforced_keys`,
-  on and off). Skips unless an env var names a connection.
+  Knowledge (every declared key, enforced or not). Skips unless an env var names a connection.
 - [ ] Document the setup (driver, connect arguments, env var) in
   `docs/dialects.md`, "Certifying facts".
 - [ ] BigQuery has no version function: the runner has no `VERSION_SQL` entry for it. Record the run date as the version, or decide another identifier.

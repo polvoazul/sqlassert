@@ -96,7 +96,7 @@ manifest cannot be read.
 A model's own tests are what gets proved. Upstream tests are evidence, used
 only when they fail on any failing row: not a test with `severity: warn`, a
 `where:` config, or `error_if`/`fail_calc` thresholds. A constraint counts only
-on a contracted table whose adapter enforces it.
+on a table with an enforced contract, whether or not the adapter checks it.
 
 ## Suggest from the models you're editing
 
@@ -191,8 +191,7 @@ read then. An enforced contract's table is still declared from the contract,
 since the build may not have made it yet; every other table comes from the
 warehouse.
 As with `analyze_database`, a connection only adds proofs. A key the
-warehouse does not enforce is trusted as a Property Declaration, as the SQL's
-own are.
+warehouse does not enforce is trusted, as the SQL's own are.
 
 ```bash
 $ sqlassert-dbt build --connect .

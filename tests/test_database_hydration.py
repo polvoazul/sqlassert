@@ -267,7 +267,7 @@ def test_bound_knowledge_holds_only_properties_over_final_ir_nodes():
 
     facts = fetcher.bind(program, hydration)
 
-    assert facts.knowledge and not facts.declarations
+    assert facts.knowledge
     for fact in facts.knowledge:
         assert isinstance(fact, Property)
         for value in vars(fact).values():
@@ -305,17 +305,16 @@ def test_a_catalog_foreign_key_over_unlisted_columns_is_incomplete_metadata():
     assert [d.code for d in report.diagnostics] == [INCOMPLETE_CATALOG_METADATA]
 
 
-@pytest.mark.parametrize(("dialect", "trust"), [("duckdb", False), ("snowflake", True), ("snowflake", False)])
-def test_a_catalog_check_is_trusted_and_warned_about_as_the_same_check_in_sql(dialect: str, trust: bool):
-    """Declared with its table, a catalog CHECK gets the trust the dialect
-    gives CHECKs (Knowledge, a Property Declaration, or a warning) and the
-    same warning when it states no domain."""
+@pytest.mark.parametrize("dialect", ["duckdb", "snowflake"])
+def test_a_catalog_check_proves_and_warns_as_the_same_check_in_sql(dialect: str):
+    """Declared with its table, a catalog CHECK is Knowledge as in the SQL,
+    with the same warning when it states no domain."""
     accounts = replace(table("accounts", "id", "tier", nullable=("id", "tier")), checks=("tier IN (1, 2)", "id > 0"))
     sql = "SELECT tier FROM accounts /**ASSERT ENUM(tier IN (1, 2))**/"
     declared = analyze("CREATE TABLE accounts (id INTEGER, tier INTEGER, CHECK (tier IN (1, 2)), CHECK (id > 0));" + sql,
-                       dialect=dialect, trust_unenforced_keys=trust)
+                       dialect=dialect)
 
-    report = analyze_database(sql, FakeFetcher((accounts,)), dialect=dialect, trust_unenforced_keys=trust)
+    report = analyze_database(sql, FakeFetcher((accounts,)), dialect=dialect)
 
     assert [a.outcome for a in report.assertions] == [a.outcome for a in declared.assertions]
     assert [(w.code, w.message) for w in report.warnings] == [(w.code, w.message) for w in declared.warnings]

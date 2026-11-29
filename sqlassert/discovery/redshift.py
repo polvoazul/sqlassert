@@ -2,8 +2,8 @@
 
 Redshift keeps PostgreSQL 8's `information_schema` and has no indexes, so
 there are no unique indexes to read, nor CHECK constraints, which it does
-not support. Its keys are not enforced: they hold only under
-`trust_unenforced_keys` (`dialects.py`). Overrides:
+not support. Its keys are not enforced, yet trusted like every declared
+constraint (ADR 0012). Overrides:
 
 - session: `current_database()` and `current_schema()`. An unqualified name
   is looked up in the current schema only, so a table found later on the

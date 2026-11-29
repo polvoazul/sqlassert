@@ -5,15 +5,14 @@ its table or holds a privilege on it other than SELECT, and a view's text only
 to its owner, so a read-only role would see no keys. Every hook here reads
 `pg_catalog` instead, over any DB-API connection (psycopg, psycopg2).
 
-Only constraints (keys, foreign keys, CHECKs) that hold on every row are
-reported: validated, enforced (PostgreSQL 18 has NOT ENFORCED), not
-DEFERRABLE, and, for a foreign key, onto a table without row-level
-security, which may hide a referenced row from the reader. Unique indexes no constraint owns count, over their key
-columns (not INCLUDE ones), when valid, immediate, with no `WHERE` and no
-expression. A table other tables inherit from returns their rows too, which
-its own keys, NOT NULLs and CHECKs need not cover, so it is columns only, as are
-foreign tables, whose constraints are never checked. A NOT NULL added NOT
-VALID does not count. A column under a nondeterministic collation is
+Every declared constraint (key, foreign key, CHECK, NOT NULL) is reported,
+NOT VALID, NOT ENFORCED or DEFERRABLE alike: a declared constraint is
+trusted (ADR 0012). A foreign key onto a table with row-level security is
+not, since the policy may hide a referenced row from the reader. Unique
+indexes no constraint owns count, over their key columns (not INCLUDE ones),
+when valid, immediate, with no `WHERE` and no expression. A table other
+tables inherit from returns their rows too, which its own keys, NOT NULLs
+and CHECKs need not cover, so it is columns only. A column under a nondeterministic collation is
 reported untyped: sqlassert supports the default collation only, and such a
 collation does not compare by identity (a deterministic one does).
 """
@@ -30,7 +29,7 @@ from sqlassert.discovery.fetcher import (
 )
 from sqlassert.discovery.information_schema import FoundRelation, InformationSchemaKnowledgeFetcher, Key
 
-_SESSION = "SELECT current_database(), current_schemas(true), current_setting('server_version_num')::int"
+_SESSION = "SELECT current_database(), current_schemas(true)"
 
 _RELATION = "pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
 _TABLES = "n.nspname = %s AND c.relname = ANY(%s::text[])"
@@ -44,10 +43,7 @@ WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND lower(n.nspname) = %s AND lower
 
 _COLUMNS = f"""
 SELECT c.relname, a.attname,
-    NOT a.attnotnull OR EXISTS (
-        SELECT 1 FROM pg_catalog.pg_constraint k
-        WHERE k.conrelid = c.oid AND k.contype = 'n' AND NOT k.convalidated AND a.attnum = ANY(k.conkey)
-    ),
+    NOT a.attnotnull,
     CASE WHEN a.attcollation = 0 OR co.collisdeterministic THEN pg_catalog.format_type(a.atttypid, a.atttypmod) END
 FROM pg_catalog.pg_attribute a
 JOIN {_RELATION} ON c.oid = a.attrelid
@@ -71,7 +67,7 @@ FROM pg_catalog.pg_constraint k
 JOIN {_RELATION} ON c.oid = k.conrelid
 LEFT JOIN pg_catalog.pg_class r ON r.oid = k.confrelid
 LEFT JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace
-WHERE k.contype IN ({{kinds}}) AND k.convalidated AND NOT k.condeferrable {{enforced}}
+WHERE k.contype IN ({{kinds}})
     AND NOT (k.contype = 'f' AND r.relrowsecurity) AND {_TABLES}
 ORDER BY c.relname, k.conname
 """
@@ -85,16 +81,14 @@ WHERE i.indisunique AND i.indisvalid AND i.indimmediate AND i.indpred IS NULL AN
 ORDER BY c.relname, i.indexrelid
 """
 
-# A CHECK holds on every row once validated (one added NOT VALID has not
-# checked the rows already there) and, in PostgreSQL 18, enforced; it is
-# never deferrable. Column-level and table-level ones are alike here.
+# Column-level and table-level CHECKs are alike here.
 # `pg_get_expr` deparses the stored condition: `col IN (...)` comes back as
 # `col = ANY (ARRAY[...])`, literals cast, which the CHECK reading accepts.
 _CHECKS = f"""
 SELECT c.relname, pg_catalog.pg_get_expr(k.conbin, k.conrelid)
 FROM pg_catalog.pg_constraint k
 JOIN {_RELATION} ON c.oid = k.conrelid
-WHERE k.contype = 'c' AND k.convalidated {{enforced}} AND {_TABLES}
+WHERE k.contype = 'c' AND {_TABLES}
 ORDER BY c.relname, k.conname
 """
 
@@ -108,20 +102,18 @@ WHERE n.nspname = %s AND c.relname = %s AND c.relkind = 'v'
 class PostgresKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
     type_dialect = "postgres"
     case_sensitive = True
-    _enforced = False
 
     def session(self, scope: DatabaseRelationMetadata | None) -> tuple[str, tuple[str, ...]]:
         # A stored view definition names relations as the session's search path
         # sees them (pg_get_viewdef qualifies the rest), so `scope` changes nothing.
-        (database, search_path, version), = self._rows(_SESSION)
-        self._enforced = version >= 180000
+        (database, search_path), = self._rows(_SESSION)
         return database, tuple(search_path)
 
     def relations(self, catalog: str, schema: str, names: Sequence[str]) -> list[FoundRelation]:
         return [
             FoundRelation(
                 database, found_schema, name, DatabaseRelationKind.VIEW if kind == "v" else DatabaseRelationKind.TABLE,
-                facts_hold=not inherited and kind != "f",
+                facts_hold=not inherited,
             )
             for database, found_schema, name, kind, inherited in self._rows(_RELATIONS, (schema.lower(), list(names)))
         ]
@@ -148,12 +140,11 @@ class PostgresKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
         ]
 
     def checks(self, catalog: str, schema: str, tables: Sequence[str]) -> list[tuple[str, str]]:
-        sql = _CHECKS.format(enforced="AND k.conenforced" if self._enforced else "")
-        return [(table, condition) for table, condition in self._rows(sql, (schema, list(tables)))]
+        return [(table, condition) for table, condition in self._rows(_CHECKS, (schema, list(tables)))]
 
     def view_definition(self, relation: DatabaseRelationMetadata) -> str | None:
         rows = self._rows(VIEW, (relation.schema, relation.name))
         return rows[0][0] if rows else None
 
     def _constraints(self, kinds: str) -> str:
-        return _CONSTRAINTS.format(kinds=kinds, enforced="AND k.conenforced" if self._enforced else "")
+        return _CONSTRAINTS.format(kinds=kinds)

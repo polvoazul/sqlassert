@@ -36,7 +36,7 @@ the proof that would have pinned it, which failed:
   for (a foreign key's orphan check), a `WHERE x IS NULL` on a column proved
   non-null (the `LEFT JOIN ... IS NULL` form of it), an `EXCEPT` whose left
   rows all appear on the right. Whether the key is enforced is not asked:
-  sqlassert trusts every key the SQL states.
+  sqlassert trusts every declared constraint (ADR 0012).
 - A CASE (or IF) whose results have different declared types: the engine
   casts them to a common type, and the cast may lose what told values apart
   (`'01'` and `'1'` both become 1). Integer types only widen. A result whose

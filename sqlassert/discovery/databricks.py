@@ -2,13 +2,11 @@
 
 Unity Catalog's `information_schema` has every standard view this reads, so
 only the session query and the parameter style (`?`) differ. Databricks has
-no unique indexes. Primary and
-foreign keys are informational: they hold only under
-`trust_unenforced_keys` (`dialects.py`); the `RELY` a constraint may carry is
-not read. Names qualified by another catalog are not looked up.
+no unique indexes. Its primary and foreign keys are informational, yet
+trusted like every declared constraint (ADR 0012). Names qualified by
+another catalog are not looked up.
 
-A Delta table checks its CHECK constraints on every write, and on the rows
-already there when one is added. Unity Catalog's `CHECK_CONSTRAINTS` view
+Unity Catalog's `CHECK_CONSTRAINTS` view
 is empty (reserved), so they are read from each table's properties, where
 Delta keeps each as `delta.constraints.<name>`. Unprobed: written from the
 Databricks documentation, not run against a workspace.

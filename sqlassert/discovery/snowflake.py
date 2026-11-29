@@ -4,8 +4,8 @@ Over `snowflake-connector-python` (`%s` parameters). Snowflake's
 `INFORMATION_SCHEMA` has `TABLE_CONSTRAINTS` and `REFERENTIAL_CONSTRAINTS`
 but no `KEY_COLUMN_USAGE`, so a constraint's columns come from `SHOW PRIMARY
 KEYS`, `SHOW UNIQUE KEYS` and `SHOW IMPORTED KEYS` instead. Keys are not
-enforced: they hold only under `trust_unenforced_keys` (`dialects.py`); the
-`rely` column those commands return is not read. `VIEWS.VIEW_DEFINITION` is
+enforced, yet trusted like every declared constraint (ADR 0012).
+`VIEWS.VIEW_DEFINITION` is
 the whole `CREATE VIEW`, and names inside it resolve in the view's own
 database and schema. Names qualified by another database are not looked up.
 Snowflake has no unique indexes: a hybrid table's indexes are not unique, and

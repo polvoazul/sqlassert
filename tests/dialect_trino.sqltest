@@ -7,8 +7,8 @@
 -- `xs` is. A sum or avg of non-null values is non-null (overflow raises).
 -- VARCHAR compares by code point: Trino has no collations. A TIMESTAMP WITH
 -- TIME ZONE keeps its zone, so equal instants differ as text. Trino has no key
--- constraints (its CREATE TABLE rejects them), so a key written in Trino SQL
--- is unenforced; NOT NULL is enforced.
+-- constraints (its CREATE TABLE rejects them): a key written in Trino SQL
+-- describes a table another engine holds, and is Knowledge (ADR 0012).
 
 -- dialect: trino
 CREATE TABLE t (
@@ -80,23 +80,14 @@ SELECT id FROM t WHERE CAST(ts AS DATE) = DATE '2024-01-01' /**ASSERT NOT NULL(i
 -- case: comparing_the_zoned_timestamp_itself_does_not_warn
 SELECT id FROM t WHERE ts > TIMESTAMP '2024-01-01 00:00:00 UTC' /**ASSERT NOT NULL(id)**/  --~ PROVED
 
--- case: a_primary_key_is_not_knowledge
--- trust_unenforced_keys: false
-CREATE TABLE k (id INTEGER PRIMARY KEY);
---~ unenforced-constraint "trino does not enforce it"
-SELECT id FROM k /**ASSERT UNIQUE(id)**/  --~ UNKNOWN
-
--- case: a_foreign_key_is_not_knowledge
--- trust_unenforced_keys: false
-CREATE TABLE k (id INTEGER NOT NULL);
-CREATE TABLE o (id INTEGER NOT NULL, k_id INTEGER, FOREIGN KEY (k_id) REFERENCES k (id));
---~ unenforced-constraint "foreign key ('k_id')"
-SELECT k_id FROM o /**ASSERT FOREIGN KEY(k_id) REFERENCES k(id)**/  --~ UNKNOWN
-
--- case: a_primary_key_is_trusted_by_default
--- A Property Declaration (`trust_unenforced_keys` is on by default), never Knowledge.
+-- case: a_primary_key_is_knowledge
 CREATE TABLE k (id INTEGER PRIMARY KEY);
 SELECT id FROM k /**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- case: a_foreign_key_is_knowledge
+CREATE TABLE k (id INTEGER PRIMARY KEY);
+CREATE TABLE o (id INTEGER NOT NULL, k_id INTEGER, FOREIGN KEY (k_id) REFERENCES k (id));
+SELECT k_id FROM o /**ASSERT FOREIGN KEY(k_id) REFERENCES k(id)**/  --~ PROVED
 
 -- case: not_null_is_enforced
 SELECT n FROM t /**ASSERT NOT NULL(n)**/  --~ PROVED

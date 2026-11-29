@@ -56,28 +56,13 @@ SELECT /**ASSERT EXHAUSTIVE**/ CASE e WHEN 'a' THEN 1 WHEN 'b' THEN 2 END AS v F
 -- 'A' matches the member 'a'.
 SELECT e FROM t WHERE e = 'A' /**ASSERT ENUM(e IN ('a'))**/  --~ UNKNOWN
 
--- case: a_column_level_references_is_ignored
--- trust_unenforced_keys: false
-CREATE TABLE o (id INT PRIMARY KEY, t_id INT REFERENCES t (id));
---~ unenforced-constraint "column-level REFERENCES"
-SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ UNKNOWN
-
--- case: a_table_level_foreign_key_is_enforced
-CREATE TABLE o (id INT PRIMARY KEY, t_id INT, FOREIGN KEY (t_id) REFERENCES t (id)) ENGINE=InnoDB;
-SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ PROVED
-
--- case: a_foreign_key_of_a_table_naming_no_engine_is_unknown
--- default_storage_engine decides, and may be MyISAM.
--- trust_unenforced_keys: false
-CREATE TABLE o (id INT PRIMARY KEY, t_id INT, FOREIGN KEY (t_id) REFERENCES t (id));
---~ unenforced-constraint "names no ENGINE" "ENGINE=InnoDB"
-SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ UNKNOWN
-
--- case: a_myisam_table_ignores_foreign_keys
--- trust_unenforced_keys: false
-CREATE TABLE o (id INT PRIMARY KEY, t_id INT, FOREIGN KEY (t_id) REFERENCES t (id)) ENGINE=MyISAM;
---~ unenforced-constraint "ENGINE=myisam"
-SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ UNKNOWN
+-- case: a_foreign_key_is_knowledge_whatever_the_engine
+-- MyISAM ignores foreign keys, as MySQL ignores a column-level REFERENCES:
+-- trusted all the same (ADR 0012).
+CREATE TABLE o (id INT PRIMARY KEY, t_id INT REFERENCES t (id), u_id INT, FOREIGN KEY (u_id) REFERENCES t (id)) ENGINE=MyISAM;
+SELECT t_id, u_id FROM o
+/**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ PROVED
+/**ASSERT FOREIGN KEY(u_id) REFERENCES t(id)**/  --~ PROVED
 
 -- case: a_primary_key_is_unique_and_non_null
 SELECT id FROM t /**ASSERT NOT NULL UNIQUE(id)**/  --~ PROVED

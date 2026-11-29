@@ -8,13 +8,9 @@ Over any DB-API connection (PyMySQL, mysqlclient, mysql-connector). Overrides:
   like a key over `a`; an index with one is skipped. A prefix index is unique
   on the prefix, so on the column too;
 - foreign keys: `KEY_COLUMN_USAGE`'s `REFERENCED_*` columns, since every
-  primary key is named `PRIMARY`, which the standard join cannot tell apart.
-  Only engines that enforce foreign keys (InnoDB, NDB) keep them in the
-  catalog. `foreign_key_checks = 0` lets a session load rows that violate
-  one, which no catalog records;
-- checks: `CHECK_CONSTRAINTS`, joined to `TABLE_CONSTRAINTS` for the table
-  and `ENFORCED = 'YES'` (a NOT ENFORCED CHECK is never checked; an enforced
-  one added by ALTER TABLE checks the rows already there).
+  primary key is named `PRIMARY`, which the standard join cannot tell apart;
+- checks: `CHECK_CONSTRAINTS`, joined to `TABLE_CONSTRAINTS` for the table,
+  NOT ENFORCED ones too: a declared constraint is trusted (ADR 0012).
 
 MySQL has one catalog, which `information_schema` names `def`. A stored view
 definition qualifies every table it reads; an unqualified name in the Program
@@ -79,7 +75,7 @@ class MySQLKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
             "SELECT t.TABLE_NAME, c.CHECK_CLAUSE FROM information_schema.TABLE_CONSTRAINTS t "
             "JOIN information_schema.CHECK_CONSTRAINTS c "
             "ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME "
-            f"WHERE t.CONSTRAINT_TYPE = 'CHECK' AND t.ENFORCED = 'YES' AND t.TABLE_SCHEMA = %s AND t.TABLE_NAME IN ({placeholders(tables)}) "
+            f"WHERE t.CONSTRAINT_TYPE = 'CHECK' AND t.TABLE_SCHEMA = %s AND t.TABLE_NAME IN ({placeholders(tables)}) "
             "ORDER BY t.TABLE_NAME, t.CONSTRAINT_NAME"
         )
         return [(table, _unescaped(clause)) for table, clause in self._rows(sql, (schema, *tables))]

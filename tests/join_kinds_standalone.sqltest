@@ -8,10 +8,8 @@
 -- left row whole and output no right row: no cardinality marker applies to them.
 
 -- case: an_unknown_join_kind_is_opaque_and_its_marker_unanalyzed
--- trust_unenforced_keys: false
 -- dialect: clickhouse
 CREATE TABLE t (id INTEGER PRIMARY KEY, arr INTEGER[]);
---~ unenforced-constraint "clickhouse does not enforce it"
 SELECT t.id FROM t /**ASSERT MANY TO ONE**/ ARRAY JOIN arr
 --~ unanalyzed-assertion
 /**ASSERT NOT NULL(id)**/  --~ UNKNOWN

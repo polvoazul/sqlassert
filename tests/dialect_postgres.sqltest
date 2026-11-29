@@ -53,29 +53,22 @@ SELECT d, CAST(d AS TEXT) AS x FROM p /**ASSERT DETERMINES(d -> x)**/  --~ PROVE
 SELECT w FROM c WHERE w IN ('a', 'b') AND w = 'B' /**ASSERT ENUM(w IN ('a'))**/  --~ PROVED
 --~ always-null-column "'w' is always NULL"
 
--- case: a_foreign_key_added_not_valid_is_not_knowledge
--- trust_unenforced_keys: false
-CREATE TABLE o (id INTEGER PRIMARY KEY, t_id INTEGER);
-ALTER TABLE o ADD CONSTRAINT fk FOREIGN KEY (t_id) REFERENCES t (id) NOT VALID;
---~ unenforced-constraint "NOT VALID"
-SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ UNKNOWN
-
--- case: a_foreign_key_added_valid_is_knowledge
+-- case: a_foreign_key_added_by_alter_table_is_knowledge
 CREATE TABLE o (id INTEGER PRIMARY KEY, t_id INTEGER);
 ALTER TABLE o ADD CONSTRAINT fk FOREIGN KEY (t_id) REFERENCES t (id);
 SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ PROVED
 
--- case: a_foreign_key_not_enforced_is_not_knowledge
--- trust_unenforced_keys: false
-CREATE TABLE o (id INTEGER PRIMARY KEY, t_id INTEGER REFERENCES t (id) NOT ENFORCED);
---~ unenforced-constraint "NOT ENFORCED"
-SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ UNKNOWN
-
--- case: a_deferrable_foreign_key_is_not_knowledge
--- trust_unenforced_keys: false
-CREATE TABLE o (id INTEGER PRIMARY KEY, t_id INTEGER, FOREIGN KEY (t_id) REFERENCES t (id) DEFERRABLE INITIALLY DEFERRED);
---~ unenforced-constraint "DEFERRABLE"
-SELECT t_id FROM o /**ASSERT FOREIGN KEY(t_id) REFERENCES t(id)**/  --~ UNKNOWN
+-- case: a_foreign_key_is_knowledge_not_valid_not_enforced_or_deferrable
+-- Trusted as declared (ADR 0012).
+CREATE TABLE o (
+    id INTEGER PRIMARY KEY, a INTEGER REFERENCES t (id) NOT ENFORCED, b INTEGER, c INTEGER,
+    FOREIGN KEY (b) REFERENCES t (id) DEFERRABLE INITIALLY DEFERRED
+);
+ALTER TABLE o ADD CONSTRAINT fk FOREIGN KEY (c) REFERENCES t (id) NOT VALID;
+SELECT a, b, c FROM o
+/**ASSERT FOREIGN KEY(a) REFERENCES t(id)**/  --~ PROVED
+/**ASSERT FOREIGN KEY(b) REFERENCES t(id)**/  --~ PROVED
+/**ASSERT FOREIGN KEY(c) REFERENCES t(id)**/  --~ PROVED
 
 -- case: a_timestamptz_is_compared_by_identity
 -- It holds an instant only, written in the session's zone.

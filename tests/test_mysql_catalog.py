@@ -13,7 +13,7 @@ from sqlassert.discovery.mysql import MySQLKnowledgeFetcher
 
 # CREATE TABLE customers (id INT PRIMARY KEY, email VARCHAR(50) NOT NULL UNIQUE,
 #     status ENUM('new', 'paid') NOT NULL, code VARCHAR(10) COLLATE utf8mb4_0900_bin,
-#     tier VARCHAR(5) CHECK (tier IN ('gold', 'it''s')), CHECK (id > 0), CHECK (tier = 'x') NOT ENFORCED,
+#     tier VARCHAR(5) CHECK (tier IN ('gold', 'it''s')), CHECK (id > 0),
 #     UNIQUE KEY lower_email ((lower(email))), UNIQUE KEY lower_code (code, (lower(email))));
 # CREATE UNIQUE INDEX email_again ON customers (email);
 # CREATE TABLE orders (id INT PRIMARY KEY, customer_id INT NOT NULL,
@@ -45,7 +45,7 @@ ANSWERS: dict[str, list[tuple[Any, ...]]] = {
     "SELECT TABLE_NAME, CONSTRAINT_NAME": [
         ("orders", "orders_ibfk_1", "customer_id", "def", "shop", "customers", "id"),
     ],
-    # The enforced ones only, each quote and backslash escaped once more (as MySQL 8.4 returns them).
+    # Each quote and backslash escaped once more (as MySQL 8.4 returns them).
     "SELECT t.TABLE_NAME, c.CHECK_CLAUSE": [
         ("customers", r"(`tier` in (_utf8mb4\'gold\',_utf8mb4\'it\\\'s\'))"), ("customers", "(`id` > 0)"),
     ],
@@ -136,7 +136,7 @@ def test_an_enum_from_the_catalog_holds_only_its_members():
     assert outcome("'new'") is Outcome.UNKNOWN
 
 
-def test_enforced_checks_are_read_unescaped_and_prove_as_in_the_sql():
+def test_checks_are_read_unescaped_and_prove_as_in_the_sql():
     customers = MySQLKnowledgeFetcher(_Connection()).fetch_relation_metadata(("customers",))["customers"]
     assert customers.checks == ("(`tier` in (_utf8mb4'gold',_utf8mb4'it\\'s'))", "(`id` > 0)")
 

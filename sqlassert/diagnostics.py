@@ -52,7 +52,6 @@ UNANALYZED_ASSERTION = "unanalyzed-assertion"
 UNATTACHED_MARKER = "unattached-marker"
 UNBOUND_FOREIGN_KEY = "unbound-foreign-key"
 UNDECLARED_TABLE = "undeclared-table"
-UNENFORCED_CONSTRAINT = "unenforced-constraint"
 UNKNOWN_ASSERTED_COLUMN = "unknown-asserted-column"
 UNKNOWN_FUNCTION = "unknown-function"
 UNRESOLVED_ASSERTED_COLUMN = "unresolved-asserted-column"
@@ -73,9 +72,7 @@ class Diagnostic:
 
 
 # Warnings about the SQL itself, which no connection answers: `analyze_database` keeps them.
-# An unenforced constraint among them is one a CREATE TABLE declares, the
-# Program's own or the declaration of a catalog table (its CHECKs).
 SQL_WARNINGS = frozenset({
-    ALWAYS_NULL_COLUMN, AMBIGUOUS_DUPLICATE_COLUMN, COMPOSITE_COMPARISON, IGNORED_CHECK_CONSTRAINT, UNENFORCED_CONSTRAINT, UNKNOWN_FUNCTION,
+    ALWAYS_NULL_COLUMN, AMBIGUOUS_DUPLICATE_COLUMN, COMPOSITE_COMPARISON, IGNORED_CHECK_CONSTRAINT, UNKNOWN_FUNCTION,
     ZONED_TIMESTAMP_CAST,
 })
