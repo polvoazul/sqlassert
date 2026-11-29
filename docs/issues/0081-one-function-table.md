@@ -326,13 +326,19 @@ entries, with each cell's provenance status. The audit report gets an
 2. `Call` absorbs `OpaquePureFunction` (target 3), arm by arm. Gate: every
    `.sqltest` unchanged.
 3. The ratchet, the example-parse test, and the typing half of the grid
-   prober as a generator: decide the `UNDECIDED` keywords, runnable engines from the
-   generator, warehouses from docs, filling the `floor`/`ceil`/`round`/
+   prober as a generator: decide the `UNDECIDED` keywords, runnable engines
+   from the generator, warehouses from docs, filling the `floor`/`ceil`/`round`/
    `concat`/`greatest` type gaps. Phases 1-3 deliver the guarantee.
 4. The rest of the grid certifier (reflects, respects) and the provenance
    restructure. Verification, not the guarantee: judged on its own after
    phase 3 lands.
-5. The audit's backlog functions, about 25, in batches: entries.
+5. The audit's backlog functions, about 25, in batches: entries. The
+   vocabulary additions land here, each with the first function that needs
+   it: `on_literal` (`extract`, `str_to_date`), the new `TypeFamily` members
+   (`date + interval`, BYTES, JSON), `VOLATILE` (`now`, `current_date`) and
+   `ONE_TO_ONE` (`to_base64`, `unix_seconds`). Phases 1-4 use only what
+   today's data needs: fixed types, `keep`, `family`, `on_arg`, `common`,
+   `target`.
 6. Generated docs table, audit backlog section, ADR 0012 ("One function
    table", extends ADR 0011; records the per-site CAST Builtin and the
    table as data).
