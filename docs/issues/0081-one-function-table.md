@@ -1,15 +1,15 @@
 # 81. One function table: each function's typing and properties, decided for every dialect
 
-- **State:** open (design settled 2026-11-29, the table's layout still being tuned; phase 1 next)
+- **State:** open (design settled 2026-11-29; phase 1 next)
 - **Priority:** P2: Functions with no result type are the largest source of `unknown-function` warnings in the public dbt audits (699 warnings, 40 functions), and nothing stops a Builtin from being added without a type in any dialect (`floor` today).
 - **Theme:** dialects
 - **Created:** 2026-11-28
 - **Source:** M11 public dbt audits; follows [80](done/0080-builtin-properties-as-functions-and-one-cast-table.md) and [ADR 0011](../adr/0011-builtin-properties-are-functions-of-their-arguments.md)
 
 A large refactoring. Replace the six places that each know part of a
-function with one function table: one row per SQLGlot node, giving its
-properties and its result type in every dialect, as data in a small cell
-language; code only for the vocabulary the cells use. A test makes every
+function with one function table: one entry per SQLGlot node, giving its
+properties and, in a required keyword per dialect, its result type; code
+only for the small vocabulary the entries use. The type checker makes every
 dialect decided explicitly, and probes are generated over a grid of
 argument types.
 
@@ -67,55 +67,96 @@ From `tmp/vendor-facts/analyze/*` (warnings, not distinct calls):
 
 ### 1. A function table, `sqlassert/functions/`
 
-Code is the vocabulary; data is the decisions. Every fact about one
-function is a cell in a matrix; Python holds no per-function entries.
-
-- `functions/table.py`: the matrix, as literal Python data (`# fmt: off`),
-  one row per SQLGlot node (`Anonymous:<name>` for one SQLGlot does not
-  know), one column per dialect, cells written in the cell language below.
-  A Python module rather than TSV, YAML or Markdown: comments sit beside
-  the cells they argue (today's "Tentative, from its docs" notes), import
-  loads it with no package-data plumbing, ty and ruff see it. A `--fix`
-  command realigns the columns.
-- `functions/vocabulary.py`: the property functions (today's `_sum`,
-  `_product`, `_division`, `_cast`, plus `strict`, `strict/checked`,
-  `conservative`, `skips-null`, ...) and the typing forms. Property
-  functions stay code: they read literals (`* 2`) and the cast table.
-- `functions/load.py`: parses one dialect's column into Builtins, cached per
-  dialect (`@cache`): only the dialect being analyzed is ever parsed. About
-  2 ms per dialect (a cell 0.3 µs, a type name through
-  `exp.DataType.build` 15 µs; `import sqlglot` is 224 ms), and cheaper than
-  today, which builds a type name at every lowered call site.
-- The Markdown function × dialect table (docs site) is generated from the
-  matrix, never edited.
-
-A row: the node, its signatures (argument keys and arity, `*` for a list),
-its properties, an example call, then one cell per dialect:
+Code is the vocabulary; entries are the decisions. One `Function` entry per
+SQLGlot node (`Anonymous:<name>` for one SQLGlot does not know), one
+keyword per dialect, one line each:
 
 ```python
-# fmt: off
-DIALECTS = ("duckdb", "postgres", "mysql", "bigquery", ...)
-ROWS = (
-    # node    args            properties        example        duckdb     postgres                   mysql  bigquery
-    ("Floor", "this",         "strict/checked", "floor(1.5)",  "=0",      "int:DOUBLE PRECISION ~0", "~0",  "int:FLOAT64 ~0", ...),
-    ("Lower", "this",         "strict",         "lower('A')",  "VARCHAR", "TEXT",                    "x",   "=0", ...),
-    ("Concat", "expressions*", "per-dialect",   "concat('a')", "VARCHAR;skips-null", "TEXT;skips-null", "?;strict", "=0;strict", ...),
-)
+Function(exp.Floor, STRICT_CHECKED, signatures=[("this",)], example="floor(1.5)",
+    duckdb=keep(0),
+    postgres=on_arg(0, {INT: "DOUBLE PRECISION"}, otherwise=family(0)),
+    mysql=family(0),
+    bigquery=on_arg(0, {INT: "FLOAT64"}, otherwise=family(0)),
+    sqlite=unmodelled(Reason.STORAGE_CLASS),
+    ...)
 ```
 
-The cell language (typing, then optionally `;` and a property function):
+- **Every dialect is a required keyword.** A missing one is a ty error
+  (and a `TypeError` at import), so completeness is checked by the type
+  checker before any test runs. No defaults, no complement sets
+  (`ALL - {...}`), no inheritance: a new dialect is a new required keyword,
+  an error in every entry until each is decided. Names, not positions: no
+  cell can land in the wrong dialect's column.
+- **The typing primitives name every argument index; no hidden defaults.**
+  The vocabulary is these primitives only:
 
-| Cell | Meaning |
-|---|---|
-| `FLOAT64` | a fixed type, in the dialect's spelling (as its type function names it) |
-| `=0` | argument 0's type, parameters kept (`abs`, `upper`) |
-| `~0` | argument 0's family, parameters dropped |
-| `int:FLOAT64 ~0` | by the argument's family, with a fallback |
-| `promoted`, `common`, `target` | arithmetic; NULLIF, greatest, least, CASE; CAST |
-| `-` | absent: no SQL in the dialect parses to the node |
-| `?` | undecided (target 5) |
-| `x` | unmodelled: exists, not modelled, with a reason |
+  | Typing | Meaning |
+  |---|---|
+  | `"FLOAT64"` | a fixed type, in the dialect's spelling (as its type function names it): the only strings |
+  | `keep(i)` | exactly argument i's type, parameters included (`abs`, `upper`) |
+  | `family(i)` | argument i's base type with its parameters dropped: `DECIMAL(10,2)` gives `DECIMAL`, `BIGINT` stays `BIGINT` (a `ValueTyping` needs a type name, and an integer's width matters to `_widest_integer`), never "some integer" |
+  | `on_arg(i, {INT: ..., DECIMAL: ...}, otherwise=...)` | branch on argument i's family; each value a typing or a type name, so branches nest (`date + integer` and `date + interval` in Postgres); `otherwise` a required keyword (no `ANY`/`ELSE`/`_` key), so a missing fallback is a ty error |
+  | `on_literal(key, {"epoch": ..., ...}, otherwise=...)` | branch on a literal argument's value, or SQLGlot's `unit`: `extract(epoch FROM ts)` is a DOUBLE PRECISION in Postgres, `extract(year ...)` a NUMERIC; MySQL's `str_to_date` by its format; ClickHouse's `date_trunc` by its unit |
+  | `common(i, j, ...)` | the type the arguments share, the widest among integers, a string literal taking its neighbour's type (today's `_common_typing`) |
+  | `target` | a CAST's target |
+  | `ABSENT` | no SQL in the dialect parses to the node |
+  | `UNDECIDED` | not yet decided (target 5) |
+  | `unmodelled(Reason.X)` | exists, not modelled, or no type in one branch; the `Reason` enum's value is the text the docs and explanations show |
 
+  Family keys (`INT`, `DECIMAL`, `TEXT`, ...) are `ir.TypeFamily` values,
+  checked by ty. `TypeFamily` grows interval, bytes, json, array, struct
+  and geography so `on_arg` can branch on them (Postgres's
+  `date + interval`, BigQuery's `md5` of BYTES); the cast table simply has
+  no entries for them. A composite result (`split(s, ',')` is an
+  `ARRAY<STRING>`, `xs[1]` an element, `json_extract_array`) is
+  `unmodelled`: `ValueTyping` has no composite types; an `element(i)`
+  primitive may come later.
+- **Shorthands are constants at the top of the file**, built from the
+  primitives, never new primitives. Arithmetic is one:
+
+  ```python
+  PROMOTED = on_arg(0, {
+      FLOAT: family(0),
+      DECIMAL: on_arg(1, {FLOAT: family(1)}, otherwise=family(0)),
+      INT: on_arg(1, {FLOAT: family(1), DECIMAL: family(1), INT: common(0, 1)}, otherwise=unmodelled(Reason.NOT_A_NUMBER)),
+  }, otherwise=unmodelled(Reason.NOT_A_NUMBER))
+  POSTGRES_MATH = on_arg(0, {INT: "DOUBLE PRECISION", FLOAT: "DOUBLE PRECISION"}, otherwise=family(0))  # ln, exp, sqrt, sign
+  ```
+
+  A keyword that uses one names it explicitly, so a shorthand is no
+  inheritance; changing it changes every use, which is its point. One
+  holding a type name is spelled for one dialect and named for it.
+- **Purity is decided per entry.** An entry marked `VOLATILE` (`now()`,
+  `current_date`, `current_timestamp`, `random()`) has a type but is no
+  function of its arguments: it lowers to an `OpaqueExpression` carrying
+  the type (which already has a `typing` field), never to a `Call`.
+- **One file, vocabulary first.** `functions/table.py` opens with a section
+  defining the primitives (`keep`, `family`, `on_arg`, `on_literal`,
+  `common`, `unmodelled`, `Reason`, the property functions), each with a
+  plain docstring, then the shorthand constants, then the entries grouped
+  by domain (arithmetic, text, datetime, json, hash, cast). Comments sit
+  beside the line they argue (today's "Tentative, from its docs" notes).
+- **Property functions stay code**: today's `_sum`, `_product`,
+  `_division`, `_cast`, plus `STRICT`, `STRICT_CHECKED`, `CONSERVATIVE`,
+  `SKIPS_NULL`, `ONE_TO_ONE` (one-to-one in its one argument, so it keeps
+  keys: `to_base64`, `unix_seconds`, `timestamp(date)`), ...; they read
+  literals (`* 2`) and the cast table.
+- **Properties: one property function per entry**, reading
+  `DialectSemantics` flags (`checked_arithmetic`, `casts_raise`,
+  `empty_string_is_null`) as today. An entry whose properties differ by
+  dialect beyond the flags (the ~6 of `concat`, `concat_ws`, `||`,
+  `greatest`, `least`, `[]`) gives `PER_DIALECT` instead, and then each
+  dialect's keyword pairs its typing with a property function
+  (`postgres=("TEXT", SKIPS_NULL)`); ty and the loader enforce the pair in
+  every keyword, so no dialect inherits a property silently.
+- **Loading** builds one dialect's Builtins from the entries, cached per
+  dialect (`@cache`): only the dialect being analyzed is resolved. Type
+  names go through `exp.DataType.build` once per dialect (15 µs each; about
+  2 ms per dialect; `import sqlglot` is 224 ms), cheaper than today, which
+  builds a type name at every lowered call site. Building every entry's
+  objects at import is about a millisecond.
+- **The Markdown function × dialect table** (docs site) is generated from
+  the entries, never edited.
 - **Keyed by node, not by a name of our own.** SQLGlot already turns each
   dialect's spelling into a node; a name of our own depends on the dialect
   (`sha256` is `SHA2` in DuckDB, `SHA2Digest` in Postgres; Redshift's
@@ -125,35 +166,26 @@ The cell language (typing, then optionally `;` and a property function):
   `StrToDate`'s argument order is already normalized, and `Date(ts)` and
   `Date(y, m, d)` differ in arity. The node's display name is a label only.
 - **The example** is a call in DuckDB spelling (today's
-  `_RESULT_TYPE_CALLS`). A test parses it in every dialect whose cell is
-  not `-` and checks it is the row's node: a SQLGlot upgrade that moves a
+  `_RESULT_TYPE_CALLS`). A test parses it in every dialect not `ABSENT`
+  and checks it is the entry's node: a SQLGlot upgrade that moves a
   function out of `Anonymous`, or into another node, fails there. It is
   also the certifier's starting call.
-- **Properties: one property function per row**, reading `DialectSemantics`
-  flags (`checked_arithmetic`, `casts_raise`, `empty_string_is_null`) as
-  today. A row whose properties differ by dialect beyond the flags (the
-  ~6 of `concat`, `concat_ws`, `||`, `greatest`, `least`, `[]`) says
-  `per-dialect`, and then every one of its cells must carry `;property`:
-  the loader enforces it, so no dialect inherits a property silently.
-- **Typing: every dialect decided in its own cell.** No default, no
-  complement sets (`ALL - {...}`), no inheritance: a new dialect is a new
-  column, every cell of it to fill.
-- `~` drops parameters (precision, scale, length) because
+- `family` drops parameters (precision, scale, length) because
   `floor(DECIMAL(10,2))` is not `DECIMAL(10,2)` (DuckDB's scale changes;
   Postgres gives an unscaled `numeric`), and the cast table reads scale.
-  `=` keeps them wherever we believe the function keeps its argument's
+  `keep` keeps them wherever we believe the function keeps its argument's
   type, in every dialect alike, tentative or probed (AGENTS.md, "Tentative
   dialect facts are true"); the grid prober checks the full type name,
   parameters included.
-- **Load-time validation**, for every dialect in a test and for the one in
-  use at load: every node exists in `sqlglot.exp`; every cell parses; every
-  type name builds with SQLGlot for its dialect and has a family; every
-  argument index is in range; each row has exactly one cell per dialect, and
-  the dialects are exactly `MODELLED_DIALECTS`. That gives back most of
-  what typed Python would catch.
-- A function the vocabulary cannot say is `x`, or the vocabulary grows a
-  word (`scale_from(1)` for `round(numeric, k)`): the vocabulary is the one
-  place the table extends.
+- **Validation** at load, for the dialect in use, and in a test for all:
+  every type name builds with SQLGlot for its dialect and has a family;
+  every argument index is in range of the entry's signatures; the keywords
+  are exactly `MODELLED_DIALECTS`. Shapes and missing keywords are ty's.
+- A function the vocabulary cannot say is `unmodelled`, or the vocabulary
+  grows a word (`scale_from(1)` for `round(numeric, k)`): the vocabulary is
+  the one place the table extends.
+- Size: about 15 lines an entry, about 1,600 for the 109 nodes. The matrix
+  view lives in the generated docs table, not in the source.
 
 ### 2. Typing becomes part of the Builtin
 
@@ -175,7 +207,7 @@ argument is a type"; ADR 0012 says so.
 Every application of a pure function is a `Call`: modelled, or to a
 `conservative()` Builtin (strictness and totality unknown, respects
 equality in identity arguments only, reflects none) named after the
-function. An unmodelled function (`x`) is such a call, untyped, warning
+function. An unmodelled function (`unmodelled(...)`) is such a call, untyped, warning
 `unknown-function`, explained as "sqlassert does not model it". A searched
 CASE or IF is a Builtin with `common` typing over its result positions,
 which is all `OpaquePureFunction.results` said. `OpaquePureFunction` goes.
@@ -196,18 +228,20 @@ precise. The `.sqltest` gate says whether anything is lost.
 ### 4. `DialectSemantics` keeps engine-wide facts only
 
 Out: `result_types`, `argument_result_types`, `hash_functions`, `pipes`,
-`concat`, `concat_ws`, `greatest`, `subscript_strict`; they become cells.
+`concat`, `concat_ws`, `greatest`, `subscript_strict`; they move into entries.
 Kept, read by the property functions: `checked_arithmetic`,
 `checked_division`, `casts`, `text_is_binary`, `empty_string_is_null`,
 literal types.
 
 ### 5. A completeness test and an undecided ratchet: the guarantee
 
-Every row has a cell for every dialect in `_SEMANTICS` (13), checked at
-load. That forces naming, not deciding, so `?` (undecided) is kept apart
-from `x` (looked at, not modelled, with a reason): a test pins the number
-of `?` cells, and the number may only fall. The docs table and the audit
-show them. A new dialect is a column of `?`, filled under the ratchet.
+Every entry names every dialect in `_SEMANTICS` (13), a required keyword
+each, checked by ty and at import. That forces naming, not deciding, so
+`UNDECIDED` is kept apart from `unmodelled(Reason.X)` (looked at, not
+modelled, with a reason): a test pins the number of `UNDECIDED` keywords,
+and the number may only fall. The docs table and the audit show them. A
+new dialect is a new keyword, `UNDECIDED` in every entry, filled under the
+ratchet.
 
 ### 6. Probes generated over a type grid
 
@@ -228,10 +262,12 @@ For each function, dialect and argument family:
   set (as the cast probes do now);
 - respects: over values of x that compare equal, `count(distinct f(x)) = 1`.
 
-The typing probe doubles as a generator (phase 3): over the grid it
-proposes each runnable engine's cell (DuckDB, SQLite, Postgres, MySQL,
-Trino, Spark), so only the warehouses without one are decided by hand,
-from their docs. A cell from docs claims as much as a probed one: CI
+Every typing is hand-kept in its entry, and the probes test it; an AI
+agent maintains the entries. The typing probe doubles as a generator
+(phase 3): over the grid it proposes edits to each runnable engine's
+keyword (DuckDB, SQLite, Postgres, MySQL, Trino, Spark), never a generated
+file the entries read, so the warehouses' keywords alone come from their
+docs only. A typing from docs claims as much as a probed one: CI
 probes for every dialect will catch a wrong fact, and the design relies on
 them now (AGENTS.md, "Tentative dialect facts are true").
 
@@ -246,7 +282,7 @@ the warehouses are tentative until their CI probes exist.
 ### 7. Generated docs and an audit backlog
 
 The function × dialect Markdown table on the docs site, generated from the
-matrix, with each cell's provenance status. The audit report gets an
+entries, with each cell's provenance status. The audit report gets an
 "unknown functions by count" section that orders what to add next.
 
 ## Edge cases
@@ -254,16 +290,17 @@ matrix, with each cell's provenance status. The audit report gets an
 - One SQLGlot node, different functions: `StrToDate` is BigQuery's
   `parse_date(fmt, s)` and Postgres's `to_date(s, fmt)`; `Date` is both
   `date(ts)` and `date(y, m, d)`. Signatures match on keys and arity.
-- One function, different nodes per dialect (`sha256`, `datediff`): a row
-  per node, `-` where the dialect parses the function to the other.
+- One function, different nodes per dialect (`sha256`, `datediff`): an
+  entry per node, `ABSENT` where the dialect parses the function to the
+  other.
 - Parameterized result types: `round(numeric, k)` has scale k; `concat` of
   `varchar(n)` has no claimed length, `DECIMAL + DECIMAL` no claimed
   precision. A typing returns a family with unknown parameters, never a
-  guess (`~`).
+  guess (`family`).
 - A result type finer than the family: ClickHouse's `abs(Int32)` is a
-  `UInt32`. A family map cannot say it, so the cell is `x`.
+  `UInt32`. `on_arg` branches on families only, so it is `unmodelled` there.
 - A dialect whose properties a flag does not capture (Trino's `concat`,
-  whose ARRAY overload is NULL for a NULL array): its `;property` states
+  whose ARRAY overload is NULL for a NULL array): its keyword's property states
   what we believe the engine does, never inherited. `conservative` only
   where the engine's behaviour truly varies by argument and the node does
   not tell which (both overloads parse alike), not for a fact merely
@@ -278,24 +315,24 @@ matrix, with each cell's provenance status. The audit report gets an
 
 ## Phases
 
-1. Vocabulary, loader and matrix, made mechanically: a one-off script
-   writes the matrix from today's data (`result_types` to fixed types,
-   `argument_result_types` to `=`/family maps, the Builtins' properties to
-   property functions, everything else `?`). A throwaway test checks old
-   and new code give the same typing for every node, dialect and sample
-   argument family; then the old fields, `ArgumentTyping` and
+1. Vocabulary, loader and entries, made mechanically: a one-off script
+   writes the entries from today's data (`result_types` to fixed types,
+   `argument_result_types` to `keep`/`on_arg`, the Builtins' properties to
+   property functions, everything else `UNDECIDED`). A throwaway test
+   checks old and new code give the same typing for every node, dialect and
+   sample argument family; then the old fields, `ArgumentTyping` and
    `OpaquePureFunction` typing go (no shims). Gate: every `.sqltest`
    unchanged.
 2. `Call` absorbs `OpaquePureFunction` (target 3), arm by arm. Gate: every
    `.sqltest` unchanged.
 3. The ratchet, the example-parse test, and the typing half of the grid
-   prober as a generator: decide the `?` cells, runnable engines from the
+   prober as a generator: decide the `UNDECIDED` keywords, runnable engines from the
    generator, warehouses from docs, filling the `floor`/`ceil`/`round`/
    `concat`/`greatest` type gaps. Phases 1-3 deliver the guarantee.
 4. The rest of the grid certifier (reflects, respects) and the provenance
    restructure. Verification, not the guarantee: judged on its own after
    phase 3 lands.
-5. The audit's backlog functions, about 25, in batches: rows.
+5. The audit's backlog functions, about 25, in batches: entries.
 6. Generated docs table, audit backlog section, ADR 0012 ("One function
    table", extends ADR 0011; records the per-site CAST Builtin and the
    table as data).
@@ -315,46 +352,60 @@ dominate), phase 4 about 2, phase 5 about 1, phase 6 half a day.
 | `rules/` (arithmetic and NULLIF typing, typed_by, opaque arms) | | −90 |
 | `scripts/certify_dialects.py` shapes and result-type probes (phase 4) | about 350 of 1,161 | −350 |
 | Removed | | about −1,120 |
-| `functions/` vocabulary, cell parser, loader, validation | | +350 |
-| `functions/table.py`: 109 rows × 13 cells, with comments | | +200-300 |
-| Ratchet, example-parse tests, docs generator, `--fix` | | +180 |
+| Vocabulary, loader, validation | | +270 |
+| Entries: 109 nodes × 13 dialect keywords, one line each | | about +1,600 |
+| Ratchet, example-parse tests, docs generator | | +160 |
 | Grid prober, generator and type fixtures (phases 3-4) | | +330 |
-| Added | | about +1,060-1,160 |
-| Net, refactor only | | about 0 |
-| Phase 5: ~25 functions (rows) | | +25-50 |
+| Added | | about +2,360 |
+| Net, refactor only | | about +1,240 |
+| Phase 5: ~25 functions (entries) | | about +375 |
 | Phase 5: `.sqltest` cases | | +400-500 |
 | `docs/dialect-provenance.json` (generated) | 1,413 function-fact lines | likely −500 to −800 |
 
-As data, the 1,400 decisions cost about as much as the code they replace;
-written as Python entries they were +700-900.
+The growth is the 1,400 decisions, one line each: today most of them are
+missing, not made. A one-line-per-dialect entry costs lines (a matrix of
+cells was about +250) and buys names over positions, a type-checked
+vocabulary and no cell parser.
 
 ## Decisions (2026-11-29)
 
 - Keyed by SQLGlot node, with signatures on keys and arity; the name is a
-  label. An example per row, checked to parse to the node (target 1).
+  label. An example per entry, checked to parse to the node (target 1).
 - No `follows_standard`, defaults or complement sets: every dialect is a
-  cell; properties are one property function per row reading
-  `DialectSemantics`, or `per-dialect` with a property in every cell
+  required keyword; properties are one property function per entry reading
+  `DialectSemantics`, or `PER_DIALECT` with a property in every keyword
   (target 1).
-- The table is data: a Python matrix of cells in a small language, the
-  vocabulary in code, parsed per dialect on first use; the Markdown is
-  generated (target 1).
-- `~` (family, parameters dropped) and `=` (type, parameters kept) replace
-  `same_as`.
+- Layout: function-major Python, one `Function` per node, one line per
+  dialect keyword, every keyword required (a missing one is a ty error).
+  It supersedes the matrix of string cells and its cell language: no cell
+  parser. The file opens with the vocabulary, each word with a docstring;
+  the Markdown table is generated (target 1).
+- Typing primitives with every argument index explicit: `keep(i)`,
+  `family(i)` (base type, parameters dropped), `on_arg(i, {FAMILY: ...},
+  otherwise=...)` with `otherwise` required and nesting, `on_literal`,
+  `common`, `target`, a plain string for a fixed type, `ABSENT`,
+  `UNDECIDED`, `unmodelled(Reason.X)`. They replace `same_as` and
+  `by_family`. Shorthands (`PROMOTED`, `POSTGRES_MATH`) are constants at the
+  top of the file built from them, never primitives (target 1).
+- `TypeFamily` grows interval, bytes, json, array, struct and geography;
+  composite results stay `unmodelled`. `VOLATILE` entries lower to a typed
+  `OpaqueExpression`. `ONE_TO_ONE` joins the property functions (target 1).
 - `Call` absorbs `OpaquePureFunction`; purity is the `Call` /
   `OpaqueExpression` split, not a flag (target 3).
 - CAST's target is captured in a per-site Builtin, not an argument of kind
   type (target 2).
-- `?` (undecided) apart from `x` (unmodelled), under a ratchet (target 5).
+- `UNDECIDED` apart from `unmodelled`, under a ratchet (target 5).
 - Phase 1 is mechanical and checked against the old code; the typing probe
   is a generator in phase 3.
 - Provenance: one record per function × dialect, status the weakest over
   its claimed families, the families listed (target 6).
 - Value fixtures in the certifier, keyed by `ir.TypeFamily` (target 6).
+- Every typing is hand-kept in its entry, runnable engines included; no
+  generated probe lockfile. The probes test the hand-kept entries, and an
+  AI agent maintains them, the phase 3 generator proposing edits to the
+  entries rather than writing a file of its own (target 6).
 - Named "function table", not "catalog".
 
 ## Open questions
 
-- The matrix's layout (target 1) is still being tuned: row width (13
-  dialect columns plus four), where an `x` cell's reason
-  lives so the docs generator can read it.
+None.
