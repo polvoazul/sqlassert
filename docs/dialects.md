@@ -382,8 +382,8 @@ certified by `scripts/certify_dialects.py`.
   `result_type(Node,ARGTYPE)=TYPE`, or `result_type(Node,*)==` where it keeps
   any argument type) has the type the dialect gives for that argument's
   family, and stays untyped for an argument of a family not listed or of
-  unknown type (an INTERVAL, a BLOB or a BIGNUMERIC has no family yet, so
-  `date_trunc` of an INTERVAL and `repeat` of a BLOB are untyped). A function
+  unknown type (a BIGNUMERIC or a MAP has no family, so
+  it is untyped there). A function
   SQLGlot does not know is keyed `Anonymous:<name>`. DuckDB's are certified on the engine, probed over every
   argument type it accepts; every other dialect's are tentative
   (`docs/dialect-provenance.json`: probed by hand on Postgres 18.6, MySQL 8.4,
@@ -739,18 +739,24 @@ turns each dialect's spelling into a node. An entry gives
 
 - its property function (`STRICT`, `STRICT_CHECKED`, `SUM`, `CAST`, `CONSERVATIVE`,
   ...: strictness, totality and which arguments it is one-to-one in, as the
-  dialect's `DialectSemantics` flags make them, ADR 0011), or `PER_DIALECT`
+  dialect's `DialectSemantics` flags make them, ADR 0011), `ONE_TO_ONE` (`to_base64` of bytes, `timestamp` of a date), or `PER_DIALECT`
   where the properties differ by dialect beyond the flags (`||`, `concat`,
   `concat_ws`, `greatest`, `least`, `xs[i]`, the hashes), and then every
   keyword pairs its typing with its own property function;
 - its `signatures`, the argument keys a call reads: a call carrying another
   argument is no call of the function (`floor(x, 2)` is not `floor(x)`) and is
   typed but not modelled, unless the key is in `ignores`;
-- an `example` call, in DuckDB spelling;
+- an `example` call, in DuckDB spelling (`spelling` names another dialect
+  where DuckDB has none), which a test reads as the node in every dialect not `ABSENT`;
+- `VOLATILE` in place of a property function for a function that is no
+  function of its arguments (`now()`, `random()`, `current_date`): it has a type
+  but lowers to an `OpaqueExpression` carrying it, never to a `Call`;
 - one required keyword per dialect, its result type: a string (a fixed type,
   in the dialect's spelling), `keep(i)` (argument i's type, parameters
   included), `family(i)` (its base type, parameters dropped), `on_arg(i,
   {FAMILY: ...}, otherwise=...)` (by the argument's `ir.TypeFamily`),
+  `on_literal(key, {value: ...}, otherwise=...)` (by a literal the call is
+  written with: `extract(epoch FROM ts)`, MySQL's `str_to_date` format),
   `common(i, j, ...)`, `target` (a CAST's), `ABSENT` (no SQL in the dialect
   parses to the node), `UNDECIDED` (not looked at yet; a test pins how many remain, and the number may
   only fall) or `unmodelled(Reason.X)` (looked at, not modelled, and why). `ABSENT`
@@ -771,10 +777,13 @@ runs `typeof(f(x))` in the in-process DuckDB over one literal per
 the current one. Every other dialect's are decided from its documentation and
 memory (tentative facts are true, AGENTS.md).
 
-Provenance of a result type is per fact (`result_type(Node)=TYPE` and
-`result_type(Node,ARGTYPE)=TYPE`, "Certifying facts"). A decision outside the
-vocabulary (an INTERVAL, a BLOB or a BIGNUMERIC argument, which have no
-`ir.TypeFamily`) is not stated until the vocabulary has the word.
+`ir.TypeFamily` has interval, bytes, json, array, struct and geography beside the
+families the cast table classifies; the cast table has no entry for them, so
+they cast only to their own type. A composite result (`split`, `array`,
+`struct`, `json_extract_array`) is `unmodelled(Reason.COMPOSITE)`: a
+`ValueTyping` has no composite type. Provenance is per function and dialect
+("Certifying facts"). A decision outside the vocabulary is not stated until the
+vocabulary has the word.
 
 ## Certifying facts
 

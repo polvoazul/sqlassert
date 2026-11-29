@@ -406,7 +406,7 @@ def _ended_set_operation(query: exp.Query, offset: int) -> exp.SetOperation | No
 
 _NOT_A_FUNCTION_OF_ITS_COLUMNS = (
     exp.Anonymous, exp.Rand, exp.Randn, exp.Uuid, exp.AggFunc, exp.Filter, exp.WithinGroup, exp.Window, exp.Query, exp.Subquery,
-    exp.CurrentDate, exp.CurrentDatetime, exp.CurrentTime, exp.CurrentTimestamp, exp.Placeholder, exp.Parameter, exp.Star,
+    exp.CurrentDate, exp.CurrentDatetime, exp.CurrentTime, exp.CurrentTimestamp, exp.Localtimestamp, exp.Seq4, exp.Placeholder, exp.Parameter, exp.Star,
 )
 
 

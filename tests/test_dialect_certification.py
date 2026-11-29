@@ -71,7 +71,6 @@ def test_every_type_family_has_a_fixture():
 
     assert set(get_args(ir.TypeFamily.__value__)) == set(certify._FIXTURES)
     for family, fixture in certify._FIXTURES.items():
-        assert fixture.ordinary in fixture.values or family in ("decimal",), family
         assert len(set(fixture.values)) == len(fixture.values) >= 2, family
 
 

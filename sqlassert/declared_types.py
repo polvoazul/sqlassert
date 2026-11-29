@@ -151,4 +151,8 @@ _FAMILIES: dict[exp.DataType.Type, ir.TypeFamily] = {
         _T.DATETIME, _T.DATETIME2, _T.DATETIME64, _T.SMALLDATETIME,
     ), "timestamp"),
     _T.TIMESTAMPTZ: "timestamptz", _T.TIMESTAMPLTZ: "timestamptz",
+    _T.INTERVAL: "interval",
+    **dict.fromkeys((_T.BINARY, _T.VARBINARY, _T.BLOB, _T.TINYBLOB, _T.MEDIUMBLOB, _T.LONGBLOB), "bytes"),
+    **dict.fromkeys((_T.JSON, _T.JSONB), "json"), **dict.fromkeys((_T.ARRAY, _T.LIST), "array"), _T.STRUCT: "struct",
+    **dict.fromkeys((_T.GEOGRAPHY, _T.GEOMETRY), "geography"),
 }

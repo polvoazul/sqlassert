@@ -1,0 +1,95 @@
+-- What the function table (`sqlassert/functions/table.py`) gives a call: a
+-- result type, so an equality on it binds; properties, so a key survives it
+-- (`to_base64`); volatile functions typed but never a function of their
+-- columns; and `unknown-function` only for a call the table does not type.
+
+CREATE TABLE items (id INTEGER PRIMARY KEY, price DECIMAL(10, 2), seen TIMESTAMP, kind VARCHAR);
+CREATE TABLE prices (amount DECIMAL(10, 2), label VARCHAR);
+CREATE TABLE days (d DATE, n BIGINT, y BIGINT);
+CREATE TABLE blobs (b BLOB PRIMARY KEY, c VARCHAR);
+
+-- case: round_of_a_decimal_is_a_decimal_that_binds_one
+WITH rounded AS (SELECT DISTINCT round(price) AS k FROM items)
+SELECT *
+FROM prices
+/**ASSERT MANY TO ONE**/ JOIN rounded ON prices.amount = rounded.k  --~ PROVED
+
+-- case: floor_of_an_integer_is_a_double_in_duckdb
+-- A float binds nothing: `floor` of an integer is not an integer here.
+WITH floors AS (SELECT DISTINCT floor(n) AS k FROM days)
+SELECT *
+FROM days
+/**ASSERT MANY TO ONE**/ JOIN floors ON days.n = floors.k  --~ UNKNOWN
+
+-- case: floor_of_a_decimal_keeps_a_decimal
+WITH floors AS (SELECT DISTINCT floor(price) AS k FROM items)
+SELECT *
+FROM prices
+/**ASSERT MANY TO ONE**/ JOIN floors ON prices.amount = floors.k  --~ PROVED
+
+-- case: date_of_a_timestamp_binds_a_date
+WITH seen_on AS (SELECT DISTINCT date(seen) AS k FROM items)
+SELECT *
+FROM days
+/**ASSERT MANY TO ONE**/ JOIN seen_on ON days.d = seen_on.k  --~ PROVED
+
+-- case: a_typed_function_does_not_warn
+SELECT floor(price) AS f, round(price) AS r, date(seen) AS d FROM items
+
+-- case: a_function_the_table_does_not_type_still_warns
+SELECT cbrt(price) AS c FROM items  --~ unknown-function "cbrt()"
+
+-- case: extract_year_is_a_bigint_that_binds_one
+WITH years AS (SELECT DISTINCT extract(year FROM seen) AS k FROM items)
+SELECT *
+FROM days
+/**ASSERT MANY TO ONE**/ JOIN years ON days.y = years.k  --~ PROVED
+
+-- case: extract_epoch_is_a_double_that_binds_nothing
+-- `on_literal`: the unit decides the type.
+WITH epochs AS (SELECT DISTINCT extract(epoch FROM seen) AS k FROM items)
+SELECT *
+FROM days
+/**ASSERT MANY TO ONE**/ JOIN epochs ON days.y = epochs.k  --~ UNKNOWN
+
+-- case: a_volatile_function_is_typed_and_binds
+WITH today AS (SELECT DISTINCT current_date AS k FROM items)
+SELECT *
+FROM days
+/**ASSERT MANY TO ONE**/ JOIN today ON days.d = today.k  --~ PROVED
+
+-- case: a_volatile_function_is_not_a_function_of_the_columns
+-- Typed, but opaque: its value says nothing of the row, so no key is made of it.
+SELECT id, random() AS r FROM items /**ASSERT UNIQUE(r)**/  --~ UNKNOWN
+
+-- case: to_base64_keeps_a_key
+-- `ONE_TO_ONE`: different bytes give different text.
+SELECT to_base64(b) AS e FROM blobs /**ASSERT UNIQUE(e)**/  --~ PROVED
+
+-- case: to_base64_of_text_is_not_claimed_one_to_one
+SELECT to_base64(c) AS e FROM blobs /**ASSERT UNIQUE(e)**/  --~ UNKNOWN
+
+-- case: bigquery_floor_of_an_int64_is_a_float64_and_loses_the_key
+-- dialect: bigquery
+CREATE TABLE t (n INT64 NOT NULL, PRIMARY KEY (n) NOT ENFORCED);
+WITH floors AS (SELECT DISTINCT floor(n) AS k FROM t)
+SELECT *
+FROM t
+/**ASSERT MANY TO ONE**/ JOIN floors ON t.n = floors.k  --~ UNKNOWN
+
+-- case: bigquery_floor_of_a_numeric_keeps_a_numeric
+-- dialect: bigquery
+CREATE TABLE t (n NUMERIC NOT NULL);
+CREATE TABLE u (n NUMERIC NOT NULL);
+WITH floors AS (SELECT DISTINCT floor(n) AS k FROM t)
+SELECT *
+FROM u
+/**ASSERT MANY TO ONE**/ JOIN floors ON u.n = floors.k  --~ PROVED
+
+-- case: postgres_floor_of_an_integer_is_a_double_precision
+-- dialect: postgres
+CREATE TABLE t (n BIGINT);
+WITH floors AS (SELECT DISTINCT floor(n) AS k FROM t)
+SELECT *
+FROM t
+/**ASSERT MANY TO ONE**/ JOIN floors ON t.n = floors.k  --~ UNKNOWN

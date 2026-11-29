@@ -256,9 +256,14 @@ def identity_arguments(arguments: tuple[Argument, ...]) -> tuple[bool, ...]:
 
 
 # What a type is, for its casts (`CastTable`): the families a dialect's
-# cast table classifies casts between. A type in none of them (an unsigned
-# integer, CHAR, an interval, binary) casts only to its own type.
-type TypeFamily = Literal["integer", "decimal", "float", "text", "boolean", "uuid", "date", "time", "timestamp", "timestamptz"]
+# cast table classifies casts between, and `on_arg` branches on (the function
+# table). The cast table has no entry for an interval, bytes, json, array,
+# struct or geography: they cast only to their own type. A type in no family
+# (an unsigned integer, CHAR, a map) casts only to its own type too.
+type TypeFamily = Literal[
+    "integer", "decimal", "float", "text", "boolean", "uuid", "date", "time", "timestamp", "timestamptz",
+    "interval", "bytes", "json", "array", "struct", "geography",
+]
 # ADR 0009's three kinds of cast: values unchanged; values changed but
 # different ones kept different; two values possibly made one.
 type CastKind = Literal["widening", "injective", "lossy"]

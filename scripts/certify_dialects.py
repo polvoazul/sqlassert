@@ -218,6 +218,8 @@ _SHAPES: dict[str, _Shape] = {
     "floor": _Shape("DOUBLE", (exp.Literal.number("1.5"),), bad=((_X,),)),
     "ceil": _Shape("DOUBLE", (exp.Literal.number("1.5"),), bad=((_X,),)),
     "nullif": _Shape("INT", (_n(1), _n(2))),
+    "to_base64": _Shape("VARBINARY", (_cast("a", "VARBINARY"),)),
+    "timestamp": _Shape("DATE", (_cast("2020-01-01", "DATE"),)),
     "greatest": _Shape("INT", (_n(1), _n(2))),
     "least": _Shape("INT", (_n(1), _n(2))),
     "[]": _Shape("INT[]", (exp.Array(expressions=[_n(1), _n(2)]), _n(1))),
@@ -324,7 +326,8 @@ def _builtin_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
                 for check in probe(null_at(ordinary, [j for j in range(count) if j != i]), "error or true", accepted_error=_DATA_ERROR)
             )
             yield Fact(f"skips_null({label})", f"make {label} CONSERVATIVE in functions/table.py", checks, group=group)
-        yield from _property_facts(dialect, builtin, label, node.__name__, call, meaning)
+        if not isinstance(_keyword(node.__name__, dialect), function_table.Absent):  # An engine with no such function has nothing to probe.
+            yield from _property_facts(dialect, builtin, label, node.__name__, call, meaning)
 
 
 # The messages of an error that is the engine checking a value: integer overflow, a
@@ -475,7 +478,24 @@ _FIXTURES: dict[str, _Fixture] = {
         "2024-01-15 10:00:00+00", ("2024-01-15 10:00:00+00", "2024-01-15 10:00:00.001+00", "2024-01-16 10:00:00+00"),
         (("2024-01-15 10:00:00+00", "2024-01-15 11:00:00+01"),),
     ),
+    "interval": _Fixture("3 days", ("1 day", "2 days", "1 month"), (("30 days", "1 month"),)),
+    "bytes": _Fixture("a", ("a", "A", "01", "1", "a ")),
+    "json": _Fixture('{"a": 1}', ('{"a": 1}', '{"a": 2}', "[1]")),
+    # A value starting with `=` is SQL, not text to cast.
+    "array": _Fixture("=[1, 2]", ("=[1, 2]", "=[1, 3]", "=[2, 1]")),
+    "struct": _Fixture("={'a': 1}", ("={'a': 1}", "={'a': 2}", "={'a': 3}")),
+    "geography": _Fixture("=CAST('POINT(1 2)' AS GEOGRAPHY)", ("=CAST('POINT(1 2)' AS GEOGRAPHY)", "=CAST('POINT(3 4)' AS GEOGRAPHY)")),
 }
+# The families a dialect has no literal of (its engine rejects the type itself, not a call of it): nothing is probed over them.
+_NO_FIXTURE: dict[str, frozenset[str]] = {
+    "duckdb": frozenset({"geography"}),
+    "sqlite": frozenset({"interval", "json", "array", "struct", "geography", "uuid", "boolean", "date", "time", "timestamp", "timestamptz", "decimal"}) - {"decimal"},
+}
+
+
+def _families(dialect: str) -> list[str]:
+    """The families the dialect's engine has literals of."""
+    return [family for family in _FIXTURES if family not in _NO_FIXTURE.get(dialect, ())]
 # The literal of a family's value, written for a dialect, where transpiling the
 # DuckDB spelling does not give one the dialect reads (none yet).
 _DIALECT_FIXTURES: dict[tuple[str, str, str], str] = {}
@@ -485,9 +505,13 @@ def _literal(dialect: str, family: str, value: str) -> str:
     """The value of `family` as a literal of `dialect`."""
     if (written := _DIALECT_FIXTURES.get((dialect, family, value))) is not None:
         return written
-    if family == "boolean":
-        return _dialect_sql(value.upper(), dialect)
-    return _dialect_sql(f"CAST('{value}' AS {_FAMILY_TYPES[family]})", dialect)
+    return _dialect_sql(_duckdb_literal(family, value), dialect)
+
+
+def _duckdb_literal(family: str, value: str) -> str:
+    if value.startswith("="):
+        return value[1:]
+    return value.upper() if family == "boolean" else f"CAST('{value}' AS {_FAMILY_TYPES[family]})"
 
 
 # The engine's function naming a value's type, and the errors that are an engine
@@ -517,11 +541,20 @@ def _template(function: function_table.Function) -> str | None:
     return call.sql(dialect="duckdb").replace("{", "{{").replace("}", "}}").replace("__ARG__", "{0}")
 
 
+def _keyword(key: str, dialect: str) -> function_table.Typing:
+    return functions.keyword(next(function for function in functions.FUNCTIONS if function.key == key), dialect)
+
+
+# Calls over a family that SQLGlot does not write as the function itself: DuckDB's
+# `left` of bytes is written as an emulation (`UNHEX(LEFT(HEX(x), ...))`) the engine would reject.
+_NO_GRID = {("duckdb", "Left", "bytes"), ("duckdb", "Right", "bytes")}
+
+
 def _grid_call(function: function_table.Function, dialect: str, family: str) -> str | None:
     """The function's example with its first argument the family's ordinary
     value, written for the dialect; None where there is no such call."""
     template = _template(function)
-    if template is None:
+    if template is None or (dialect, function.key, family) in _NO_GRID:
         return None
     try:
         return _dialect_sql(template.format(_dialect_free(family)), dialect)
@@ -531,8 +564,7 @@ def _grid_call(function: function_table.Function, dialect: str, family: str) -> 
 
 def _dialect_free(family: str) -> str:
     """The family's ordinary value in DuckDB spelling."""
-    fixture = _FIXTURES[family]
-    return fixture.ordinary.upper() if family == "boolean" else f"CAST('{fixture.ordinary}' AS {_FAMILY_TYPES[family]})"
+    return _duckdb_literal(family, _FIXTURES[family].ordinary)
 
 
 def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
@@ -569,7 +601,7 @@ def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
                     found.append(Check(
                         f"SELECT CASE WHEN lower({of(node.sql(dialect=sqlassert_dialect(dialect)))}) = lower('{typing}') THEN 1 ELSE 0 END", "true",
                     ))
-            for family in _FIXTURES:
+            for family in _families(dialect):
                 found += checks(family, lambda call: f"SELECT CASE WHEN lower({of(call)}) = lower('{typing}') THEN 1 ELSE 0 END")
             if not found and dialect in _TYPE_OF and function.spelling == "duckdb":
                 example = sqlglot.parse_one("SELECT " + function.example, read="duckdb").expressions[0]
@@ -578,9 +610,26 @@ def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
                         f"SELECT CASE WHEN lower({of(example.sql(dialect=sqlassert_dialect(dialect)))}) = lower('{typing}') THEN 1 ELSE 0 END", "true",
                     ))
             yield Fact(name, remedy, tuple(found) or (_no_probe(dialect, function.key),), group=group)
+        elif isinstance(typing, function_table.OnLiteral) and function.spelling == "duckdb" and dialect in _TYPE_OF:
+            example = sqlglot.parse_one("SELECT " + function.example, read="duckdb").expressions[0]
+            written = example.args.get(typing.key)
+            literals = {*typing.branches, *([written.name.lower()] if isinstance(written, exp.Literal | exp.Var) else [])}
+            for value in sorted(literals):
+                expected = typing.branches.get(value, typing.otherwise)
+                if not isinstance(expected, str):
+                    continue
+                call = example.copy()
+                call.set(typing.key, exp.var(value.upper()) if isinstance(written, exp.Var) else exp.Literal.string(value))
+                if not _writable(call, dialect):
+                    continue
+                check = Check(
+                    f"SELECT CASE WHEN lower({of(call.sql(dialect=sqlassert_dialect(dialect)))}) = lower('{expected}') THEN 1 ELSE 0 END", "true",
+                    accepted_error=_BIND_ERROR,
+                )
+                yield Fact(f"result_type({function.key},{typing.key}={value})={expected}", remedy, (check,), group=group)
         elif isinstance(typing, function_table.Keep) and typing.index == 0:
             found = []
-            for family in _FIXTURES:
+            for family in _families(dialect):
                 found += checks(family, lambda call, family=family: _same_type(dialect, call, family, base=False))
             yield Fact(f"result_type({function.key},*)==", remedy, tuple(found) or (_no_probe(dialect, function.key),), group=group)
         elif isinstance(typing, function_table.OnArg) and typing.index == 0:
@@ -642,7 +691,8 @@ def _property_facts(
         return
     integer = declared_typing(exp.DataType.build("INT", dialect=sqlassert_dialect(dialect)), dialect)
     two = ir.Argument(integer, ir.LiteralValue(type="numeric", text="2"))
-    for family, fixture in _FIXTURES.items():
+    for family in _families(dialect):
+        fixture = _FIXTURES[family]
         typing = declared_typing(exp.DataType.build(_family_type(dialect, family), dialect=sqlassert_dialect(dialect)), dialect)
         reflecting: list[Check] = []
         respecting: list[Check] = []
@@ -777,6 +827,7 @@ def _literal_type_check(dialect: str, literal: str, expected: str) -> Check:
 # dialect's differs (Spark's TIMESTAMP is an instant, MySQL casts text only to
 # CHAR, Oracle's VARCHAR2 takes a length).
 _FAMILY_TYPES: dict[str, str] = {
+    "interval": "INTERVAL", "bytes": "BLOB", "json": "JSON", "array": "INT[]", "struct": "STRUCT(a INT)", "geography": "GEOGRAPHY",
     "integer": "BIGINT", "decimal": "DECIMAL(10, 2)", "float": "DOUBLE", "text": "VARCHAR", "sized text": "VARCHAR(2)", "boolean": "BOOLEAN",
     "uuid": "UUID", "date": "DATE", "time": "TIME", "timestamp": "TIMESTAMP", "timestamptz": "TIMESTAMPTZ",
 }

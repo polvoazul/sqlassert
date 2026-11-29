@@ -16,8 +16,8 @@ from sqlassert import ir
 from sqlassert.declared_types import declared_typing
 from sqlassert.dialects import DialectSemantics, semantics
 from sqlassert.functions.table import (
-    CONSERVATIVE, FUNCTIONS, Absent, Common, FamilyOf, Function, Keep, OnArg, PerDialect, Properties, Shape, Target, Typing, Undecided,
-    Unmodelled,
+    CONSERVATIVE, FUNCTIONS, Absent, Common, FamilyOf, Function, Keep, OnArg, OnLiteral, PerDialect, Properties, Shape, Target, Typing,
+    Undecided, Unmodelled, Volatile,
 )
 
 # What a decimal is after any function of it: its precision and scale are not
@@ -44,7 +44,7 @@ def call(dialect: str, expression: Expr) -> tuple[ir.Builtin, list[Expr]] | None
     if isinstance(expression, exp.Anonymous):
         return None  # A function SQLGlot does not know may be a user's or volatile: opaque, typed by `fixed_typing`.
     entry = _entries(dialect.lower(), semantics(dialect)).get(key(expression))
-    if entry is None or not (entry.modelled or entry.typed):
+    if entry is None or entry.volatile or not (entry.modelled or entry.typed):
         return None
     function = entry.function
     present = {name for name, value in expression.args.items() if _is_expression(value)}
@@ -56,13 +56,50 @@ def call(dialect: str, expression: Expr) -> tuple[ir.Builtin, list[Expr]] | None
         if entry.modelled:
             builtin = entry.builtin(Shape(function.name, sum(not name.startswith("*") for name in signature), any(name.startswith("*") for name in signature)))
             if builtin.accepts(len(values)):
-                return builtin, values
+                return _by_literal(entry, builtin, expression), values
         elif entry.typed:
-            return entry.conservative(Shape(function.name, len(values))), values
+            return _by_literal(entry, entry.conservative(Shape(function.name, len(values))), expression), values
     if entry.typed:
         values = list(expression.iter_expressions())
-        return entry.conservative(Shape(function.name, len(values))), values
+        return _by_literal(entry, entry.conservative(Shape(function.name, len(values))), expression), values
     return None
+
+
+def _by_literal(entry: _Entry, builtin: ir.Builtin, expression: Expr) -> ir.Builtin:
+    """`builtin`, typed by the literal the call is written with where its
+    keyword branches on one (`on_literal`)."""
+    if not entry.literal_keys:
+        return builtin
+    resolved = _resolve(entry.typing, expression)
+    compiled = _compile(resolved, entry.dialect)
+    return replace(
+        builtin, typing=compiled.function, typing_reads=compiled.reads, typed=not isinstance(resolved, Absent | Undecided | Unmodelled),
+    )
+
+
+def _literal(expression: Expr, key: str) -> str | None:
+    """The lower-cased value of the literal argument `key`, None where it is none."""
+    value = expression.args.get(key)
+    if isinstance(value, exp.Literal | exp.Var | exp.Identifier):
+        return str(value.name).lower()
+    return None
+
+
+def _resolve(typing: Typing, expression: Expr) -> Typing:
+    """`typing` with each `on_literal` replaced by the branch the call's literal picks."""
+    match typing:
+        case OnLiteral(key, branches, otherwise):
+            return _resolve(branches.get(_literal(expression, key) or "", otherwise), expression)
+        case OnArg(index, branches, otherwise):
+            return OnArg(index, {family: _resolve(branch, expression) for family, branch in branches.items()}, _resolve(otherwise, expression))
+        case _:
+            return typing
+
+
+def volatile(dialect: str, expression: Expr) -> bool:
+    """Whether the dialect's table says `expression`'s function is volatile: no function of its arguments."""
+    entry = _entries(dialect.lower(), semantics(dialect)).get(key(expression))
+    return entry is not None and entry.volatile
 
 
 def modelled(dialect: str, node: type[Expr]) -> bool:
@@ -90,9 +127,10 @@ def modelled_builtins(dialect: str, meaning: DialectSemantics) -> dict[type[Expr
 def result_type(dialect: str, expression: Expr) -> exp.DataType | None:
     """The type the dialect fixes for a call of `expression`'s function whatever its arguments' types."""
     entry = _entries(dialect.lower(), semantics(dialect)).get(key(expression))
-    if entry is None or not isinstance(entry.typing, str):
+    if entry is None:
         return None
-    return exp.DataType.build(entry.typing, dialect=dialect)
+    typing = _resolve(entry.typing, expression)
+    return exp.DataType.build(typing, dialect=dialect) if isinstance(typing, str) else None
 
 
 def fixed_typing(dialect: str, expression: Expr) -> ir.ValueTyping | None:
@@ -150,7 +188,14 @@ class _Entry:
     typing: Typing
     meaning: DialectSemantics
     compiled: _Compiled
+    dialect: str = ""
+    volatile: bool = False
     _builtins: dict[tuple[Shape, bool], ir.Builtin] = field(default_factory=dict, compare=False, repr=False)
+
+    @property
+    def literal_keys(self) -> bool:
+        """Whether its keyword branches on a literal."""
+        return _has_literal(self.typing)
 
     @property
     def modelled(self) -> bool:
@@ -195,8 +240,12 @@ def _entries(dialect: str, meaning: DialectSemantics) -> dict[str, _Entry]:
         else:
             assert not isinstance(chosen, tuple)
             typing, properties = chosen if chosen is not None else Undecided(), function.properties
+            if isinstance(properties, Volatile):
+                properties = CONSERVATIVE
         _check_indices(function, typing)
-        entries[function.key] = _Entry(function, properties, typing, meaning, _compile(typing, dialect))
+        entries[function.key] = _Entry(
+            function, properties, typing, meaning, _compile(_resolve(typing, exp.Anonymous()), dialect), dialect, isinstance(function.properties, Volatile),
+        )
     return entries
 
 
@@ -215,10 +264,22 @@ def _indices(typing: Typing) -> list[int]:
             return [index]
         case OnArg(index, branches, otherwise):
             return [index, *(i for branch in (*branches.values(), otherwise) for i in _indices(branch))]
+        case OnLiteral(_, branches, otherwise):
+            return [i for branch in (*branches.values(), otherwise) for i in _indices(branch)]
         case Common(indices):
             return list(indices)
         case _:
             return []
+
+
+def _has_literal(typing: Typing) -> bool:
+    match typing:
+        case OnLiteral():
+            return True
+        case OnArg(_, branches, otherwise):
+            return any(_has_literal(branch) for branch in (*branches.values(), otherwise))
+        case _:
+            return False
 
 
 def _is_expression(value: object) -> bool:

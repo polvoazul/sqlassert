@@ -198,4 +198,4 @@ SELECT concat_ws(',', s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
 -- case: bigquery_has_no_concat_ws
 -- dialect: bigquery
 CREATE TABLE t (s STRING NOT NULL);
-SELECT concat_ws(',', s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN, unknown-function "concat_ws()"
+SELECT concat_ws(',', s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN

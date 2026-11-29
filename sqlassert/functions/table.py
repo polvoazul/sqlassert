@@ -45,6 +45,12 @@ DATE: ir.TypeFamily = "date"
 TIME: ir.TypeFamily = "time"
 TIMESTAMP: ir.TypeFamily = "timestamp"
 TIMESTAMPTZ: ir.TypeFamily = "timestamptz"
+INTERVAL: ir.TypeFamily = "interval"
+BYTES: ir.TypeFamily = "bytes"
+JSON: ir.TypeFamily = "json"
+ARRAY: ir.TypeFamily = "array"
+STRUCT: ir.TypeFamily = "struct"
+GEOGRAPHY: ir.TypeFamily = "geography"
 
 
 class Reason(Enum):
@@ -55,6 +61,7 @@ class Reason(Enum):
     NOT_A_NUMBER = "an operand is not a number"
     ARGUMENT_TYPE_UNLISTED = "the dialect's result type for this argument type is not modelled"
     DIVISION = "the result type of a division depends on the dialect and the operands (an integer, or a DECIMAL)"
+    COMPOSITE = "the result is a composite (an array, a struct), which a ValueTyping cannot say"
     ELEMENT_TYPE = "the result is an element of a composite (an array, a list, a map), whose type a ValueTyping cannot say"
     WRAPS_ARGUMENT = "the result type follows its argument's wrapper (Nullable, LowCardinality)"
     OVERLOADED = "the result type differs by overload (arrays, bytes, the number of arguments)"
@@ -92,6 +99,18 @@ class OnArg:
 
 
 @dataclass(frozen=True)
+class OnLiteral:
+    """Branch on the value of a literal the call is written with: SQLGlot's
+    argument `key` (`unit` of `date_trunc`, the `this` of `extract(epoch FROM
+    ts)`, MySQL's `format`), lower-cased. `otherwise` (required) answers any
+    other value and a key that is no literal."""
+
+    key: str
+    branches: Mapping[str, Typing]
+    otherwise: Typing
+
+
+@dataclass(frozen=True)
 class Common:
     """The type the arguments at `indices` share: the widest among integers, a
     string literal taking its neighbour's type, NULL taking any."""
@@ -123,7 +142,7 @@ class Unmodelled:
 
 
 # A fixed type is a plain string, in the dialect's spelling (`"DOUBLE PRECISION"`).
-type Typing = str | Keep | FamilyOf | OnArg | Common | Target | Absent | Undecided | Unmodelled
+type Typing = str | Keep | FamilyOf | OnArg | OnLiteral | Common | Target | Absent | Undecided | Unmodelled
 
 target = Target()
 ABSENT = Absent()
@@ -143,6 +162,11 @@ def family(index: int) -> FamilyOf:
 def on_arg(index: int, branches: Mapping[ir.TypeFamily, Typing], *, otherwise: Typing) -> OnArg:
     """Branch on the family of argument `index`; `otherwise` for any other known family."""
     return OnArg(index, branches, otherwise)
+
+
+def on_literal(key: str, branches: Mapping[str, Typing], *, otherwise: Typing) -> OnLiteral:
+    """Branch on the lower-cased value of the literal argument `key` of the call."""
+    return OnLiteral(key, branches, otherwise)
 
 
 def common(*indices: int) -> Common:
@@ -174,6 +198,16 @@ class Shape:
 # and which arguments it is one-to-one in (ADR 0011), as a dialect's
 # `DialectSemantics` flags make them. It has no typing yet: the loader adds it.
 type Properties = Callable[[Shape, DialectSemantics], ir.Builtin]
+
+
+@dataclass(frozen=True)
+class Volatile:
+    """A function that is no function of its arguments (`now()`, `random()`,
+    `current_date`): it has a type but lowers to an `OpaqueExpression` carrying
+    it, never to a `Call`."""
+
+
+VOLATILE = Volatile()
 
 
 @dataclass(frozen=True)
@@ -263,6 +297,30 @@ def SEPARATOR_STRICT(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
     """`concat_ws(sep, value, ...)` skipping NULL values: strict and total in
     the separator alone, `concat_ws(',', NULL)` is ''."""
     return ir.Builtin.constant(shape.name, (True,), (True,), repeated=(False, False))
+
+
+# The families a one-to-one function (`ONE_TO_ONE`) keeps values apart over:
+# numbers by value, instants and dates, bytes. Not a float (`-0.0 = 0.0`), text
+# (`'2020-01-01'` and `'2020-01-01 00:00:00'` read as one timestamp) or a
+# timestamptz (two instants may be one local time).
+_ONE_TO_ONE_OVER = {"integer", "decimal", "date", "time", "timestamp", "bytes", "boolean", "uuid"}
+
+
+def ONE_TO_ONE(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """Strict and total, and one-to-one in its one argument over a type whose values
+    stay apart (`_ONE_TO_ONE_OVER`): `to_base64` of bytes, `timestamp` of a date. Equal
+    values of an identity type give the same result."""
+
+    def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+        typing = arguments[0].typing if arguments else None
+        apart = typing is not None and typing.family in _ONE_TO_ONE_OVER and (typing.identity_comparison or typing.family == "bytes")
+        return ir.CallProperties(
+            strict=(True,) * shape.arity, total=(True,) * shape.arity, respects=ir.identity_arguments(arguments),
+            reflects=(apart,) + (False,) * (shape.arity - 1),
+            reason=f"{shape.name} is one-to-one in its argument over a type whose values stay apart",
+        )
+
+    return ir.Builtin(shape.name, shape.arity, properties)
 
 
 def _exact(argument: ir.Argument) -> bool:
@@ -416,7 +474,7 @@ class Function:
     The name labels the Builtin in explanations (`name`, else the node's SQL name). Each dialect is a keyword, all required."""
 
     node: type[Expr] | str
-    properties: Properties | PerDialect
+    properties: Properties | PerDialect | Volatile
     signatures: Sequence[Signature]
     example: str
     spelling: str
@@ -426,7 +484,7 @@ class Function:
 
     @overload
     def __init__(
-        self, node: type[Expr] | str, properties: Properties, *, signatures: Sequence[Signature], example: str, spelling: str = "duckdb",
+        self, node: type[Expr] | str, properties: Properties | Volatile, *, signatures: Sequence[Signature], example: str, spelling: str = "duckdb",
         name: str = "", ignores: tuple[str, ...] = (),
         duckdb: Typing, postgres: Typing, mysql: Typing, snowflake: Typing, bigquery: Typing, redshift: Typing, databricks: Typing,
         spark: Typing, hive: Typing, sqlite: Typing, clickhouse: Typing, oracle: Typing, trino: Typing,
@@ -441,7 +499,7 @@ class Function:
     ) -> None: ...
 
     def __init__(
-        self, node: type[Expr] | str, properties: Properties | PerDialect, *, signatures: Sequence[Signature], example: str, spelling: str = "duckdb",
+        self, node: type[Expr] | str, properties: Properties | PerDialect | Volatile, *, signatures: Sequence[Signature], example: str, spelling: str = "duckdb",
         name: str = "", ignores: tuple[str, ...] = (), **keywords: Keyword,
     ) -> None:
         if set(keywords) != set(DIALECTS):
@@ -1108,7 +1166,7 @@ FUNCTIONS: tuple[Function, ...] = (
         oracle=keep(0),
         trino="VARCHAR"),
     Function(exp.Repeat, CONSERVATIVE, signatures=[("this", "times")], example="repeat('a', 2)",
-        duckdb=on_arg(0, {TEXT: "VARCHAR"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # BLOB gave BLOB: not a family yet
+        duckdb=on_arg(0, {TEXT: "VARCHAR", BYTES: "BLOB"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
         postgres="TEXT",
         mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
         snowflake="VARCHAR",
@@ -1966,8 +2024,8 @@ FUNCTIONS: tuple[Function, ...] = (
         oracle="DATE",
         trino=ABSENT),
     Function(exp.TimestampTrunc, CONSERVATIVE, signatures=[("this", "unit", "zone")], example="date_trunc('month', TIMESTAMP '2020-01-01')",
-        duckdb=on_arg(0, {DATE: "TIMESTAMP", TIMESTAMP: "TIMESTAMP", TIMESTAMPTZ: "TIMESTAMP WITH TIME ZONE"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # INTERVAL gave INTERVAL: not a family yet
-        postgres=on_arg(0, {DATE: "TIMESTAMP WITH TIME ZONE", TIMESTAMP: "TIMESTAMP", TIMESTAMPTZ: "TIMESTAMP WITH TIME ZONE"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # INTERVAL gave INTERVAL: not a family yet
+        duckdb=on_arg(0, {DATE: "TIMESTAMP", TIMESTAMP: "TIMESTAMP", TIMESTAMPTZ: "TIMESTAMP WITH TIME ZONE", INTERVAL: "INTERVAL"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
+        postgres=on_arg(0, {DATE: "TIMESTAMP WITH TIME ZONE", TIMESTAMP: "TIMESTAMP", TIMESTAMPTZ: "TIMESTAMP WITH TIME ZONE", INTERVAL: "INTERVAL"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
         mysql=ABSENT,
         snowflake=keep(0),
         bigquery=keep(0),
@@ -2095,5 +2153,525 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse=(unmodelled(Reason.ELEMENT_TYPE), CONSERVATIVE),
         oracle=(ABSENT, CONSERVATIVE),
         trino=(unmodelled(Reason.ELEMENT_TYPE), STRICT_IN_FIRST)),
+
+    # date and time: the audit's backlog
+    Function("Anonymous:to_seconds", CONSERVATIVE, signatures=[("*expressions",)], example="to_seconds(1.5)",
+        duckdb="INTERVAL",
+        postgres=ABSENT,
+        mysql=ABSENT,
+        snowflake=ABSENT,
+        bigquery=ABSENT,
+        redshift=ABSENT,
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function("Anonymous:timezone", CONSERVATIVE, signatures=[("*expressions",)], example="timezone('UTC', TIMESTAMP '2020-01-01 10:00:00')",
+        duckdb=unmodelled(Reason.OVERLOADED),
+        postgres=unmodelled(Reason.OVERLOADED),
+        mysql=ABSENT,
+        snowflake=ABSENT,
+        bigquery=ABSENT,
+        redshift=unmodelled(Reason.OVERLOADED),
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function(exp.Timestamp, ONE_TO_ONE, signatures=[("this",), ("this", "zone")], example="timestamp(DATE '2020-01-01')",
+        duckdb=ABSENT,
+        postgres=ABSENT,
+        mysql="DATETIME",
+        snowflake=ABSENT,
+        bigquery="TIMESTAMP",
+        redshift=ABSENT,
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=ABSENT,
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function(exp.Date, CONSERVATIVE, signatures=[("this", "zone"), ("this", "expressions")], example="date(TIMESTAMP '2020-01-01 10:00:00')",
+        duckdb="DATE",
+        postgres="DATE",
+        mysql=ABSENT,
+        snowflake=ABSENT,
+        bigquery="DATE",
+        redshift="DATE",
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive="DATE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Date",
+        oracle=ABSENT,
+        trino="DATE"),
+    Function(exp.TsOrDsToDate, CONSERVATIVE, name="date", signatures=[("this", "format")], spelling="mysql", example="date(x)",
+        duckdb=ABSENT,
+        postgres=ABSENT,
+        mysql="DATE",
+        snowflake=ABSENT,
+        bigquery=ABSENT,
+        redshift=ABSENT,
+        databricks="DATE",
+        spark="DATE",
+        hive="DATE",
+        sqlite=ABSENT,
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function(exp.DateAdd, CONSERVATIVE, signatures=[("this", "expression", "unit")], example="date_add(DATE '2020-01-01', INTERVAL 1 DAY)",
+        duckdb=on_arg(0, {DATE: "TIMESTAMP", TIME: keep(0), TIMESTAMP: keep(0), TIMESTAMPTZ: keep(0)}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
+        postgres="TIMESTAMP WITH TIME ZONE",
+        mysql=unmodelled(Reason.DEPENDS_ON_LITERAL),
+        snowflake=keep(0),
+        bigquery=keep(0),
+        redshift=ABSENT,
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=keep(0),
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function(exp.DateSub, CONSERVATIVE, signatures=[("this", "expression", "unit")], spelling="bigquery", example="date_sub(DATE '2020-01-01', INTERVAL 1 DAY)",
+        duckdb=ABSENT,
+        postgres=ABSENT,
+        mysql=unmodelled(Reason.DEPENDS_ON_LITERAL),
+        snowflake=ABSENT,
+        bigquery=keep(0),
+        redshift=ABSENT,
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function(exp.TsOrDsAdd, CONSERVATIVE, name="date_add", signatures=[("this", "expression", "unit")], spelling="spark", example="date_add(DATE '2020-01-01', 1)",
+        duckdb=ABSENT,
+        postgres=ABSENT,
+        mysql=ABSENT,
+        snowflake=ABSENT,
+        bigquery=ABSENT,
+        redshift=ABSENT,
+        databricks="DATE",
+        spark="DATE",
+        hive="DATE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function(exp.StrToDate, CONSERVATIVE, name="str_to_date", signatures=[("this", "format")], spelling="postgres", example="to_date('2020-01-01', 'YYYY-MM-DD')",
+        duckdb=ABSENT,
+        postgres="DATE",
+        mysql=on_literal("format", {"%Y-%m-%d": "DATE", "%Y-%m-%d %H:%i:%s": "DATETIME", "%H:%i:%s": "TIME"}, otherwise=unmodelled(Reason.DEPENDS_ON_LITERAL)),
+        snowflake=ABSENT,
+        bigquery="DATE",
+        redshift="DATE",
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle="DATE",
+        trino=ABSENT),
+    Function(exp.StrToTime, CONSERVATIVE, name="str_to_time", signatures=[("this", "format"), ("this", "format", "zone")], example="strptime('2020-01-01', '%Y-%m-%d')",
+        duckdb="TIMESTAMP",
+        postgres="TIMESTAMP WITH TIME ZONE",
+        mysql=ABSENT,
+        snowflake="TIMESTAMP_NTZ",
+        bigquery="TIMESTAMP",
+        redshift="TIMESTAMP WITH TIME ZONE",
+        databricks="TIMESTAMP",
+        spark="TIMESTAMP",
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle="TIMESTAMP",
+        trino="TIMESTAMP"),
+    Function("Anonymous:try_strptime", CONSERVATIVE, signatures=[("*expressions",)], example="try_strptime('2020-01-01', '%Y-%m-%d')",
+        duckdb="TIMESTAMP",
+        postgres=ABSENT,
+        mysql=ABSENT,
+        snowflake=ABSENT,
+        bigquery=ABSENT,
+        redshift=ABSENT,
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function(exp.Extract, CONSERVATIVE, signatures=[("this", "expression")], example="extract(year FROM TIMESTAMP '2020-01-01 10:00:00')",
+        duckdb=on_literal("this", {"epoch": "DOUBLE", "julian": "DOUBLE"}, otherwise="BIGINT"),
+        postgres="NUMERIC",
+        mysql="BIGINT",
+        snowflake="NUMBER",
+        bigquery="INT64",
+        redshift="NUMERIC",
+        databricks=on_literal("this", {"second": unmodelled(Reason.DEPENDS_ON_LITERAL), "epoch": unmodelled(Reason.DEPENDS_ON_LITERAL)}, otherwise="INT"),
+        spark=on_literal("this", {"second": unmodelled(Reason.DEPENDS_ON_LITERAL), "epoch": unmodelled(Reason.DEPENDS_ON_LITERAL)}, otherwise="INT"),
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Int64",
+        oracle="NUMBER",
+        trino="BIGINT"),
+    Function("Anonymous:date_part", CONSERVATIVE, signatures=[("*expressions",)], example="date_part('year', DATE '2020-01-01')",
+        duckdb=unmodelled(Reason.DEPENDS_ON_LITERAL),
+        postgres=ABSENT,
+        mysql=ABSENT,
+        snowflake=ABSENT,
+        bigquery=ABSENT,
+        redshift=ABSENT,
+        databricks=unmodelled(Reason.DEPENDS_ON_LITERAL),
+        spark=unmodelled(Reason.DEPENDS_ON_LITERAL),
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function("Anonymous:yearweek", CONSERVATIVE, signatures=[("*expressions",)], spelling="mysql", example="yearweek(DATE '2020-01-01')",
+        duckdb=ABSENT,
+        postgres=ABSENT,
+        mysql="INT",
+        snowflake=ABSENT,
+        bigquery=ABSENT,
+        redshift=ABSENT,
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function(exp.UnixSeconds, CONSERVATIVE, name="unix_seconds", signatures=[("this",)], spelling="bigquery", example="unix_seconds(TIMESTAMP '2020-01-01 10:00:00')",
+        duckdb=ABSENT,
+        postgres=ABSENT,
+        mysql=ABSENT,
+        snowflake=ABSENT,
+        bigquery="INT64",
+        redshift=ABSENT,
+        databricks="BIGINT",
+        spark="BIGINT",
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+
+    # volatile functions: typed, no function of their arguments: the audit's backlog
+    Function(exp.CurrentTimestamp, VOLATILE, signatures=[()], example="current_timestamp",
+        duckdb="TIMESTAMP WITH TIME ZONE",
+        postgres="TIMESTAMP WITH TIME ZONE",
+        mysql="DATETIME",
+        snowflake="TIMESTAMP_LTZ",
+        bigquery="TIMESTAMP",
+        redshift="TIMESTAMP WITH TIME ZONE",
+        databricks="TIMESTAMP",
+        spark="TIMESTAMP",
+        hive="TIMESTAMP",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle="TIMESTAMP WITH TIME ZONE",
+        trino="TIMESTAMP WITH TIME ZONE"),
+    Function(exp.CurrentDate, VOLATILE, signatures=[()], example="current_date",
+        duckdb="DATE",
+        postgres="DATE",
+        mysql="DATE",
+        snowflake="DATE",
+        bigquery="DATE",
+        redshift="DATE",
+        databricks="DATE",
+        spark="DATE",
+        hive="DATE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Date",
+        oracle="DATE",
+        trino="DATE"),
+    Function(exp.CurrentTime, VOLATILE, signatures=[()], example="current_time",
+        duckdb="TIME WITH TIME ZONE",
+        postgres="TIME WITH TIME ZONE",
+        mysql="TIME",
+        snowflake=ABSENT,
+        bigquery="TIME",
+        redshift="TIME WITH TIME ZONE",
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino="TIME WITH TIME ZONE"),
+    Function(exp.Localtimestamp, VOLATILE, signatures=[()], example="localtimestamp",
+        duckdb="TIMESTAMP",
+        postgres="TIMESTAMP",
+        mysql="DATETIME",
+        snowflake=ABSENT,
+        bigquery=ABSENT,
+        redshift="TIMESTAMP",
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=ABSENT,
+        clickhouse=ABSENT,
+        oracle="TIMESTAMP",
+        trino="TIMESTAMP"),
+    Function(exp.Rand, VOLATILE, signatures=[()], example="random()",
+        duckdb="DOUBLE",
+        postgres="DOUBLE PRECISION",
+        mysql="DOUBLE",
+        snowflake="NUMBER",
+        bigquery="FLOAT64",
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive="DOUBLE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="UInt32",
+        oracle=ABSENT,
+        trino="DOUBLE"),
+    Function(exp.Uuid, VOLATILE, signatures=[()], example="uuid()",
+        duckdb="UUID",
+        postgres="UUID",
+        mysql="VARCHAR",
+        snowflake="VARCHAR",
+        bigquery="STRING",
+        redshift=ABSENT,
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="UUID",
+        oracle=ABSENT,
+        trino="UUID"),
+    Function(exp.Seq4, VOLATILE, signatures=[()], spelling="snowflake", example="seq4()",
+        duckdb=ABSENT,
+        postgres=ABSENT,
+        mysql=ABSENT,
+        snowflake="NUMBER",
+        bigquery=ABSENT,
+        redshift=ABSENT,
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function("Anonymous:now", CONSERVATIVE, signatures=[("*expressions",)], example="now()",
+        duckdb="TIMESTAMP WITH TIME ZONE",
+        postgres=ABSENT,
+        mysql="DATETIME",
+        snowflake="TIMESTAMP_LTZ",
+        bigquery="TIMESTAMP",
+        redshift=ABSENT,
+        databricks=ABSENT,
+        spark="TIMESTAMP",
+        hive="TIMESTAMP",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="DateTime",
+        oracle="TIMESTAMP WITH TIME ZONE",
+        trino=ABSENT),
+
+    # encoding: the audit's backlog
+    Function(exp.ToBase64, ONE_TO_ONE, name="to_base64", signatures=[("this",)], example="to_base64(CAST('a' AS BLOB))",
+        duckdb="VARCHAR",
+        postgres=ABSENT,
+        mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),
+        snowflake=ABSENT,
+        bigquery="STRING",
+        redshift=ABSENT,
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=ABSENT,
+        clickhouse="String",
+        oracle=ABSENT,
+        trino="VARCHAR"),
+
+    # arithmetic (backlog): the audit's backlog
+    Function(exp.SafeDivide, CONSERVATIVE, name="safe_divide", signatures=[("this", "expression")], spelling="bigquery", example="safe_divide(4, 2)",
+        duckdb=ABSENT,
+        postgres=ABSENT,
+        mysql=ABSENT,
+        snowflake=ABSENT,
+        bigquery=BIGQUERY_MATH,
+        redshift=ABSENT,
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+
+    # json: the audit's backlog
+    Function("Anonymous:json_array_length", CONSERVATIVE, signatures=[("*expressions",)], example="json_array_length('[1, 2]')",
+        duckdb="UBIGINT",
+        postgres="INTEGER",
+        mysql=ABSENT,
+        snowflake=ABSENT,
+        bigquery=ABSENT,
+        redshift="BIGINT",
+        databricks="INT",
+        spark="INT",
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino="BIGINT"),
+    Function(exp.JSONExtractArray, CONSERVATIVE, name="json_extract_array", signatures=[("this", "expression")], spelling="bigquery", example="json_extract_array('[1]', '$')",
+        duckdb=ABSENT,
+        postgres=ABSENT,
+        mysql=ABSENT,
+        snowflake=ABSENT,
+        bigquery=unmodelled(Reason.COMPOSITE),
+        redshift=ABSENT,
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function(exp.JSONFormat, CONSERVATIVE, name="json_format", signatures=[("this", "options")], spelling="trino", example="json_format(CAST('[1]' AS JSON))",
+        duckdb=ABSENT,
+        postgres=ABSENT,
+        mysql=ABSENT,
+        snowflake="VARCHAR",
+        bigquery="STRING",
+        redshift=ABSENT,
+        databricks="STRING",
+        spark="STRING",
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino="VARCHAR"),
+
+    # composites: the audit's backlog
+    Function(exp.Split, CONSERVATIVE, signatures=[("this", "expression", "limit")], example="split('a,b', ',')",
+        duckdb=unmodelled(Reason.COMPOSITE),
+        postgres=ABSENT,
+        mysql=ABSENT,
+        snowflake=unmodelled(Reason.COMPOSITE),
+        bigquery=unmodelled(Reason.COMPOSITE),
+        redshift=ABSENT,
+        databricks=ABSENT,
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=unmodelled(Reason.COMPOSITE)),
+    Function(exp.RegexpSplit, CONSERVATIVE, name="split", signatures=[("this", "expression", "limit")], spelling="spark", example="split('a,b', ',')",
+        duckdb=ABSENT,
+        postgres=ABSENT,
+        mysql=ABSENT,
+        snowflake=ABSENT,
+        bigquery=ABSENT,
+        redshift=ABSENT,
+        databricks=unmodelled(Reason.COMPOSITE),
+        spark=unmodelled(Reason.COMPOSITE),
+        hive=unmodelled(Reason.COMPOSITE),
+        sqlite=ABSENT,
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino=ABSENT),
+    Function(exp.ArraySize, CONSERVATIVE, name="array_length", signatures=[("this", "expression")], example="array_length([1, 2])",
+        duckdb="BIGINT",
+        postgres="INTEGER",
+        mysql=ABSENT,
+        snowflake="NUMBER",
+        bigquery="INT64",
+        redshift=ABSENT,
+        databricks="INT",
+        spark="INT",
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="UInt64",
+        oracle=ABSENT,
+        trino="BIGINT"),
+    Function(exp.Struct, CONSERVATIVE, name="struct", signatures=[("*expressions",)], example="{'a': 1}",
+        duckdb=unmodelled(Reason.COMPOSITE),
+        postgres=unmodelled(Reason.COMPOSITE),
+        mysql=ABSENT,
+        snowflake=unmodelled(Reason.COMPOSITE),
+        bigquery=unmodelled(Reason.COMPOSITE),
+        redshift=unmodelled(Reason.COMPOSITE),
+        databricks=unmodelled(Reason.COMPOSITE),
+        spark=unmodelled(Reason.COMPOSITE),
+        hive=unmodelled(Reason.COMPOSITE),
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=unmodelled(Reason.COMPOSITE),
+        trino=unmodelled(Reason.COMPOSITE)),
+    Function(exp.Array, CONSERVATIVE, name="array", signatures=[("*expressions",)], example="[1, 2]",
+        duckdb=unmodelled(Reason.COMPOSITE),
+        postgres=unmodelled(Reason.COMPOSITE),
+        mysql=ABSENT,
+        snowflake=unmodelled(Reason.COMPOSITE),
+        bigquery=unmodelled(Reason.COMPOSITE),
+        redshift=unmodelled(Reason.COMPOSITE),
+        databricks=unmodelled(Reason.COMPOSITE),
+        spark=unmodelled(Reason.COMPOSITE),
+        hive=unmodelled(Reason.COMPOSITE),
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=unmodelled(Reason.COMPOSITE),
+        oracle=unmodelled(Reason.COMPOSITE),
+        trino=unmodelled(Reason.COMPOSITE)),
+
+    # math (backlog): the audit's backlog
+    Function(exp.IsNan, CONSERVATIVE, name="isnan", signatures=[("this",)], example="isnan(1.5)",
+        duckdb="BOOLEAN",
+        postgres=ABSENT,
+        mysql=ABSENT,
+        snowflake=ABSENT,
+        bigquery="BOOL",
+        redshift=ABSENT,
+        databricks="BOOLEAN",
+        spark="BOOLEAN",
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="UInt8",
+        oracle=ABSENT,
+        trino="BOOLEAN"),
+
+    # geography: the audit's backlog
+    Function("Anonymous:st_area", CONSERVATIVE, signatures=[("*expressions",)], example="st_area(g)",
+        duckdb=ABSENT,
+        postgres="DOUBLE PRECISION",
+        mysql="DOUBLE",
+        snowflake="FLOAT",
+        bigquery="FLOAT64",
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino="DOUBLE"),
+    Function("Anonymous:st_intersects", CONSERVATIVE, signatures=[("*expressions",)], example="st_intersects(g, h)",
+        duckdb=ABSENT,
+        postgres="BOOLEAN",
+        mysql="BIGINT",
+        snowflake="BOOLEAN",
+        bigquery="BOOL",
+        redshift="BOOLEAN",
+        databricks="BOOLEAN",
+        spark=ABSENT,
+        hive=ABSENT,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=ABSENT,
+        oracle=ABSENT,
+        trino="BOOLEAN"),
 
 )

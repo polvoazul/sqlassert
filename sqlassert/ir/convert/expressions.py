@@ -221,7 +221,7 @@ class _Expressions:
             return self._typed_call(expression, ir.Call(origin=origin, function=function, arguments=arguments, description=description))
         if isinstance(expression, _NOT_A_FUNCTION_OF_ITS_COLUMNS):
             # A function SQLGlot does not know has the type the dialect gives it, if any.
-            opaque = ir.OpaqueExpression(origin=origin, description=description, typing=functions.fixed_typing(self.dialect, expression) if isinstance(expression, exp.Anonymous) else None)
+            opaque = ir.OpaqueExpression(origin=origin, description=description, typing=functions.fixed_typing(self.dialect, expression) if isinstance(expression, exp.Anonymous) or functions.volatile(self.dialect, expression) else None)
             if isinstance(expression, exp.Anonymous):
                 self._typed_call(expression, opaque)
             if isinstance(expression, exp.Window):
