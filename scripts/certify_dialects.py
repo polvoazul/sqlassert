@@ -1,7 +1,8 @@
 """Certify sqlassert's dialect facts against a real engine.
 
 Every claim `sqlassert/dialects.py` makes about a dialect, and every Builtin
-fact `ir/convert/builtins.dialect_builtins` derives from it, is a Fact here, with a
+fact and result type the function table (`sqlassert/functions/table.py`)
+states for it, is a Fact here, with a
 probe generated from it: SQL whose result confirms or refutes the claim on an
 engine. `docs/dialect-provenance.json` records where each fact comes from:
 `{"engine": [versions it passed on]}`, `{"undefined": [versions that cannot
@@ -54,7 +55,8 @@ sys.path.insert(0, str(ROOT))
 
 from sqlassert.dialects import MODELLED_DIALECTS, DialectSemantics, semantics  # noqa: E402
 from sqlassert.ir import model as ir  # noqa: E402
-from sqlassert.ir.convert.builtins import _HASH_NAMES, dialect_builtins  # noqa: E402
+from sqlassert import functions  # noqa: E402
+from sqlassert.functions import table as function_table  # noqa: E402
 from sqlassert.sql_parse import sqlassert_dialect  # noqa: E402
 
 PROVENANCE = ROOT / "docs" / "dialect-provenance.json"
@@ -223,13 +225,14 @@ def _shape(name: str, dialect: str) -> _Shape:
     return _DIALECT_SHAPES.get((dialect, name)) or _SHAPES[name]
 
 
-# The flag each Builtin's totality and injectivity rest on (`dialect_builtins`).
+# The flag each Builtin's totality and injectivity rest on (`functions/table.py`).
 _ARITHMETIC = {"+", "-", "*", "unary -", "CAST", "abs", "floor", "ceil"}
 _DIVISION = {"/", "//", "%"}
 _TEXT = {
-    "||": "pipes=None", "concat": "concat=None", "concat_ws": "concat_ws=None",
+    "||": "make `||` CONSERVATIVE in functions/table.py", "concat": "make concat CONSERVATIVE in functions/table.py",
+    "concat_ws": "make concat_ws CONSERVATIVE in functions/table.py",
     "trim": "empty_string_is_null=True",
-    **{name: f"make {name} non-total in ir/convert/builtins.dialect_builtins" for name in ("lower", "upper", "length")},
+    **{name: f"make {name} non-total in functions/table.py" for name in ("lower", "upper", "length")},
 }
 
 
@@ -242,7 +245,7 @@ def _total_flag(name: str) -> str:
 
 
 def _builtin_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
-    for node, (builtin, keys) in dialect_builtins(meaning).items():
+    for node, (builtin, keys) in functions.modelled_builtins(dialect, meaning).items():
         shape = _shape(builtin.name, dialect)
         variadic = builtin.variadic
         count = len(shape.ordinary) + (1 if variadic else 0)  # two repetitions
@@ -294,7 +297,7 @@ def _builtin_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
         strict_positions = [i for i, flag in enumerate(strict) if flag]
         if strict_positions:
             checks = tuple(check for i in strict_positions for check in probe(null_at(ordinary, [i]), "true"))
-            weaken = "greatest=None" if label in ("greatest", "least") else f"make {label} non-strict in ir/convert/builtins.dialect_builtins"
+            weaken = f"make {label} CONSERVATIVE in functions/table.py" if label in ("greatest", "least") else f"make {label} non-strict in functions/table.py"
             yield Fact(f"strict({label})", weaken, checks)
         if total is not None:
             free = [i for i, flag in enumerate(total) if not flag]
@@ -307,7 +310,7 @@ def _builtin_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
                 check for i in range(count)
                 for check in probe(null_at(ordinary, [j for j in range(count) if j != i]), "error or true", accepted_error=_DATA_ERROR)
             )
-            yield Fact(f"skips_null({label})", "greatest=None", checks)
+            yield Fact(f"skips_null({label})", f"make {label} CONSERVATIVE in functions/table.py", checks)
 
 
 # The messages of an error that is the engine checking a value: integer overflow, a
@@ -492,7 +495,7 @@ _RESULT_TYPE_CALLS: dict[str, tuple[str, ...]] = {
     "DateFromParts": ("make_date(2020, 1, 1)", "make_date(CAST(2020 AS BIGINT), 1, 1)"),
 }
 # Calls of a function whose result type follows an argument's
-# (`DialectSemantics.argument_result_types`), with `{}` for that argument
+# (`functions/table.py`), with `{}` for that argument
 # (DuckDB spelling, read as the dialect's); and literals of each argument type.
 _ARGUMENT_RESULT_CALLS: dict[str, str] = {
     "TimestampTrunc": "date_trunc('month', {})",
@@ -517,22 +520,75 @@ _TYPE_OF = {"duckdb": "typeof({})", "postgres": "pg_typeof({})::text", "trino": 
 _BIND_ERROR = r"(?i)no function matches|unexpected parameters \(.*\) for function|function .*\(.*\) does not exist"
 
 
+# The function table's result types as facts: a fixed type (`result_type(Node)=TYPE`),
+# one that keeps its argument's (`result_type(Node,*)==`), and one that follows
+# the family of its argument, probed over the types of each family the
+# dialect's table was certified with (`result_type(Node,ARGTYPE)=TYPE`).
+_HASH_NODES = {"MD5", "SHA", "SHA2", "MD5Digest", "SHA1Digest", "SHA2Digest"}
+_ARGUMENT_TYPES: dict[str, dict[str, tuple[str, ...]]] = {
+    "duckdb": {
+        "date": ("DATE",), "timestamp": ("TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS"),
+        "timestamptz": ("TIMESTAMP WITH TIME ZONE",), "text": ("VARCHAR",),
+    },
+    "postgres": {
+        "date": ("DATE",), "timestamp": ("TIMESTAMP",), "timestamptz": ("TIMESTAMP WITH TIME ZONE",), "text": ("TEXT", "VARCHAR"),
+        "integer": ("SMALLINT", "INTEGER", "BIGINT"), "float": ("REAL", "DOUBLE PRECISION"), "decimal": ("NUMERIC",),
+    },
+    "redshift": {"date": ("DATE",), "timestamp": ("TIMESTAMP",), "timestamptz": ("TIMESTAMP WITH TIME ZONE",), "text": ("VARCHAR",)},
+    "snowflake": {"text": ("VARCHAR",)},
+    "trino": {"text": ("VARCHAR",)},
+    "spark": {"text": ("STRING",)},
+    "databricks": {"text": ("STRING",)},
+    "bigquery": {"integer": ("INT64",), "float": ("FLOAT64",), "decimal": ("NUMERIC",)},
+}
+
+
+def _fixed_result_types(dialect: str) -> list[tuple[str, str]]:
+    """The functions whose result type the dialect's table fixes, each as (node, type)."""
+    return [
+        (function.key, typing) for function in functions.FUNCTIONS
+        if isinstance(typing := functions.keyword(function, dialect), str)
+    ]
+
+
+def _argument_result_types(dialect: str) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
+    """The functions whose result type follows an argument's, each as (node,
+    ((argument type, result type), ...)), `("*", "=")` for one that keeps it."""
+    found: list[tuple[str, tuple[tuple[str, str], ...]]] = []
+    for function in functions.FUNCTIONS:
+        typing = functions.keyword(function, dialect)
+        if isinstance(typing, function_table.Keep) and typing.index == 0:
+            found.append((function.key, (("*", "="),)))
+        elif (
+            isinstance(typing, function_table.OnArg) and typing.index == 0
+            and all(isinstance(branch, str) for branch in typing.branches.values())
+        ):
+            mapping = tuple(
+                (argument_type, str(branch)) for family, branch in typing.branches.items()
+                for argument_type in _ARGUMENT_TYPES.get(dialect, {}).get(family, ())
+            )
+            if mapping:
+                found.append((function.key, mapping))
+    return found
+
+
 def _result_type_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
     """Each claimed result type, probed over every listed argument type. The
     first call must run (a hash's from its Builtin shape); the others may be
     rejected for their argument types, which claims nothing there."""
-    hashes = _HASH_NAMES
-    for node, type_name in meaning.result_types:
+    names = {function.key: function.name for function in functions.FUNCTIONS if function.key in _HASH_NODES}
+    for node, type_name in _fixed_result_types(dialect):
         calls: list[Expr] = []
-        if node in hashes:
-            shape = _shape(hashes[node], dialect)
+        if node in names:
+            shape = _shape(names[node], dialect)
             calls.append(getattr(exp, node)(this=shape.ordinary[0], **dict(shape.extra)))
         for call in _RESULT_TYPE_CALLS.get(node, ()):
             parsed = sqlglot.parse_one(call, read="duckdb")
             if (f"Anonymous:{parsed.name.lower()}" if isinstance(parsed, exp.Anonymous) else type(parsed).__name__) == node and _writable(parsed, dialect):
                 calls.append(parsed)
+        remedy = f"make {node} UNDECIDED for {dialect} in functions/table.py"
         if dialect not in _TYPE_OF or not calls:
-            yield Fact(f"result_type({node})={type_name}", f"drop {node} from result_types in dialects.py", (
+            yield Fact(f"result_type({node})={type_name}", remedy, (
                 Check("", "true", problem=f"{dialect} has no type function, or there is no probe call for {node}"),
             ))
             continue
@@ -543,12 +599,12 @@ def _result_type_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact
             )
             for index, call in enumerate(calls)
         )
-        yield Fact(f"result_type({node})={type_name}", f"drop {node} from result_types in dialects.py", checks)
-    for node, _, mapping in meaning.argument_result_types:
+        yield Fact(f"result_type({node})={type_name}", remedy, checks)
+    for node, mapping in _argument_result_types(dialect):
         template = _ARGUMENT_RESULT_CALLS.get(node)
         for argument_type, type_name in mapping:
             name = f"result_type({node},{argument_type})={type_name}"
-            remedy = f"drop {argument_type} of {node} from argument_result_types in dialects.py"
+            remedy = f"drop {argument_type} of {node} for {dialect} from functions/table.py"
             if dialect not in _TYPE_OF or template is None or (argument_type != "*" and argument_type not in _ARGUMENT_VALUES):
                 yield Fact(name, remedy, (Check("", "true", problem=f"{dialect} has no type function, or there is no probe call for {node}"),))
                 continue

@@ -55,6 +55,9 @@ the common, well-defined SQL.
 - Domain language: `CONTEXT.md`. Use its terms; it lists terms to avoid.
 - Implementation conventions: `docs/implementation-conventions.md`.
 - Rule style: `sqlassert/rules/STYLEGUIDE.md`.
+- Functions: `sqlassert/functions/table.py` is the one place a function's
+  properties and result type are decided, for every dialect (docs/dialects.md,
+  "Function table"; issue 81).
 - Test style: SQL cases in `tests/*.sqltest` (format in `tests/sqltest.py`;
   see "Tests" in `docs/implementation-conventions.md`).
 - Open work: `docs/issues/` (list in `docs/issues/list.md`). Marketing

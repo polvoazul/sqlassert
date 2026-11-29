@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from sqlglot import Expr, exp
 
 from sqlassert import ir
+from sqlassert.declared_types import declared_typing
 from sqlassert.ir.names import repeated_names
 from sqlassert.properties import EnumeratedDomain, NonNullColumn, UniqueSet
 from sqlassert.provenance import Origin
@@ -206,7 +207,7 @@ class _Sources:
         kind = None if literals is None else self._values_type(literals)
         if kind is None:
             return column
-        return replace(column, typing=self._declared_typing(kind))
+        return replace(column, typing=declared_typing(kind, self.dialect))
 
     def _values_type(self: IrParser, literals: list[ir.LiteralValue | None]) -> exp.DataType | None:
         """The type a VALUES column of these literals (None for NULL) has in

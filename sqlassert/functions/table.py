@@ -1,0 +1,2080 @@
+"""The function table: what sqlassert knows of each SQL function and operator,
+one `Function` per SQLGlot node, decided for every modelled dialect.
+
+The file opens with the vocabulary the entries are written in, then the
+shorthand constants built from it, then the entries by domain. An entry gives
+the node's property function (strictness, totality, which arguments it is
+one-to-one in: ADR 0011) and, in one required keyword per dialect, its result
+type. A missing keyword is an error for the type checker and at import, so
+every dialect is decided explicitly: `UNDECIDED` is the answer for one not
+yet looked at, `unmodelled(Reason.X)` for one looked at and not modelled.
+
+`functions/load.py` builds one dialect's Builtins from the entries; nothing
+else reads this file's data. A result type is a claim about the dialect's
+latest release under its default settings (ADR 0006); `docs/dialects.md`
+argues them, and a fact tentative from memory is true like any other
+(AGENTS.md).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from enum import Enum
+from typing import overload
+
+from sqlglot import Expr, exp
+
+from sqlassert import ir
+from sqlassert.declared_types import cast_table
+from sqlassert.dialects import MODELLED_DIALECTS, DialectSemantics
+
+
+# ---------------------------------------------------------------------------
+# The vocabulary: result types
+# ---------------------------------------------------------------------------
+
+INT: ir.TypeFamily = "integer"
+DECIMAL: ir.TypeFamily = "decimal"
+FLOAT: ir.TypeFamily = "float"
+TEXT: ir.TypeFamily = "text"
+BOOLEAN: ir.TypeFamily = "boolean"
+UUID: ir.TypeFamily = "uuid"
+DATE: ir.TypeFamily = "date"
+TIME: ir.TypeFamily = "time"
+TIMESTAMP: ir.TypeFamily = "timestamp"
+TIMESTAMPTZ: ir.TypeFamily = "timestamptz"
+
+
+class Reason(Enum):
+    """Why a function has no result type in a dialect, though it was looked
+    at. The value is the text the docs and explanations show."""
+
+    STORAGE_CLASS = "a SQLite value's type is its own storage class, not its expression's"
+    NOT_A_NUMBER = "an operand is not a number"
+    ARGUMENT_TYPE_UNLISTED = "the dialect's result type for this argument type is not modelled"
+    DIVISION = "the result type of a division depends on the dialect and the operands (an integer, or a DECIMAL)"
+    WRAPS_ARGUMENT = "the result type follows its argument's wrapper (Nullable, LowCardinality)"
+    OVERLOADED = "the result type differs by overload (arrays, bytes, the number of arguments)"
+    FINER_THAN_FAMILY = "the result type is finer than the argument's family (ClickHouse's abs of Int32 is UInt32)"
+    DEPENDS_ON_LITERAL = "the result type depends on a literal argument (a unit, a format)"
+    KEEPS_ARGUMENT_PARAMETERS = "the result carries its argument's length and collation"
+
+
+@dataclass(frozen=True)
+class Keep:
+    """Exactly argument `index`'s type, parameters included (`abs`, `upper`)."""
+
+    index: int
+
+
+@dataclass(frozen=True)
+class FamilyOf:
+    """Argument `index`'s base type with its parameters dropped: `DECIMAL(10,2)`
+    gives a decimal of no claimed precision or scale, `BIGINT` stays `BIGINT`,
+    `VARCHAR(10)` gives `VARCHAR`. Never some integer: an integer's width
+    matters to a comparison."""
+
+    index: int
+
+
+@dataclass(frozen=True)
+class OnArg:
+    """Branch on argument `index`'s family: each value a typing or a type
+    name, so branches nest. An argument of unknown type gives no type, and
+    `otherwise` (required) answers every other known family."""
+
+    index: int
+    branches: Mapping[ir.TypeFamily, Typing]
+    otherwise: Typing
+
+
+@dataclass(frozen=True)
+class Common:
+    """The type the arguments at `indices` share: the widest among integers, a
+    string literal taking its neighbour's type, NULL taking any."""
+
+    indices: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Target:
+    """A CAST's target type, captured where the CAST is written."""
+
+
+@dataclass(frozen=True)
+class Absent:
+    """No SQL in the dialect parses to the node."""
+
+
+@dataclass(frozen=True)
+class Undecided:
+    """Not yet decided for the dialect: the ratchet's count (a test pins it)."""
+
+
+@dataclass(frozen=True)
+class Unmodelled:
+    """The function exists in the dialect, or a branch of it has no type, and
+    is not modelled: the `Reason` says why."""
+
+    reason: Reason
+
+
+# A fixed type is a plain string, in the dialect's spelling (`"DOUBLE PRECISION"`).
+type Typing = str | Keep | FamilyOf | OnArg | Common | Target | Absent | Undecided | Unmodelled
+
+target = Target()
+ABSENT = Absent()
+UNDECIDED = Undecided()
+
+
+def keep(index: int) -> Keep:
+    """The type of argument `index`, exactly (parameters included)."""
+    return Keep(index)
+
+
+def family(index: int) -> FamilyOf:
+    """The base type of argument `index`, its parameters dropped."""
+    return FamilyOf(index)
+
+
+def on_arg(index: int, branches: Mapping[ir.TypeFamily, Typing], *, otherwise: Typing) -> OnArg:
+    """Branch on the family of argument `index`; `otherwise` for any other known family."""
+    return OnArg(index, branches, otherwise)
+
+
+def common(*indices: int) -> Common:
+    """The type the arguments at `indices` share."""
+    return Common(indices)
+
+
+def unmodelled(reason: Reason) -> Unmodelled:
+    """Looked at, and not modelled, for this `reason`."""
+    return Unmodelled(reason)
+
+
+# ---------------------------------------------------------------------------
+# The vocabulary: property functions
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Shape:
+    """The call a property function builds a Builtin for: its `name`, its
+    `arity` of fixed parameters, and whether the last parameter repeats."""
+
+    name: str
+    arity: int
+    variadic: bool = False
+
+
+# A property function: the Builtin of a call shape, its strictness, totality
+# and which arguments it is one-to-one in (ADR 0011), as a dialect's
+# `DialectSemantics` flags make them. It has no typing yet: the loader adds it.
+type Properties = Callable[[Shape, DialectSemantics], ir.Builtin]
+
+
+@dataclass(frozen=True)
+class PerDialect:
+    """The properties differ by dialect beyond `DialectSemantics`' flags, so
+    each keyword pairs its typing with its property function."""
+
+
+PER_DIALECT = PerDialect()
+
+
+def _constant(shape: Shape, strict: bool, total: bool | None, repeated: tuple[bool, bool] | None = None, *, skips_null: bool = False) -> ir.Builtin:
+    """A Builtin whose strictness and totality are the same for every call:
+    strict in each parameter or none, total in each (None: never total)."""
+    flags = (strict,) * shape.arity
+    return ir.Builtin.constant(
+        shape.name, flags, None if total is None else (total,) * shape.arity,
+        repeated=repeated if shape.variadic else None, skips_null=skips_null,
+    )
+
+
+def STRICT(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """NULL exactly when an argument is: strict and total in each. Text
+    functions take any value as text, so no cast fails."""
+    return _constant(shape, True, True, (True, True))
+
+
+def STRICT_CHECKED(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """Strict, and total where arithmetic is checked (`checked_arithmetic`):
+    a number read from bad text is an error only where a bad CAST is
+    (SQLite's `floor('x')` is NULL though its comparisons raise)."""
+    return _constant(shape, True, True if meaning.checked_arithmetic else None, (True, True))
+
+
+def STRICT_CASTS(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """Strict, and total where a failed implicit cast raises (`casts_raise`; in
+    Hive `1 < 'x'` is NULL): comparisons, LIKE, NOT and the bitwise operators."""
+    return _constant(shape, True, True if meaning.casts_raise else None, (True, True))
+
+
+def STRICT_UNLESS_EMPTY_IS_NULL(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """Strict, and total unless an empty string is NULL (`trim(' ')` is '', so NULL in Oracle)."""
+    return _constant(shape, True, None if meaning.empty_string_is_null else True, (True, True))
+
+
+def STRICT_IN_FIRST(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """NULL for a NULL first argument and, through the others, only sometimes:
+    `nullif(a, b)` is NULL when its arguments are equal, `xs[i]` when `i` is
+    out of range or the element NULL."""
+    return ir.Builtin.constant(shape.name, (True,) + (False,) * (shape.arity - 1), None)
+
+
+def BETWEEN(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """`1 BETWEEN NULL AND 0` is FALSE: strict in the value alone, and total
+    where a failed implicit cast raises."""
+    return ir.Builtin.constant(shape.name, (True, False, False), (True, True, True) if meaning.casts_raise else None)
+
+
+def CONSERVATIVE(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """Nothing known of its strictness or totality: a pure function that
+    respects equality in the arguments compared by identity, reflects it in none."""
+    return _constant(shape, False, None, (False, False))
+
+
+def SKIPS_NULL(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """NULL only when every argument is: `greatest(NULL, 1)` is 1."""
+    return _constant(shape, False, None, (False, False), skips_null=True)
+
+
+def NULL_IF_ANY(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """NULL when any argument is, and perhaps otherwise: `greatest(NULL, 1)` is NULL."""
+    return _constant(shape, True, None, (True, False))
+
+
+def NEVER_NULL(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """A NULL argument is skipped, so it is never NULL: `concat(NULL)` is ''."""
+    return ir.Builtin.constant(shape.name, (False,) * shape.arity, (False,) * shape.arity, repeated=(False, False) if shape.variadic else None)
+
+
+def LENIENT(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """A NULL argument does not make it NULL, though two non-null ones make it
+    non-null: Postgres's `ARRAY[1] || NULL` is `{1}`."""
+    return _constant(shape, False, True)
+
+
+def SEPARATOR_STRICT(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """`concat_ws(sep, value, ...)` skipping NULL values: strict and total in
+    the separator alone, `concat_ws(',', NULL)` is ''."""
+    return ir.Builtin.constant(shape.name, (True,), (True,), repeated=(False, False))
+
+
+def _exact(argument: ir.Argument) -> bool:
+    return argument.typing is not None and argument.typing.exact_numeric
+
+
+def _numeric(argument: ir.Argument) -> bool:
+    """An exact number or a float: arithmetic over floats respects their
+    equality, since the only distinct floats that compare equal, -0.0 and
+    0.0, give results that compare equal under `+`, `-` and `*`."""
+    return argument.typing is not None and (argument.typing.exact_numeric or argument.typing.floating)
+
+
+def _non_zero(argument: ir.Argument) -> bool:
+    """A numeric literal whose value is not zero."""
+    literal = argument.literal
+    if literal is None or literal.type != "numeric":
+        return False
+    try:
+        return Decimal(literal.text) != 0
+    except InvalidOperation:
+        return False
+
+
+def SUM(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """`+`, `-` or negation: strict, total where arithmetic is checked, and
+    over exact numbers one-to-one in each operand, the others fixed (`a + 1`,
+    `10 - a`, `-a`). A float rounds (1e16 + 1 = 1e16). It respects equality
+    over any numbers (`_numeric`). Values are assumed to stay in range (ADR 0007)."""
+    name, arity, checked = shape.name, shape.arity, meaning.checked_arithmetic
+    strict = (True,) * arity
+
+    def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+        exact = all(_exact(argument) for argument in arguments)
+        if exact:
+            reason = f"{name} of exact numbers is one-to-one in each operand"
+        else:
+            reason = f"{name} is one-to-one only over exact numbers: a float rounds (1e16 + 1 = 1e16)"
+        numeric = all(_numeric(argument) for argument in arguments)
+        return ir.CallProperties(
+            strict=strict, total=strict if checked else None, respects=(numeric,) * arity, reflects=(exact,) * arity, reason=reason,
+        )
+
+    return ir.Builtin(name, arity, properties)
+
+
+def PRODUCT(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """`*`: strict, total where arithmetic is checked, and over exact numbers
+    one-to-one in an operand when the other is a non-zero literal (`a * 2`;
+    `a * 0` is 0 for every `a`)."""
+    checked = meaning.checked_arithmetic
+
+    def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+        left, right = arguments
+        exact = _exact(left) and _exact(right)
+        reflects = (exact and _non_zero(right), exact and _non_zero(left))
+        if not exact:
+            reason = "* is one-to-one only over exact numbers: a float rounds"
+        elif any(reflects):
+            reason = "* of exact numbers by a non-zero literal is one-to-one in the other operand"
+        else:
+            reason = "* is one-to-one only by a non-zero literal: x * 0 is 0 for every x"
+        numeric = _numeric(left) and _numeric(right)
+        return ir.CallProperties(
+            strict=(True, True), total=(True, True) if checked else None, respects=(numeric, numeric), reflects=reflects, reason=reason,
+        )
+
+    return ir.Builtin(shape.name, 2, properties)
+
+
+# Two values each division operator makes one, for its reason.
+_MERGED_BY = {"/": "7 / 2 = 6 / 2 where it truncates integers", "//": "7 // 2 = 6 // 2", "%": "7 % 2 = 9 % 2"}
+
+
+def DIVISION(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """`/`, integer division or `%`: strict, and total where division by zero
+    raises (`checked_division`), or where arithmetic is checked
+    (`checked_arithmetic`) and the divisor is a non-zero literal, which
+    leaves no division by zero to give NULL. One-to-one in no operand; it
+    respects equality only in an operand compared by identity (`1 / -0.0` is
+    `-inf`, `1 / 0.0` is `inf`)."""
+    name = shape.name
+
+    def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+        total = meaning.checked_division or meaning.checked_arithmetic and _non_zero(arguments[1])
+        return ir.CallProperties(
+            strict=(True, True), total=(True, True) if total else None, respects=ir.identity_arguments(arguments),
+            reflects=(False, False), reason=f"{name} is one-to-one in no operand ({_MERGED_BY[name]})",
+        )
+
+    return ir.Builtin(name, 2, properties)
+
+
+def CAST(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """CAST: strict, total where arithmetic is checked (SQLite turns a NaN into
+    NULL, MySQL a bad date CAST), and one-to-one in its operand where the
+    dialect's cast table (`DialectSemantics.casts`) says the cast from the
+    operand's type to the target keeps different values different (widening
+    or injective), into a type compared by identity: `CAST(id AS TEXT)` of an
+    integer, `CAST(d AS TIMESTAMP)` of a DATE. It respects equality where the
+    operand compares by identity (equal values are identical), or the cast
+    widens, keeping each value and so how it compares (a REAL into a DOUBLE:
+    `-0.0 = 0.0` in both); not from a DOUBLE into text, where `-0.0 = 0.0` but
+    '-0.0' <> '0.0'. The target is the call's own type (`target`)."""
+    table = cast_table(meaning)
+    checked = meaning.checked_arithmetic
+
+    def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+        source = arguments[0].typing
+        kind, why = table.classify(source, result)
+        identity = result is not None and result.identity_comparison
+        reflects = kind != "lossy" and identity
+        if kind != "lossy" and not identity:
+            why = f"{why}, but the target type does not compare by identity"
+        respects = source is not None and (source.identity_comparison or kind == "widening")
+        return ir.CallProperties(
+            strict=(True,), total=(True,) if checked else None, respects=(respects,), reflects=(reflects,), reason=why,
+        )
+
+    return ir.Builtin(shape.name, 1, properties)
+
+
+# ---------------------------------------------------------------------------
+# The vocabulary: an entry
+# ---------------------------------------------------------------------------
+
+# The argument keys of a call, in order, as SQLGlot's node names them: a key
+# with a leading `*` is a list whose last element repeats (`*expressions`).
+type Signature = tuple[str, ...]
+
+# What a keyword gives: a typing, or, in an entry of `PER_DIALECT` properties, the typing and its property function.
+type Paired = tuple[Typing, Properties]
+type Keyword = Typing | Paired
+
+# The dialects an entry decides, in the order its keywords are written.
+DIALECTS = (
+    "duckdb", "postgres", "mysql", "snowflake", "bigquery", "redshift", "databricks", "spark", "hive", "sqlite", "clickhouse", "oracle", "trino",
+)
+
+
+class Function:
+    """What is known of one SQLGlot node (`Anonymous:<name>` for a function
+    SQLGlot does not know) in every dialect.
+
+    `properties` is the property function, or `PER_DIALECT`. `signatures` are
+    the argument keys a call of the node reads, one per way to write it; a
+    call carrying another argument is no call of the function (`floor(x, 2)`),
+    unless the key is in `ignores`. `example` is a call in DuckDB spelling,
+    which parses to the node. The name labels the Builtin in explanations
+    (`name`, else the node's SQL name). Each dialect is a keyword, all required."""
+
+    node: type[Expr] | str
+    properties: Properties | PerDialect
+    signatures: Sequence[Signature]
+    example: str
+    name: str
+    ignores: tuple[str, ...]
+    keywords: Mapping[str, Keyword]
+
+    @overload
+    def __init__(
+        self, node: type[Expr] | str, properties: Properties, *, signatures: Sequence[Signature], example: str, name: str = "",
+        ignores: tuple[str, ...] = (),
+        duckdb: Typing, postgres: Typing, mysql: Typing, snowflake: Typing, bigquery: Typing, redshift: Typing, databricks: Typing,
+        spark: Typing, hive: Typing, sqlite: Typing, clickhouse: Typing, oracle: Typing, trino: Typing,
+    ) -> None: ...
+
+    @overload
+    def __init__(
+        self, node: type[Expr] | str, properties: PerDialect, *, signatures: Sequence[Signature], example: str, name: str = "",
+        ignores: tuple[str, ...] = (),
+        duckdb: Paired, postgres: Paired, mysql: Paired, snowflake: Paired, bigquery: Paired, redshift: Paired, databricks: Paired,
+        spark: Paired, hive: Paired, sqlite: Paired, clickhouse: Paired, oracle: Paired, trino: Paired,
+    ) -> None: ...
+
+    def __init__(
+        self, node: type[Expr] | str, properties: Properties | PerDialect, *, signatures: Sequence[Signature], example: str, name: str = "",
+        ignores: tuple[str, ...] = (), **keywords: Keyword,
+    ) -> None:
+        if set(keywords) != set(DIALECTS):
+            raise TypeError(f"{node}: the keywords must be exactly {sorted(DIALECTS)}, not {sorted(keywords)}")
+        paired = [isinstance(keyword, tuple) for keyword in keywords.values()]
+        if isinstance(properties, PerDialect) != all(paired) or any(paired) != all(paired):
+            raise TypeError(f"{node}: PER_DIALECT properties pair a property function with the typing in every keyword, and no other entry does")
+        self.node = node
+        self.properties = properties
+        self.signatures = tuple(signatures)
+        self.example = example
+        self.ignores = ignores
+        self.keywords = keywords
+        if not name:
+            if isinstance(node, str):
+                name = node.split(":", 1)[1]
+            else:
+                names = node.sql_names() if issubclass(node, exp.Func) else []
+                if not names:
+                    raise TypeError(f"{node.__name__}: a node with no SQL name needs a `name`")
+                name = names[0].lower()
+        self.name = name
+
+    @property
+    def key(self) -> str:
+        """The node's name, `Anonymous:<name>` for a function SQLGlot does not know."""
+        return self.node if isinstance(self.node, str) else self.node.__name__
+
+
+assert set(DIALECTS) == MODELLED_DIALECTS, "the table decides exactly the dialects dialects.py models"
+
+
+# ---------------------------------------------------------------------------
+# Shorthands
+# ---------------------------------------------------------------------------
+
+# The result of `+`, `-` and `*` over two typed operands, in every dialect:
+# values are assumed to stay in range (ADR 0007), so overflow does not change
+# it. A float operand makes the result a float. Integers give the widest
+# integer; any other arithmetic over exact numbers is a decimal, whose
+# precision is not claimed (`family` of a decimal). An operand of unknown type
+# gives none, and so does one that is no number beside no float.
+# Provenance: DuckDB 2.0.0 `typeof` (`x + 1`, `x * 2` of an integer type keep
+# it; `DECIMAL(10,2) + 1` is `DECIMAL(13,2)`); other engines from memory
+# (docs/dialects.md, "Types of computed expressions").
+PROMOTED = on_arg(0, {
+    FLOAT: on_arg(1, {}, otherwise=keep(0)),
+    DECIMAL: on_arg(1, {FLOAT: keep(1), DECIMAL: family(0), INT: family(0)}, otherwise=unmodelled(Reason.NOT_A_NUMBER)),
+    INT: on_arg(1, {FLOAT: keep(1), DECIMAL: family(1), INT: common(0, 1)}, otherwise=unmodelled(Reason.NOT_A_NUMBER)),
+}, otherwise=on_arg(1, {FLOAT: keep(1)}, otherwise=unmodelled(Reason.NOT_A_NUMBER)))
+
+# The negation of an exact number or a float has its type (`-x` is `x`'s type in DuckDB 2.0.0).
+NEGATED = on_arg(0, {INT: keep(0), DECIMAL: keep(0), FLOAT: keep(0)}, otherwise=unmodelled(Reason.NOT_A_NUMBER))
+
+# `ln`, `exp`, `sqrt` and `sign` of an integer or a float are a DOUBLE
+# PRECISION in Postgres, of a NUMERIC a NUMERIC.
+POSTGRES_MATH = on_arg(0, {INT: "DOUBLE PRECISION", FLOAT: "DOUBLE PRECISION", DECIMAL: "NUMERIC"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED))
+
+# `ln`, `exp` and `sqrt` of an INT64 or a FLOAT64 are a FLOAT64, of a NUMERIC a NUMERIC.
+BIGQUERY_MATH = on_arg(0, {INT: "FLOAT64", FLOAT: "FLOAT64", DECIMAL: "NUMERIC"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED))
+
+
+# ---------------------------------------------------------------------------
+# The entries
+# ---------------------------------------------------------------------------
+
+# Notes on the keywords, by dialect (what the result-type blocks of dialects.py said before this table):
+#   duckdb: Certified with `typeof` (scripts/certify_dialects.py).
+#   postgres: Hashes certified; beyond them tentative (probed by hand on 18.6, not certified).
+#   mysql: No type function to certify result types with. Tentative (probed by hand on 8.4, not certified).
+#   snowflake: Tentative, from its docs. VARCHAR or BINARY follows the argument where a keyword keeps it.
+#   bigquery: Tentative, from its docs. String functions return STRING or BYTES as their argument is.
+#   redshift: Tentative, from its docs and memory. A CHAR argument may give a CHAR.
+#   databricks: As Spark (its keywords were never told apart), except where a property differs.
+#   spark: Tentative. Spark 4 and Databricks under ANSI mode, their default (ADR 0006).
+#   hive: Tentative, from its docs and memory.
+#   sqlite: Claims no function result type: a value's type is its own (storage class), not its expression's.
+#   clickhouse: Tentative (probed by hand on 26.10, not certified): of a Nullable or LowCardinality argument, the result is wrapped alike.
+#   oracle: Tentative, from its docs and memory: text functions return VARCHAR2 or CLOB as their argument is, math functions keep NUMBER or a binary float.
+#   trino: md5/sha1/sha256 take and return VARBINARY. Beyond the hashes, tentative (probed by hand on 484, not certified). A text result keeps its argument's length, so only those that lose it are fixed.
+
+FUNCTIONS: tuple[Function, ...] = (
+    # arithmetic
+    Function(exp.Add, SUM, name="+", signatures=[("this", "expression")], example="1 + 2",
+        duckdb=PROMOTED,
+        postgres=PROMOTED,
+        mysql=PROMOTED,
+        snowflake=PROMOTED,
+        bigquery=PROMOTED,
+        redshift=PROMOTED,
+        databricks=PROMOTED,
+        spark=PROMOTED,
+        hive=PROMOTED,
+        sqlite=PROMOTED,
+        clickhouse=PROMOTED,
+        oracle=PROMOTED,
+        trino=PROMOTED),
+    Function(exp.Sub, SUM, name="-", signatures=[("this", "expression")], example="3 - 1",
+        duckdb=PROMOTED,
+        postgres=PROMOTED,
+        mysql=PROMOTED,
+        snowflake=PROMOTED,
+        bigquery=PROMOTED,
+        redshift=PROMOTED,
+        databricks=PROMOTED,
+        spark=PROMOTED,
+        hive=PROMOTED,
+        sqlite=PROMOTED,
+        clickhouse=PROMOTED,
+        oracle=PROMOTED,
+        trino=PROMOTED),
+    Function(exp.Mul, PRODUCT, name="*", signatures=[("this", "expression")], example="2 * 3",
+        duckdb=PROMOTED,
+        postgres=PROMOTED,
+        mysql=PROMOTED,
+        snowflake=PROMOTED,
+        bigquery=PROMOTED,
+        redshift=PROMOTED,
+        databricks=PROMOTED,
+        spark=PROMOTED,
+        hive=PROMOTED,
+        sqlite=PROMOTED,
+        clickhouse=PROMOTED,
+        oracle=PROMOTED,
+        trino=PROMOTED),
+    Function(exp.Neg, SUM, name="unary -", signatures=[("this",)], example="-(1 + 1)",
+        duckdb=NEGATED,
+        postgres=NEGATED,
+        mysql=NEGATED,
+        snowflake=NEGATED,
+        bigquery=NEGATED,
+        redshift=NEGATED,
+        databricks=NEGATED,
+        spark=NEGATED,
+        hive=NEGATED,
+        sqlite=NEGATED,
+        clickhouse=NEGATED,
+        oracle=NEGATED,
+        trino=NEGATED),
+    Function(exp.Div, DIVISION, name="/", signatures=[("this", "expression")], example="4 / 2",
+        duckdb=unmodelled(Reason.DIVISION),
+        postgres=unmodelled(Reason.DIVISION),
+        mysql=unmodelled(Reason.DIVISION),
+        snowflake=unmodelled(Reason.DIVISION),
+        bigquery=unmodelled(Reason.DIVISION),
+        redshift=unmodelled(Reason.DIVISION),
+        databricks=unmodelled(Reason.DIVISION),
+        spark=unmodelled(Reason.DIVISION),
+        hive=unmodelled(Reason.DIVISION),
+        sqlite=unmodelled(Reason.DIVISION),
+        clickhouse=unmodelled(Reason.DIVISION),
+        oracle=unmodelled(Reason.DIVISION),
+        trino=unmodelled(Reason.DIVISION)),
+    Function(exp.IntDiv, DIVISION, name="//", signatures=[("this", "expression")], example="4 // 2",
+        duckdb=unmodelled(Reason.DIVISION),
+        postgres=unmodelled(Reason.DIVISION),
+        mysql=unmodelled(Reason.DIVISION),
+        snowflake=unmodelled(Reason.DIVISION),
+        bigquery=unmodelled(Reason.DIVISION),
+        redshift=unmodelled(Reason.DIVISION),
+        databricks=unmodelled(Reason.DIVISION),
+        spark=unmodelled(Reason.DIVISION),
+        hive=unmodelled(Reason.DIVISION),
+        sqlite=unmodelled(Reason.DIVISION),
+        clickhouse=unmodelled(Reason.DIVISION),
+        oracle=unmodelled(Reason.DIVISION),
+        trino=unmodelled(Reason.DIVISION)),
+    Function(exp.Mod, DIVISION, name="%", signatures=[("this", "expression")], example="5 % 2",
+        duckdb=unmodelled(Reason.DIVISION),
+        postgres=unmodelled(Reason.DIVISION),
+        mysql=unmodelled(Reason.DIVISION),
+        snowflake=unmodelled(Reason.DIVISION),
+        bigquery=unmodelled(Reason.DIVISION),
+        redshift=unmodelled(Reason.DIVISION),
+        databricks=unmodelled(Reason.DIVISION),
+        spark=unmodelled(Reason.DIVISION),
+        hive=unmodelled(Reason.DIVISION),
+        sqlite=unmodelled(Reason.DIVISION),
+        clickhouse=unmodelled(Reason.DIVISION),
+        oracle=unmodelled(Reason.DIVISION),
+        trino=unmodelled(Reason.DIVISION)),
+    Function(exp.Abs, STRICT_CHECKED, signatures=[("this",)], example="abs(-1)",
+        duckdb=keep(0),
+        postgres=keep(0),
+        mysql=keep(0),
+        snowflake=keep(0),
+        bigquery=keep(0),
+        redshift=keep(0),
+        databricks=keep(0),
+        spark=keep(0),
+        hive=keep(0),
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=unmodelled(Reason.FINER_THAN_FAMILY),  # Int32 gives UInt32
+        oracle=keep(0),
+        trino=keep(0)),
+    Function(exp.Floor, STRICT_CHECKED, signatures=[("this",)], example="floor(1.5)",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,  # `floor` and the like of an INT64 are a FLOAT64
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.Ceil, STRICT_CHECKED, signatures=[("this",)], example="ceil(1.5)",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,  # `floor` and the like of an INT64 are a FLOAT64
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+
+    # comparison, logic and bit operators
+    Function(exp.NEQ, STRICT_CASTS, name="<>", signatures=[("this", "expression")], example="1 <> 2",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.GT, STRICT_CASTS, name=">", signatures=[("this", "expression")], example="1 > 2",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.GTE, STRICT_CASTS, name=">=", signatures=[("this", "expression")], example="1 >= 2",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.LT, STRICT_CASTS, name="<", signatures=[("this", "expression")], example="1 < 2",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.LTE, STRICT_CASTS, name="<=", signatures=[("this", "expression")], example="1 <= 2",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.Like, STRICT_CASTS, name="LIKE", signatures=[("this", "expression")], example="'a' LIKE 'b'",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.ILike, STRICT_CASTS, name="ILIKE", signatures=[("this", "expression")], example="'a' ILIKE 'b'",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.Not, STRICT_CASTS, name="NOT", signatures=[("this",)], example="NOT TRUE",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.Between, BETWEEN, name="BETWEEN", signatures=[("this", "low", "high")], example="1 BETWEEN 0 AND 2",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.Nullif, STRICT_IN_FIRST, signatures=[("this", "expression")], example="nullif(1, 2)",
+        duckdb=common(0, 1),
+        postgres=common(0, 1),
+        mysql=common(0, 1),
+        snowflake=common(0, 1),
+        bigquery=common(0, 1),
+        redshift=common(0, 1),
+        databricks=common(0, 1),
+        spark=common(0, 1),
+        hive=common(0, 1),
+        sqlite=common(0, 1),
+        clickhouse=common(0, 1),
+        oracle=common(0, 1),
+        trino=common(0, 1)),
+    Function(exp.BitwiseAnd, STRICT_CASTS, name="&", signatures=[("this", "expression")], example="1 & 2",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.BitwiseOr, STRICT_CASTS, name="|", signatures=[("this", "expression")], example="1 | 2",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.BitwiseXor, STRICT_CASTS, name="^", signatures=[("this", "expression")], example="xor(1, 2)",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.BitwiseLeftShift, STRICT_CASTS, name="<<", signatures=[("this", "expression")], example="1 << 2",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.BitwiseRightShift, STRICT_CASTS, name=">>", signatures=[("this", "expression")], example="8 >> 2",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.BitwiseNot, STRICT_CASTS, name="~", signatures=[("this",)], example="~1",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+
+    # cast
+    Function(exp.Cast, CAST, name="CAST", signatures=[("this",)], ignores=("to", "format", "default",), example="CAST('1' AS BIGINT)",
+        duckdb=target,
+        postgres=target,
+        mysql=target,
+        snowflake=target,
+        bigquery=target,
+        redshift=target,
+        databricks=target,
+        spark=target,
+        hive=target,
+        sqlite=target,
+        clickhouse=target,
+        oracle=target,
+        trino=target),
+    Function(exp.TryCast, CONSERVATIVE, name="TRY_CAST", signatures=[("this",)], ignores=("to", "format", "default",), example="TRY_CAST('1' AS BIGINT)",
+        duckdb=target,
+        postgres=target,
+        mysql=target,
+        snowflake=target,
+        bigquery=target,
+        redshift=target,
+        databricks=target,
+        spark=target,
+        hive=target,
+        sqlite=target,
+        clickhouse=target,
+        oracle=target,
+        trino=target),
+
+    # text
+    Function(exp.Lower, STRICT, signatures=[("this",)], example="lower('A')",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
+        snowflake="VARCHAR",
+        bigquery=keep(0),
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=keep(0),
+        trino=keep(0)),
+    Function(exp.Upper, STRICT, signatures=[("this",)], example="upper('a')",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
+        snowflake="VARCHAR",
+        bigquery=keep(0),
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=keep(0),
+        trino=keep(0)),
+    Function(exp.Length, STRICT, signatures=[("this",)], example="length('abc')",
+        duckdb="BIGINT",
+        postgres="INTEGER",
+        mysql="INT",
+        snowflake="NUMBER",
+        bigquery="INT64",
+        redshift="INTEGER",
+        databricks="INT",
+        spark="INT",
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="UInt64",
+        oracle="NUMBER",
+        trino="BIGINT"),
+    Function(exp.Trim, STRICT_UNLESS_EMPTY_IS_NULL, signatures=[("this",)], example="trim(' a ')",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
+        snowflake="VARCHAR",
+        bigquery=keep(0),
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=keep(0),
+        trino=UNDECIDED),
+    Function(exp.Concat, PER_DIALECT, signatures=[("*expressions",)], example="concat('a', 'b')",
+        duckdb=(unmodelled(Reason.OVERLOADED), NEVER_NULL),  # of a list
+        postgres=("TEXT", NEVER_NULL),
+        mysql=(UNDECIDED, STRICT),
+        snowflake=(UNDECIDED, STRICT),
+        bigquery=(UNDECIDED, STRICT),
+        redshift=("VARCHAR", CONSERVATIVE),
+        databricks=(unmodelled(Reason.OVERLOADED), STRICT),  # of arrays
+        spark=(unmodelled(Reason.OVERLOADED), STRICT),  # of arrays
+        hive=(unmodelled(Reason.OVERLOADED), STRICT),  # BINARY of BINARY
+        sqlite=(unmodelled(Reason.STORAGE_CLASS), CONSERVATIVE),
+        clickhouse=("String", CONSERVATIVE),
+        oracle=(UNDECIDED, CONSERVATIVE),
+        trino=("VARCHAR", STRICT)),
+    Function(exp.ConcatWs, PER_DIALECT, signatures=[("*expressions",)], example="concat_ws('-', 'a', 1)",
+        duckdb=("VARCHAR", SEPARATOR_STRICT),
+        postgres=("TEXT", SEPARATOR_STRICT),
+        mysql=(UNDECIDED, SEPARATOR_STRICT),
+        snowflake=(UNDECIDED, STRICT),
+        bigquery=(UNDECIDED, CONSERVATIVE),
+        redshift=(UNDECIDED, CONSERVATIVE),
+        databricks=("STRING", SEPARATOR_STRICT),
+        spark=("STRING", SEPARATOR_STRICT),
+        hive=("STRING", CONSERVATIVE),
+        sqlite=(unmodelled(Reason.STORAGE_CLASS), SEPARATOR_STRICT),
+        clickhouse=("String", STRICT),
+        oracle=(UNDECIDED, CONSERVATIVE),
+        trino=("VARCHAR", CONSERVATIVE)),  # not modelled: it skips a NULL VARCHAR, but its ARRAY(VARCHAR) overload is NULL for a NULL array, and SQLGlot parses both alike
+    Function(exp.DPipe, PER_DIALECT, name="||", signatures=[("this", "expression")], example="'a' || 'b'",
+        duckdb=(on_arg(0, {TEXT: "VARCHAR"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)), STRICT),
+        postgres=(on_arg(0, {TEXT: "TEXT"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)), LENIENT),  # `ARRAY[1] || NULL` is `{1}`; a TEXT or VARCHAR operand gives a TEXT
+        mysql=(ABSENT, CONSERVATIVE),  # `||` is OR in MySQL
+        snowflake=(on_arg(0, {TEXT: "VARCHAR"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)), STRICT),
+        bigquery=(keep(0), STRICT),
+        redshift=(on_arg(0, {TEXT: "VARCHAR"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)), STRICT),
+        databricks=(on_arg(0, {TEXT: "STRING"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)), STRICT),  # not `||` of arrays
+        spark=(on_arg(0, {TEXT: "STRING"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)), STRICT),  # not `||` of arrays
+        hive=(UNDECIDED, STRICT),
+        sqlite=(unmodelled(Reason.STORAGE_CLASS), STRICT),
+        clickhouse=("String", CONSERVATIVE),
+        oracle=(UNDECIDED, CONSERVATIVE),
+        trino=(on_arg(0, {TEXT: "VARCHAR"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)), STRICT)),  # unlike Postgres, a NULL array or element operand makes `||` NULL too
+    Function(exp.Replace, CONSERVATIVE, signatures=[("this", "expression", "replacement")], example="replace('ab', 'a', 'c')",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
+        snowflake="VARCHAR",
+        bigquery=keep(0),
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=keep(0),
+        trino=UNDECIDED),
+    Function(exp.Left, CONSERVATIVE, signatures=[("this", "expression")], example="left('abc', 2)",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
+        snowflake=keep(0),
+        bigquery=keep(0),
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.Right, CONSERVATIVE, signatures=[("this", "expression")], example="right('abc', 2)",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
+        snowflake=keep(0),
+        bigquery=keep(0),
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.Substring, CONSERVATIVE, signatures=[("this", "start", "length")], example="substring('abcd', 2, 2)",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
+        snowflake=keep(0),
+        bigquery=keep(0),
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=keep(0),
+        trino=UNDECIDED),
+    Function(exp.Pad, CONSERVATIVE, signatures=[("this", "expression", "fill_pattern")], example="lpad('a', 3, '0')",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
+        snowflake=keep(0),
+        bigquery=keep(0),
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=keep(0),
+        trino="VARCHAR"),
+    Function(exp.Repeat, CONSERVATIVE, signatures=[("this", "times")], example="repeat('a', 2)",
+        duckdb=on_arg(0, {TEXT: "VARCHAR"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # BLOB gave BLOB: not a family yet
+        postgres="TEXT",
+        mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
+        snowflake="VARCHAR",
+        bigquery=UNDECIDED,
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=UNDECIDED,
+        trino=unmodelled(Reason.OVERLOADED)),  # repeat is an array function
+    Function(exp.Reverse, CONSERVATIVE, signatures=[("this",)], example="reverse('ab')",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
+        snowflake=keep(0),
+        bigquery=keep(0),
+        redshift="VARCHAR",
+        databricks=on_arg(0, {TEXT: "STRING"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # not `reverse` of arrays
+        spark=on_arg(0, {TEXT: "STRING"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # not `reverse` of arrays
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=UNDECIDED,
+        trino=keep(0)),
+    Function(exp.Initcap, CONSERVATIVE, signatures=[("this", "expression")], example="initcap('ab')",
+        duckdb=UNDECIDED,
+        postgres="TEXT",
+        mysql=UNDECIDED,
+        snowflake="VARCHAR",
+        bigquery="STRING",
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=keep(0),
+        trino=UNDECIDED),
+    Function(exp.SplitPart, CONSERVATIVE, signatures=[("this", "delimiter", "part_index")], example="split_part('a-b', '-', 1)",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=UNDECIDED,
+        snowflake="VARCHAR",
+        bigquery=UNDECIDED,
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.Translate, CONSERVATIVE, signatures=[("this", "from_", "to")], example="translate('ab', 'a', 'c')",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=UNDECIDED,
+        snowflake="VARCHAR",
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=keep(0),
+        trino="VARCHAR"),
+    Function(exp.Overlay, CONSERVATIVE, signatures=[("this", "expression", "from_", "for_")], example="overlay('abc' PLACING 'x' FROM 1)",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="STRING",
+        spark="STRING",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.Normalize, CONSERVATIVE, signatures=[("this", "form")], example="normalize('a')",
+        duckdb=UNDECIDED,
+        postgres="TEXT",
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery="STRING",
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino="VARCHAR"),
+    Function(exp.Chr, CONSERVATIVE, signatures=[("expressions", "charset")], example="chr(65)",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=UNDECIDED,
+        snowflake="VARCHAR",
+        bigquery="STRING",
+        redshift=UNDECIDED,
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle="VARCHAR2",
+        trino=UNDECIDED),
+    Function(exp.Format, CONSERVATIVE, signatures=[("this", "expressions")], example="format('{}', 1)",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.ArrayToString, CONSERVATIVE, signatures=[("this", "expression", "null")], example="array_to_string([1, 2], ',')",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.RegexpReplace, CONSERVATIVE, signatures=[("this", "expression", "replacement", "position", "occurrence", "modifiers")], example="regexp_replace('a', 'a', 'b')",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql="LONGTEXT",  # always LONGTEXT
+        snowflake="VARCHAR",
+        bigquery=keep(0),
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=keep(0),
+        trino=UNDECIDED),
+    Function(exp.RegexpExtract, CONSERVATIVE, signatures=[("this", "expression", "position", "occurrence", "parameters", "group")], example="regexp_extract('a', 'a')",
+        duckdb=unmodelled(Reason.OVERLOADED),  # a STRUCT for a list of group names
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake="VARCHAR",
+        bigquery=keep(0),
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.RegexpSubstr, CONSERVATIVE, signatures=[("this", "expression", "position", "occurrence", "parameters", "group")], example="regexp_substr('a', 'a')",
+        duckdb=UNDECIDED,
+        postgres="TEXT",
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="STRING",
+        spark="STRING",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=keep(0),
+        trino=UNDECIDED),
+    Function(exp.RegexpLike, CONSERVATIVE, signatures=[("this", "expression", "flag")], example="regexp_matches('a', 'a')",
+        duckdb="BOOLEAN",
+        postgres="BOOLEAN",
+        mysql="INT",
+        snowflake="BOOLEAN",
+        bigquery="BOOL",
+        redshift=UNDECIDED,
+        databricks="BOOLEAN",
+        spark="BOOLEAN",
+        hive="BOOLEAN",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="UInt8",
+        oracle=UNDECIDED,
+        trino="BOOLEAN"),
+    Function(exp.RegexpFullMatch, CONSERVATIVE, signatures=[("this", "expression", "options")], example="regexp_full_match('a', 'a')",
+        duckdb="BOOLEAN",
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.StartsWith, CONSERVATIVE, signatures=[("this", "expression")], example="starts_with('ab', 'a')",
+        duckdb="BOOLEAN",
+        postgres="BOOLEAN",
+        mysql=UNDECIDED,
+        snowflake="BOOLEAN",
+        bigquery="BOOL",
+        redshift=UNDECIDED,
+        databricks="BOOLEAN",
+        spark="BOOLEAN",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino="BOOLEAN"),
+    Function(exp.EndsWith, CONSERVATIVE, signatures=[("this", "expression")], example="ends_with('ab', 'b')",
+        duckdb="BOOLEAN",
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake="BOOLEAN",
+        bigquery="BOOL",
+        redshift=UNDECIDED,
+        databricks="BOOLEAN",
+        spark="BOOLEAN",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.Contains, CONSERVATIVE, signatures=[("this", "expression", "json_scope")], example="contains('ab', 'a')",
+        duckdb="BOOLEAN",
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake="BOOLEAN",
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="BOOLEAN",
+        spark="BOOLEAN",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.StrPosition, CONSERVATIVE, signatures=[("this", "substr", "position", "occurrence")], example="strpos('abc', 'b')",
+        duckdb="BIGINT",
+        postgres="INTEGER",
+        mysql="INT",
+        snowflake="NUMBER",
+        bigquery="INT64",
+        redshift="INTEGER",
+        databricks="INT",
+        spark="INT",
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="UInt64",
+        oracle="NUMBER",
+        trino="BIGINT"),
+    Function(exp.Ascii, CONSERVATIVE, signatures=[("this",)], example="ascii('a')",
+        duckdb="INTEGER",
+        postgres="INTEGER",
+        mysql="INT",
+        snowflake="NUMBER",
+        bigquery="INT64",
+        redshift="INTEGER",
+        databricks="INT",
+        spark="INT",
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Int32",
+        oracle="NUMBER",
+        trino=UNDECIDED),
+    Function(exp.BitLength, CONSERVATIVE, signatures=[("this",)], example="bit_length('a')",
+        duckdb="BIGINT",
+        postgres="INTEGER",
+        mysql="INT",
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="INT",
+        spark="INT",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.ToChar, CONSERVATIVE, signatures=[("this", "format", "nlsparam")], example="to_char(DATE '2020-01-01', 'YYYY')",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake="VARCHAR",
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="STRING",
+        spark="STRING",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle="VARCHAR2",
+        trino=UNDECIDED),
+    Function("Anonymous:octet_length", CONSERVATIVE, signatures=[("*expressions",)], example="octet_length(CAST('a' AS BLOB))",
+        duckdb="BIGINT",
+        postgres="INTEGER",
+        mysql="INT",
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift="INTEGER",
+        databricks="INT",
+        spark="INT",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="UInt64",
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function("Anonymous:strlen", CONSERVATIVE, signatures=[("*expressions",)], example="strlen('a')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function("Anonymous:prefix", CONSERVATIVE, signatures=[("*expressions",)], example="prefix('ab', 'a')",
+        duckdb="BOOLEAN",
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function("Anonymous:suffix", CONSERVATIVE, signatures=[("*expressions",)], example="suffix('ab', 'b')",
+        duckdb="BOOLEAN",
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function("Anonymous:nfc_normalize", CONSERVATIVE, signatures=[("*expressions",)], example="nfc_normalize('a')",
+        duckdb="VARCHAR",
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+
+    # math
+    Function(exp.Greatest, PER_DIALECT, signatures=[("this", "*expressions")], example="greatest(1, 2)",
+        duckdb=(UNDECIDED, SKIPS_NULL),
+        postgres=(UNDECIDED, SKIPS_NULL),
+        mysql=(UNDECIDED, NULL_IF_ANY),
+        snowflake=(UNDECIDED, CONSERVATIVE),
+        bigquery=(UNDECIDED, CONSERVATIVE),
+        redshift=(UNDECIDED, CONSERVATIVE),
+        databricks=(UNDECIDED, CONSERVATIVE),
+        spark=(UNDECIDED, SKIPS_NULL),
+        hive=(UNDECIDED, CONSERVATIVE),
+        sqlite=(unmodelled(Reason.STORAGE_CLASS), CONSERVATIVE),
+        clickhouse=(UNDECIDED, CONSERVATIVE),
+        oracle=(UNDECIDED, CONSERVATIVE),
+        trino=(UNDECIDED, NULL_IF_ANY)),
+    Function(exp.Least, PER_DIALECT, signatures=[("this", "*expressions")], example="least(1, 2)",
+        duckdb=(UNDECIDED, SKIPS_NULL),
+        postgres=(UNDECIDED, SKIPS_NULL),
+        mysql=(UNDECIDED, NULL_IF_ANY),
+        snowflake=(UNDECIDED, CONSERVATIVE),
+        bigquery=(UNDECIDED, CONSERVATIVE),
+        redshift=(UNDECIDED, CONSERVATIVE),
+        databricks=(UNDECIDED, CONSERVATIVE),
+        spark=(UNDECIDED, SKIPS_NULL),
+        hive=(UNDECIDED, CONSERVATIVE),
+        sqlite=(unmodelled(Reason.STORAGE_CLASS), CONSERVATIVE),
+        clickhouse=(UNDECIDED, CONSERVATIVE),
+        oracle=(UNDECIDED, CONSERVATIVE),
+        trino=(UNDECIDED, NULL_IF_ANY)),
+    Function(exp.Sign, CONSERVATIVE, signatures=[("this",)], example="sign(1)",
+        duckdb="TINYINT",
+        postgres=on_arg(0, {INT: "DOUBLE PRECISION", DECIMAL: "NUMERIC", FLOAT: "DOUBLE PRECISION"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
+        mysql="BIGINT",
+        snowflake=UNDECIDED,
+        bigquery=keep(0),
+        redshift=keep(0),
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Int8",
+        oracle="NUMBER",
+        trino=UNDECIDED),
+    Function(exp.Ln, CONSERVATIVE, signatures=[("this",)], example="ln(2)",
+        duckdb="DOUBLE",
+        postgres=on_arg(0, {INT: "DOUBLE PRECISION", DECIMAL: "NUMERIC", FLOAT: "DOUBLE PRECISION"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
+        mysql="DOUBLE",
+        snowflake="FLOAT",  # `ln` and the like are FLOAT but for a DECFLOAT
+        bigquery=on_arg(0, {INT: "FLOAT64", DECIMAL: "NUMERIC", FLOAT: "FLOAT64"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # BIGNUMERIC gave BIGNUMERIC: not a family yet
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive="DOUBLE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Float64",
+        oracle=keep(0),
+        trino="DOUBLE"),
+    Function(exp.Exp, CONSERVATIVE, signatures=[("this",)], example="exp(2)",
+        duckdb="DOUBLE",
+        postgres=on_arg(0, {INT: "DOUBLE PRECISION", DECIMAL: "NUMERIC", FLOAT: "DOUBLE PRECISION"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
+        mysql="DOUBLE",
+        snowflake="FLOAT",
+        bigquery=on_arg(0, {INT: "FLOAT64", DECIMAL: "NUMERIC", FLOAT: "FLOAT64"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # BIGNUMERIC gave BIGNUMERIC: not a family yet
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive="DOUBLE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Float64",
+        oracle=keep(0),
+        trino="DOUBLE"),
+    Function(exp.Sqrt, CONSERVATIVE, signatures=[("this",)], example="sqrt(2)",
+        duckdb="DOUBLE",
+        postgres=on_arg(0, {INT: "DOUBLE PRECISION", DECIMAL: "NUMERIC", FLOAT: "DOUBLE PRECISION"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
+        mysql="DOUBLE",
+        snowflake="FLOAT",
+        bigquery=on_arg(0, {INT: "FLOAT64", DECIMAL: "NUMERIC", FLOAT: "FLOAT64"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # BIGNUMERIC gave BIGNUMERIC: not a family yet
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive="DOUBLE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Float64",
+        oracle=keep(0),
+        trino="DOUBLE"),
+    Function(exp.Pow, CONSERVATIVE, signatures=[("this", "expression")], example="power(2, 2)",
+        duckdb="DOUBLE",
+        postgres=UNDECIDED,
+        mysql="DOUBLE",
+        snowflake="FLOAT",
+        bigquery=UNDECIDED,
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive="DOUBLE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Float64",
+        oracle=UNDECIDED,
+        trino="DOUBLE"),
+    Function(exp.Log, CONSERVATIVE, signatures=[("this", "expression")], example="log(2)",
+        duckdb="DOUBLE",
+        postgres=UNDECIDED,
+        mysql="DOUBLE",
+        snowflake="FLOAT",
+        bigquery=UNDECIDED,
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive="DOUBLE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Float64",
+        oracle=UNDECIDED,
+        trino="DOUBLE"),
+    Function(exp.Sin, CONSERVATIVE, signatures=[("this",)], example="sin(0.5)",
+        duckdb="DOUBLE",
+        postgres="DOUBLE PRECISION",
+        mysql="DOUBLE",
+        snowflake="FLOAT",
+        bigquery="FLOAT64",
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive="DOUBLE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Float64",
+        oracle=keep(0),
+        trino="DOUBLE"),
+    Function(exp.Cos, CONSERVATIVE, signatures=[("this",)], example="cos(0.5)",
+        duckdb="DOUBLE",
+        postgres="DOUBLE PRECISION",
+        mysql="DOUBLE",
+        snowflake="FLOAT",
+        bigquery="FLOAT64",
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive="DOUBLE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Float64",
+        oracle=keep(0),
+        trino="DOUBLE"),
+    Function(exp.Tan, CONSERVATIVE, signatures=[("this",)], example="tan(0.5)",
+        duckdb="DOUBLE",
+        postgres="DOUBLE PRECISION",
+        mysql="DOUBLE",
+        snowflake="FLOAT",
+        bigquery="FLOAT64",
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive="DOUBLE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Float64",
+        oracle=keep(0),
+        trino="DOUBLE"),
+    Function(exp.Asin, CONSERVATIVE, signatures=[("this",)], example="asin(0.5)",
+        duckdb="DOUBLE",
+        postgres="DOUBLE PRECISION",
+        mysql="DOUBLE",
+        snowflake="FLOAT",
+        bigquery="FLOAT64",
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive="DOUBLE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Float64",
+        oracle=keep(0),
+        trino="DOUBLE"),
+    Function(exp.Acos, CONSERVATIVE, signatures=[("this",)], example="acos(0.5)",
+        duckdb="DOUBLE",
+        postgres="DOUBLE PRECISION",
+        mysql="DOUBLE",
+        snowflake="FLOAT",
+        bigquery="FLOAT64",
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive="DOUBLE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Float64",
+        oracle=keep(0),
+        trino="DOUBLE"),
+    Function(exp.Atan, CONSERVATIVE, signatures=[("this", "expression")], example="atan(0.5)",
+        duckdb="DOUBLE",
+        postgres="DOUBLE PRECISION",
+        mysql="DOUBLE",
+        snowflake="FLOAT",
+        bigquery="FLOAT64",
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive="DOUBLE",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Float64",
+        oracle=keep(0),
+        trino="DOUBLE"),
+    Function(exp.Atan2, CONSERVATIVE, signatures=[("this", "expression")], example="atan2(1, 2)",
+        duckdb="DOUBLE",
+        postgres="DOUBLE PRECISION",
+        mysql="DOUBLE",
+        snowflake="FLOAT",
+        bigquery="FLOAT64",
+        redshift="DOUBLE PRECISION",
+        databricks="DOUBLE",
+        spark="DOUBLE",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Float64",
+        oracle=UNDECIDED,
+        trino="DOUBLE"),
+
+    # datetime
+    Function(exp.Year, CONSERVATIVE, signatures=[("this",)], example="year(DATE '2020-01-01')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,  # Postgres has no `year`
+        mysql="YEAR",  # `year()` is a YEAR
+        snowflake="NUMBER",
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="INT",
+        spark="INT",
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="UInt16",
+        oracle=UNDECIDED,
+        trino="BIGINT"),
+    Function(exp.Month, CONSERVATIVE, signatures=[("this",)], example="month(DATE '2020-01-01')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,
+        mysql="INT",
+        snowflake="NUMBER",
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="INT",
+        spark="INT",
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="UInt8",
+        oracle=UNDECIDED,
+        trino="BIGINT"),
+    Function(exp.Day, CONSERVATIVE, signatures=[("this",)], example="day(DATE '2020-01-01')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,
+        mysql="INT",
+        snowflake="NUMBER",
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="INT",
+        spark="INT",
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="UInt8",
+        oracle=UNDECIDED,
+        trino="BIGINT"),
+    Function(exp.Hour, CONSERVATIVE, signatures=[("this",)], example="hour(TIMESTAMP '2020-01-01 10:00')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,
+        mysql="INT",
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="INT",
+        spark="INT",
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino="BIGINT"),
+    Function(exp.Minute, CONSERVATIVE, signatures=[("this",)], example="minute(TIMESTAMP '2020-01-01 10:00')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,
+        mysql="INT",
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="INT",
+        spark="INT",
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino="BIGINT"),
+    Function(exp.Second, CONSERVATIVE, signatures=[("this",)], example="second(TIMESTAMP '2020-01-01 10:00')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,
+        mysql="INT",
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="INT",
+        spark="INT",
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino="BIGINT"),
+    Function(exp.Quarter, CONSERVATIVE, signatures=[("this",)], example="quarter(DATE '2020-01-01')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,
+        mysql="INT",
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="INT",
+        spark="INT",
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino="BIGINT"),
+    Function(exp.Week, CONSERVATIVE, signatures=[("this", "mode")], example="week(DATE '2020-01-01')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,
+        mysql="INT",
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="INT",
+        spark="INT",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.DayOfWeek, CONSERVATIVE, signatures=[("this",)], example="dayofweek(DATE '2020-01-01')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,
+        mysql="INT",
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="INT",
+        spark="INT",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino="BIGINT"),
+    Function(exp.DayOfYear, CONSERVATIVE, signatures=[("this",)], example="dayofyear(DATE '2020-01-01')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,
+        mysql="INT",
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="INT",
+        spark="INT",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino="BIGINT"),
+    Function(exp.DayOfWeekIso, CONSERVATIVE, signatures=[("this",)], example="isodow(DATE '2020-01-01')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.Dayname, CONSERVATIVE, signatures=[("this",)], example="dayname(DATE '2020-01-01')",
+        duckdb="VARCHAR",
+        postgres=UNDECIDED,  # Postgres has no `dayname`
+        mysql=UNDECIDED,
+        snowflake="VARCHAR",
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="STRING",
+        spark="STRING",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.Monthname, CONSERVATIVE, signatures=[("this",)], example="monthname(DATE '2020-01-01')",
+        duckdb="VARCHAR",
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake="VARCHAR",
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks="STRING",
+        spark="STRING",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.DateDiff, CONSERVATIVE, signatures=[("this", "expression", "unit", "zone")], example="date_diff('day', DATE '2020-01-01', DATE '2020-02-01')",
+        duckdb="BIGINT",
+        postgres=UNDECIDED,  # Postgres has no `datediff`
+        mysql="INT",
+        snowflake="NUMBER",
+        bigquery="INT64",
+        redshift=UNDECIDED,  # `datediff` parses as TsOrDsDiff
+        databricks=unmodelled(Reason.OVERLOADED),  # INT for two arguments, BIGINT for three
+        spark=unmodelled(Reason.OVERLOADED),  # INT for two arguments, BIGINT for three
+        hive="INT",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Int64",
+        oracle=UNDECIDED,
+        trino="BIGINT"),
+    Function(exp.TsOrDsDiff, CONSERVATIVE, signatures=[("this", "expression", "unit")], example="datediff('day', DATE '2020-01-01', DATE '2020-02-01')",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift="BIGINT",  # `datediff` parses as TsOrDsDiff
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.LastDay, CONSERVATIVE, signatures=[("this", "unit")], example="last_day(DATE '2020-01-01')",
+        duckdb="DATE",
+        postgres=UNDECIDED,  # Postgres has no `last_day`
+        mysql="DATE",
+        snowflake="DATE",
+        bigquery="DATE",
+        redshift="DATE",
+        databricks="DATE",
+        spark="DATE",
+        hive="STRING",  # `last_day` is a STRING
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="Date",
+        oracle="DATE",
+        trino="DATE"),
+    Function(exp.DateFromParts, CONSERVATIVE, signatures=[("year", "month", "day")], example="make_date(2020, 1, 1)",
+        duckdb="DATE",
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function("Anonymous:make_date", CONSERVATIVE, signatures=[("*expressions",)], example="make_date(2020, 1, 1)",
+        duckdb=UNDECIDED,
+        postgres="DATE",
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=UNDECIDED,
+        redshift=UNDECIDED,
+        databricks=UNDECIDED,
+        spark=UNDECIDED,
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=UNDECIDED,
+        oracle=UNDECIDED,
+        trino=UNDECIDED),
+    Function(exp.DateTrunc, CONSERVATIVE, signatures=[("this", "unit", "zone")], example="date_trunc(DATE '2020-01-01', MONTH)",
+        duckdb=UNDECIDED,
+        postgres=UNDECIDED,
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery=keep(0),
+        redshift=UNDECIDED,
+        databricks="DATE",
+        spark="DATE",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=unmodelled(Reason.DEPENDS_ON_LITERAL),  # by the unit
+        oracle="DATE",
+        trino=UNDECIDED),
+    Function(exp.TimestampTrunc, CONSERVATIVE, signatures=[("this", "unit", "zone")], example="date_trunc('month', TIMESTAMP '2020-01-01')",
+        duckdb=on_arg(0, {DATE: "TIMESTAMP", TIMESTAMP: "TIMESTAMP", TIMESTAMPTZ: "TIMESTAMP WITH TIME ZONE"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # INTERVAL gave INTERVAL: not a family yet
+        postgres=on_arg(0, {DATE: "TIMESTAMP WITH TIME ZONE", TIMESTAMP: "TIMESTAMP", TIMESTAMPTZ: "TIMESTAMP WITH TIME ZONE"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),  # INTERVAL gave INTERVAL: not a family yet
+        mysql=UNDECIDED,
+        snowflake=keep(0),
+        bigquery=UNDECIDED,
+        redshift=on_arg(0, {DATE: "TIMESTAMP", TIMESTAMP: "TIMESTAMP", TIMESTAMPTZ: "TIMESTAMP WITH TIME ZONE"}, otherwise=unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
+        databricks="TIMESTAMP",
+        spark="TIMESTAMP",
+        hive=UNDECIDED,
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse=unmodelled(Reason.DEPENDS_ON_LITERAL),  # by the unit
+        oracle=UNDECIDED,
+        trino=keep(0)),
+    Function(exp.TimeToStr, CONSERVATIVE, signatures=[("this", "format", "culture", "zone")], example="strftime(DATE '2020-01-01', '%Y')",
+        duckdb="VARCHAR",
+        postgres="TEXT",
+        mysql=UNDECIDED,
+        snowflake=UNDECIDED,
+        bigquery="STRING",
+        redshift="VARCHAR",
+        databricks="STRING",
+        spark="STRING",
+        hive="STRING",
+        sqlite=unmodelled(Reason.STORAGE_CLASS),
+        clickhouse="String",
+        oracle=UNDECIDED,
+        trino="VARCHAR"),
+
+    # hash
+    Function(exp.MD5, PER_DIALECT, signatures=[("this",)], example="md5('a')",
+        duckdb=("VARCHAR", STRICT),
+        postgres=("TEXT", STRICT),
+        mysql=(UNDECIDED, STRICT),
+        snowflake=("VARCHAR", STRICT),
+        bigquery=("STRING", STRICT),  # `md5` and `sha256` return BYTES; `to_hex(md5(x))` parses as MD5
+        redshift=("VARCHAR", STRICT),
+        databricks=("STRING", STRICT),
+        spark=("STRING", STRICT),
+        hive=("STRING", STRICT),
+        sqlite=(unmodelled(Reason.STORAGE_CLASS), CONSERVATIVE),
+        clickhouse=(unmodelled(Reason.WRAPS_ARGUMENT), CONSERVATIVE),  # MD5/SHA1/SHA256 return FixedString bytes, wrapped in Nullable for a Nullable argument
+        oracle=(UNDECIDED, CONSERVATIVE),
+        trino=(UNDECIDED, CONSERVATIVE)),
+    Function(exp.SHA, PER_DIALECT, name="sha1", signatures=[("this",)], example="sha1('a')",
+        duckdb=("VARCHAR", STRICT),
+        postgres=(UNDECIDED, CONSERVATIVE),
+        mysql=(UNDECIDED, STRICT),
+        snowflake=("VARCHAR", STRICT),
+        bigquery=(UNDECIDED, CONSERVATIVE),
+        redshift=("VARCHAR", STRICT),
+        databricks=("STRING", STRICT),
+        spark=("STRING", STRICT),
+        hive=("STRING", STRICT),
+        sqlite=(unmodelled(Reason.STORAGE_CLASS), CONSERVATIVE),
+        clickhouse=(unmodelled(Reason.WRAPS_ARGUMENT), STRICT),  # MD5/SHA1/SHA256 return FixedString bytes, wrapped in Nullable for a Nullable argument
+        oracle=(UNDECIDED, CONSERVATIVE),
+        trino=("VARBINARY", STRICT)),
+    Function(exp.SHA2, PER_DIALECT, name="sha256", signatures=[("this",)], ignores=("length",), example="sha256('a')",
+        duckdb=("VARCHAR", STRICT),
+        postgres=(UNDECIDED, CONSERVATIVE),
+        mysql=(UNDECIDED, CONSERVATIVE),  # not SHA2: its length is free
+        snowflake=(UNDECIDED, CONSERVATIVE),
+        bigquery=(UNDECIDED, CONSERVATIVE),
+        redshift=(UNDECIDED, CONSERVATIVE),
+        databricks=(UNDECIDED, CONSERVATIVE),  # not SHA2: `sha2(x, n)` is NULL for an unsupported `n`
+        spark=(UNDECIDED, CONSERVATIVE),  # not SHA2: `sha2(x, n)` is NULL for an unsupported `n`
+        hive=(UNDECIDED, CONSERVATIVE),  # not SHA2: `sha2(x, n)` is NULL for an unsupported `n`
+        sqlite=(unmodelled(Reason.STORAGE_CLASS), CONSERVATIVE),
+        clickhouse=(unmodelled(Reason.WRAPS_ARGUMENT), STRICT),  # MD5/SHA1/SHA256 return FixedString bytes, wrapped in Nullable for a Nullable argument
+        oracle=(UNDECIDED, CONSERVATIVE),
+        trino=(UNDECIDED, CONSERVATIVE)),
+    Function(exp.MD5Digest, PER_DIALECT, name="md5 digest", signatures=[("this",)], example="md5_binary('a')",
+        duckdb=(UNDECIDED, CONSERVATIVE),
+        postgres=(UNDECIDED, CONSERVATIVE),
+        mysql=(UNDECIDED, CONSERVATIVE),
+        snowflake=("BINARY", STRICT),  # `md5_binary` is MD5Digest
+        bigquery=("BYTES", STRICT),
+        redshift=(UNDECIDED, CONSERVATIVE),
+        databricks=(UNDECIDED, CONSERVATIVE),
+        spark=(UNDECIDED, CONSERVATIVE),
+        hive=(UNDECIDED, CONSERVATIVE),
+        sqlite=(unmodelled(Reason.STORAGE_CLASS), CONSERVATIVE),
+        clickhouse=(unmodelled(Reason.WRAPS_ARGUMENT), STRICT),  # MD5/SHA1/SHA256 return FixedString bytes, wrapped in Nullable for a Nullable argument
+        oracle=(UNDECIDED, CONSERVATIVE),
+        trino=("VARBINARY", STRICT)),
+    Function(exp.SHA1Digest, PER_DIALECT, name="sha1 digest", signatures=[("this",)], example="sha1_binary('a')",
+        duckdb=(UNDECIDED, CONSERVATIVE),
+        postgres=(UNDECIDED, CONSERVATIVE),
+        mysql=(UNDECIDED, CONSERVATIVE),
+        snowflake=(UNDECIDED, CONSERVATIVE),
+        bigquery=("BYTES", STRICT),
+        redshift=(UNDECIDED, CONSERVATIVE),
+        databricks=(UNDECIDED, CONSERVATIVE),
+        spark=(UNDECIDED, CONSERVATIVE),
+        hive=(UNDECIDED, CONSERVATIVE),
+        sqlite=(unmodelled(Reason.STORAGE_CLASS), CONSERVATIVE),
+        clickhouse=(UNDECIDED, CONSERVATIVE),
+        oracle=(UNDECIDED, CONSERVATIVE),
+        trino=(UNDECIDED, CONSERVATIVE)),
+    Function(exp.SHA2Digest, PER_DIALECT, name="sha256 digest", signatures=[("this",)], ignores=("length",), example="sha256_binary('a')",
+        duckdb=(UNDECIDED, CONSERVATIVE),
+        postgres=("BYTEA", STRICT),  # `sha256(x)` returns bytea: SHA2Digest. No Postgres SQL parses to SHA or SHA2
+        mysql=(UNDECIDED, CONSERVATIVE),
+        snowflake=(UNDECIDED, CONSERVATIVE),
+        bigquery=("BYTES", STRICT),
+        redshift=(UNDECIDED, CONSERVATIVE),
+        databricks=(UNDECIDED, CONSERVATIVE),
+        spark=(UNDECIDED, CONSERVATIVE),
+        hive=(UNDECIDED, CONSERVATIVE),
+        sqlite=(unmodelled(Reason.STORAGE_CLASS), CONSERVATIVE),
+        clickhouse=(UNDECIDED, CONSERVATIVE),
+        oracle=(UNDECIDED, CONSERVATIVE),
+        trino=("VARBINARY", STRICT)),
+
+    # collections
+    Function(exp.Bracket, PER_DIALECT, name="[]", signatures=[("this", "expressions")], example="[1, 2][1]",
+        duckdb=(UNDECIDED, STRICT_IN_FIRST),
+        postgres=(UNDECIDED, STRICT_IN_FIRST),
+        mysql=(UNDECIDED, CONSERVATIVE),
+        snowflake=(UNDECIDED, CONSERVATIVE),
+        bigquery=(UNDECIDED, CONSERVATIVE),
+        redshift=(UNDECIDED, CONSERVATIVE),
+        databricks=(UNDECIDED, CONSERVATIVE),
+        spark=(UNDECIDED, STRICT_IN_FIRST),
+        hive=(UNDECIDED, CONSERVATIVE),
+        sqlite=(unmodelled(Reason.STORAGE_CLASS), CONSERVATIVE),
+        clickhouse=(UNDECIDED, CONSERVATIVE),
+        oracle=(UNDECIDED, CONSERVATIVE),
+        trino=(UNDECIDED, STRICT_IN_FIRST)),
+
+)

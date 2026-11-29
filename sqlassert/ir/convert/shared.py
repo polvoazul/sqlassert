@@ -9,6 +9,7 @@ from typing import Literal, TypeGuard
 from sqlglot import Expr, exp
 
 from sqlassert import ir
+from sqlassert.declared_types import TEXT_TYPES as _TEXT_TYPES
 from sqlassert.ir.names import may_be_renamed
 from sqlassert.provenance import Origin
 from sqlassert.sql_parse import ColumnMarker, marker_position, written_at
@@ -214,8 +215,6 @@ def _aliased_join(source: Expr | None) -> tuple[Expr, list[exp.Join]] | None:
 def _missing(relation: ir.RelationExpr, names: Iterable[str]) -> list[str]:
     known = {column.name.lower() for column in relation.output_columns}
     return [name for name in names if name.lower() not in known]
-
-_TEXT_TYPES = {exp.DataType.Type.VARCHAR, exp.DataType.Type.TEXT}
 
 
 def _is_named_table(source: Expr) -> TypeGuard[exp.Table]:

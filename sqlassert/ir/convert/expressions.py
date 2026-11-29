@@ -12,12 +12,12 @@ from typing import TYPE_CHECKING, assert_never
 from sqlglot import Expr, exp
 
 from sqlassert import diagnostics as diag
-from sqlassert import ir
+from sqlassert import functions, ir
+from sqlassert.declared_types import declared_typing
 from sqlassert.diagnostics import Diagnostic, quoted
 from sqlassert.properties import ExhaustiveCase, NonNullElements
 from sqlassert.provenance import AttachmentSite, Origin
 from sqlassert.sql_parse import exhaustive_span, literal_value, marker_position, written_sql
-from sqlassert.ir.convert.builtins import dialect_builtins, never_total
 from sqlassert.ir.convert.shared import (
     _Binding, _source_line, _conjuncts, _TEXT_TYPES, _USING_QUALIFIER, _SCALAR_QUALIFIER, _schema_path, _Carried, _renamed, _row_number_window,
     _NOT_A_FUNCTION_OF_ITS_COLUMNS, _select_label, _placed,
@@ -191,49 +191,43 @@ class _Expressions:
             return ir.NullLiteral(origin=origin)
         if value is not None or isinstance(expression, exp.Literal):
             return self._constant(origin, value)
-        builtin = dialect_builtins(self.semantics).get(type(expression))
-        if builtin is not None and not quantified:
-            function, keys = builtin
+        found = None if quantified else functions.call(self.dialect, expression)
+        if found is not None:
+            function, values = found
             if type(expression) is exp.Cast and self._is_json(expression.this, lower):
                 # `CAST(JSON 'null' AS BIGINT)` is NULL.
-                function = never_total(function)
-            values = [value for key in keys for value in _as_list(expression.args[key])]
-            # `trim(x, chars)` and `floor(x, 2)` read more than their Builtin's arguments.
-            extra = type(expression) in _ONE_ARGUMENT_BUILTINS and any(
-                value for key, value in expression.args.items() if key not in keys
-            )
-            if function.accepts(len(values)) and not extra:
-                arguments = tuple(lower(value) for value in values)
-                if (
-                    type(expression) is exp.Like and self.semantics.text_is_binary
-                    and isinstance(arguments[1], ir.Constant)
-                    and (pattern := arguments[1].value) is not None and pattern.type == "string"
-                    and not any(character in pattern.text for character in "%_\\")
-                    and expression.find_ancestor(exp.Escape) is None
-                    and (kind := self._declared_type(arguments[0], through_sets=False)) is not None
-                    and kind.this in _TEXT_TYPES
-                ):
-                    return ir.Equality(origin=origin, left=arguments[0], right=arguments[1], total=True)
-                total = function.properties((ir.Argument(),) * len(arguments), None).total is not None
-                composites = [
-                    (value, argument) for value, argument in zip(values, arguments)
-                    if function.name in _ORDER_COMPARISONS and total and self._is_composite(value, lower)
-                ]
-                if composites:
-                    function, arguments = self._composite_comparison(expression, function, arguments, composites, self._origin(expression, line or _source_line(expression)))
-                call = ir.Call(origin=origin, function=function, arguments=arguments, description=description)
-                if type(expression) is exp.Cast:
-                    return replace(call, typing=self._cast_typing(expression))
-                return self._typed_call(expression, replace(call, typing=self._fixed_typing(expression), typed_by=self._argument_typing(expression, values)))
+                function = _never_total(function)
+            if isinstance(expression, exp.Cast):
+                # The target is the call's own type: TRY_CAST too, a failure being NULL, which equals nothing.
+                function = functions.captured(function, declared_typing(expression.to, self.dialect))
+            arguments = tuple(lower(value) for value in values)
+            if (
+                type(expression) is exp.Like and self.semantics.text_is_binary
+                and isinstance(arguments[1], ir.Constant)
+                and (pattern := arguments[1].value) is not None and pattern.type == "string"
+                and not any(character in pattern.text for character in "%_\\")
+                and expression.find_ancestor(exp.Escape) is None
+                and (kind := self._declared_type(arguments[0], through_sets=False)) is not None
+                and kind.this in _TEXT_TYPES
+            ):
+                return ir.Equality(origin=origin, left=arguments[0], right=arguments[1], total=True)
+            total = function.properties((ir.Argument(),) * len(arguments), None).total is not None
+            composites = [
+                (value, argument) for value, argument in zip(values, arguments)
+                if function.name in _ORDER_COMPARISONS and total and self._is_composite(value, lower)
+            ]
+            if composites:
+                function, arguments = self._composite_comparison(expression, function, arguments, composites, self._origin(expression, line or _source_line(expression)))
+            return self._typed_call(expression, ir.Call(origin=origin, function=function, arguments=arguments, description=description))
         if isinstance(expression, _NOT_A_FUNCTION_OF_ITS_COLUMNS):
             # A function SQLGlot does not know has the type the dialect gives it, if any.
-            opaque = ir.OpaqueExpression(origin=origin, description=description, typing=self._fixed_typing(expression) if isinstance(expression, exp.Anonymous) else None)
+            opaque = ir.OpaqueExpression(origin=origin, description=description, typing=functions.fixed_typing(self.dialect, expression) if isinstance(expression, exp.Anonymous) else None)
             if isinstance(expression, exp.Anonymous):
                 self._typed_call(expression, opaque)
             if isinstance(expression, exp.Window):
                 if _row_number_window(expression) is not None:
                     # An integer type in every engine, whichever (docs/dialects.md).
-                    opaque = replace(opaque, typing=self._declared_typing(exp.DataType.build("BIGINT", dialect=self.dialect)))
+                    opaque = replace(opaque, typing=declared_typing(exp.DataType.build("BIGINT", dialect=self.dialect), self.dialect))
                 self._unsupported.append((opaque, "a window function (other than a row_number() select item or QUALIFY row_number() ... = 1)"))
             return opaque
         if isinstance(expression, exp.Case) or isinstance(expression, exp.If):
@@ -244,21 +238,24 @@ class _Expressions:
                 results=tuple(index for index, (_, is_result) in enumerate(parts) if is_result),
             )
         children = list(expression.iter_expressions())
-        opaque_call = ir.OpaquePureFunction(origin=origin, arguments=tuple(lower(child) for child in children), description=description)
-        if isinstance(expression, exp.Cast):
-            return replace(opaque_call, typing=self._cast_typing(expression))  # TRY_CAST.
-        return self._typed_call(expression, replace(opaque_call, typing=self._fixed_typing(expression), typed_by=self._argument_typing(expression, children)))
+        return self._typed_call(expression, ir.OpaquePureFunction(origin=origin, arguments=tuple(lower(child) for child in children), description=description))
 
     def _typed_call[T: ir.Call | ir.OpaquePureFunction | ir.OpaqueExpression](self: IrParser, expression: Expr, call: T) -> T:
         """`call`, warning `unknown-function` once when it is a function call
-        whose result type sqlassert does not know for the dialect: neither one
-        the dialect fixes (`_result_type`) nor one that follows an argument's
-        (`_argument_typing`). Its value then has no known type, so an equality
-        over it binds nothing; the warning names the gap where it is written,
-        not as an unknown type further down. Operators, CASE, NULLIF and
-        arithmetic are typed by their operands (`rules/value_typing.py`) and
-        are not function calls here."""
-        untyped = call.typing is None and getattr(call, "typed_by", None) is None
+        whose result type sqlassert does not know for the dialect: the
+        function table (`functions/table.py`) gives it none, fixed or
+        following an argument's. Its value then has no known type, so an
+        equality on it binds nothing; the warning names the gap where it is
+        written, not as an unknown type further down. Operators, CASE, NULLIF
+        and arithmetic are typed by their operands (`rules/value_typing.py`)
+        and are not function calls here."""
+        match call:
+            case ir.Call(function=function):
+                untyped = not function.typed
+            case ir.OpaqueExpression(typing=typing):
+                untyped = typing is None
+            case _:
+                untyped = True
         if not untyped or not isinstance(expression, exp.Func) or isinstance(expression, _OPERAND_TYPED) or id(expression) in self._untyped_calls:
             return call
         self._untyped_calls.add(id(expression))
@@ -324,7 +321,7 @@ class _Expressions:
                 respects=compared.respects + (False,) * extra, reflects=compared.reflects + (False,) * extra, reason=compared.reason,
             )
 
-        widened = ir.Builtin(function.name, count + extra, properties)
+        widened = replace(function, arity=count + extra, properties=properties)
         elements = tuple(ir.Elements(origin=argument.origin, operand=argument) for _, argument in composites)
         for value, argument in composites:
             while isinstance(value, exp.Paren):
@@ -570,9 +567,16 @@ def _cast_integer_literal(expression: Expr) -> ir.LiteralValue | None:
 
 _PLAIN_INTEGER = re.compile(r"0|[1-9][0-9]{0,18}")
 
-# Nodes whose value is not a function of the columns an expression reads.
-# Builtins modelled only when the call sets no argument but their own.
-_ONE_ARGUMENT_BUILTINS = (exp.Lower, exp.Upper, exp.Length, exp.Trim, exp.Abs, exp.Floor, exp.Ceil)
+
+def _never_total(function: ir.Builtin) -> ir.Builtin:
+    """`function`, but possibly NULL for non-null arguments: a CAST from JSON,
+    whose `null` casts to NULL."""
+
+    def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
+        return replace(function.properties(arguments, result), total=None)
+
+    return replace(function, properties=properties)
+
 
 # Functions whose type follows their operands' (`rules/value_typing.py`), or that
 # are not calls of a named function: no `unknown-function` warning.

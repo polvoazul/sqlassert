@@ -13,6 +13,7 @@ from sqlglot import Expr, exp
 
 from sqlassert import diagnostics as diag
 from sqlassert import ir
+from sqlassert.declared_types import column_typing
 from sqlassert.dialects import DialectSemantics
 from sqlassert.diagnostics import Diagnostic, quoted_all
 from sqlassert.properties import EnumeratedDomain, NonNullColumn, ReferentialCoverage, UniqueSet
@@ -168,7 +169,7 @@ class _Schema:
         collated = {name for name, definition in by_name.items() if _collated(definition)}
         by_name = {name: definition for name, definition in by_name.items() if name not in collated}
         typed = tuple(
-            replace(column, typing=self._typing_of_declaration(by_name[column.name])) if column.name in by_name else column
+            replace(column, typing=column_typing(by_name[column.name], self.dialect)) if column.name in by_name else column
             for column in columns
         )
         for column in typed:

@@ -7,8 +7,7 @@ from typing import TYPE_CHECKING
 
 from sqlglot import Expr, exp
 
-from sqlassert import ir
-from sqlassert.ir.convert.builtins import dialect_builtins
+from sqlassert import functions, ir
 from sqlassert.ir.convert.shared import (
     _Binding, _Lowered, _placed, _pass_output_columns, _source_line, _and, _filter_conjuncts, _unsupported_grouping, _only_star, _matching_output,
     _unaliased, _NOT_A_FUNCTION_OF_ITS_COLUMNS,
@@ -187,7 +186,7 @@ class _Aggregation:
         inputs qualify, not a literal (which a name may shadow)."""
         return not isinstance(expression, exp.Literal) and all(
             not isinstance(node, _NOT_A_FUNCTION_OF_ITS_COLUMNS)
-            and (not isinstance(node, exp.Func) or type(node) in dialect_builtins(self.semantics))
+            and (not isinstance(node, exp.Func) or functions.modelled(self.dialect, type(node)))
             or isinstance(node, exp.Count | exp.Sum | exp.Min | exp.Max | exp.Avg | exp.Star)
             for node in expression.walk()
         )

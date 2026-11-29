@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from sqlglot import Expr, exp
 
-from sqlassert import ir
+from sqlassert import functions, ir
 from sqlassert.provenance import Origin
 from sqlassert.sql_parse import grouping
 from sqlassert.ir.convert.shared import (
@@ -224,7 +224,7 @@ class _Selects:
             case exp.Window() if _row_number_window(expression) is not None:
                 kind = exp.DataType.build("BIGINT", dialect=self.dialect)
             case _:
-                kind = self._result_type(expression)
+                kind = functions.result_type(self.dialect, expression)
         if kind is not None:
             self._declared_types[column] = kind
         return column

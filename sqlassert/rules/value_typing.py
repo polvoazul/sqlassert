@@ -2,12 +2,13 @@
 question every equality asks of it.
 
 `scalar_typing(expression)` is the one place that decides what type an
-expression has, or that it has none known: a column's, a literal's, a CAST's,
-a function the dialect gives a fixed result type, integer arithmetic, a float
-contaminating arithmetic, a CASE, COALESCE or NULLIF's results' common type.
-Convert records only what SQL says of one node (a declared type, a literal's
-kind, a CAST's target, a fixed result type); everything that follows from
-those is derived here, so no two places can disagree about an expression.
+expression has, or that it has none known: a column's, a literal's, a call's
+(its Builtin's `typing`, from the function table: a CAST's target, a fixed
+result type, one that follows an argument's, integer arithmetic, a float
+contaminating arithmetic, NULLIF's results' common type), a CASE or COALESCE's
+results' common type. Convert records only what SQL says of one node (a
+declared type, a literal's kind, a CAST's target); everything that follows
+from those is derived here, so no two places can disagree about an expression.
 
 Every equality asks one of two questions (ADR 0009):
 
@@ -51,12 +52,6 @@ from sqlassert.python_engine import Result, Stratum, analysis, current_arena
 
 # What `count(...)` is: an integer, not claimed to be a width.
 _BIGINT = ir.ValueTyping("BIGINT", False, True, True, integer=4, family="integer")
-# What exact arithmetic over a decimal is: no precision or scale is claimed, so no
-# type but another computed decimal's is the same.
-_DECIMAL_EXPRESSION = ir.ValueTyping("DECIMAL EXPRESSION", False, True, True, family="decimal")
-
-_ARITHMETIC = {"+", "-", "*", "unary -"}
-
 
 def _unknown(expression: object, why: str = "No type is known", premises: Sequence[Result] = ()) -> Result[ir.ValueTyping | None]:
     return Result(None, why, (expression,), list(premises))
@@ -74,14 +69,6 @@ def untyped_source(expression: ir.ScalarExpr) -> Result[ir.ValueTyping | None] |
     return result
 
 
-def _untyped_call(expression: ir.Call | ir.OpaquePureFunction | ir.OpaqueExpression) -> Result[ir.ValueTyping | None]:
-    """A call with no known type: sqlassert knows no result type for it (the
-    Diagnostic `unknown-function` says where), or does not model it."""
-    if isinstance(expression, ir.OpaqueExpression):
-        return _unknown(expression, "sqlassert does not model it, so its type is not known")
-    return _unknown(expression, "sqlassert knows no result type for the function in this dialect")
-
-
 @analysis(Stratum.COMPARISON)
 def scalar_typing(expression: ir.ScalarExpr) -> Result[ir.ValueTyping | None]:
     """How the values of `expression` compare, or None when its type is not known."""
@@ -96,20 +83,12 @@ def scalar_typing(expression: ir.ScalarExpr) -> Result[ir.ValueTyping | None]:
         case ir.AnyAggregate(input=value):
             # A picked value (min, max, any_value) is a value of its input.
             return scalar_typing(value)
-        case ir.Call(typing=ir.ValueTyping() as typing) | ir.OpaquePureFunction(typing=ir.ValueTyping() as typing):
-            return Result(typing, "The type of a CAST or of a function the dialect gives a fixed result type", (expression,))
-        case ir.Call(typed_by=ir.ArgumentTyping() as by, arguments=arguments) | ir.OpaquePureFunction(typed_by=ir.ArgumentTyping() as by, arguments=arguments):
-            return _argument_typing(expression, by, arguments[by.argument])
-        case ir.Call(function=ir.Builtin(name="nullif"), arguments=arguments):
-            return _common_typing(expression, arguments)
-        case ir.Call(function=function) if function.name in _ARITHMETIC:
-            return _arithmetic_typing(expression)
         case ir.Call():
-            return _untyped_call(expression)
+            return _call_typing(expression)
         case ir.OpaquePureFunction(arguments=arguments, results=tuple() as results):
             return _common_typing(expression, [arguments[position] for position in results])
         case ir.OpaquePureFunction() | ir.OpaqueExpression():
-            return _untyped_call(expression)
+            return _unknown(expression, "sqlassert does not model it, so its type is not known")
         case ir.Constant():
             return _unknown(expression, "sqlassert claims no type for the literal in this dialect")
         case ir.NullLiteral():
@@ -127,19 +106,20 @@ def scalar_typing(expression: ir.ScalarExpr) -> Result[ir.ValueTyping | None]:
             assert_never(expression)
 
 
-def _argument_typing(expression: ir.ScalarExpr, by: ir.ArgumentTyping, argument: ir.ScalarExpr) -> Result[ir.ValueTyping | None]:
-    """The type of a call that follows its argument's (`ir.ArgumentTyping`):
-    the one the dialect gives for the argument's type, or the argument's own
-    where it keeps it; unknown for any other type."""
-    typed = scalar_typing(argument)
-    if typed.value is None:
-        return _unknown(expression, "The argument its type follows has no known type", [typed])
-    result = dict(by.results).get(typed.value.comparison_type)
-    if result is not None:
-        return Result(result, "The type the dialect gives for its argument's type", (expression,), [typed])
-    if by.keeps:
-        return Result(typed.value, "The type of its argument", (expression,), [typed])
-    return _unknown(expression, "The dialect gives no type for its argument's type")
+def _call_typing(call: ir.Call) -> Result[ir.ValueTyping | None]:
+    """The type of a call: its Builtin's `typing` (`functions/table.py`), asked
+    with the types and literals of the arguments it reads."""
+    reads = call.function.typing_reads
+    operands = {position: scalar_typing(call.arguments[position]) for position in reads if position < len(call.arguments)}
+    arguments = tuple(
+        ir.Argument(
+            operands[position].value if position in operands else None, argument.value if isinstance(argument, ir.Constant) else None,
+            isinstance(argument, ir.NullLiteral),
+        )
+        for position, argument in enumerate(call.arguments)
+    )
+    typing, why = call.function.typing(arguments)
+    return Result(typing, why, (call,), list(operands.values()))
 
 
 @analysis(Stratum.COMPARISON)
@@ -213,36 +193,6 @@ def _common_typing(expression: ir.ScalarExpr, results: Sequence[ir.ScalarExpr]) 
     if (widest := _widest_integer(known)) is not None:
         return Result(widest, "The results are integers: the widest", (expression,), premises)
     return _unknown(expression, "The results have different types")
-
-
-def _arithmetic_typing(call: ir.Call) -> Result[ir.ValueTyping | None]:
-    """The type of `+`, `-`, `*` or negation over typed operands, in every
-    dialect: values are assumed to stay in range (ADR 0007), so overflow does
-    not change it.
-
-    A float operand makes the result a float. Integers give the widest
-    integer; the negation of an exact number has its type; any other
-    arithmetic over exact numbers is a decimal, whose precision is not
-    claimed. Any other call has no known type.
-
-    Provenance: DuckDB 2.0.0 `typeof` (`-x` is `x`'s type; `x + 1`, `x * 2` of an
-    integer type keep it; `DECIMAL(10,2) + 1` is `DECIMAL(13,2)`); other engines
-    from memory (docs/dialects.md, "Types of computed expressions")."""
-    operands = [scalar_typing(argument) for argument in call.arguments]
-    typings = [operand.value for operand in operands]
-    if any(typing is None for typing in typings):
-        return _unknown(call, "An operand has no known type", operands)
-    known = [typing for typing in typings if typing is not None]
-    floats = [typing for typing in known if typing.floating]
-    if floats:
-        return Result(floats[0], "A float operand makes the arithmetic a float", (call,), operands)
-    if (widest := _widest_integer(known)) is not None:
-        return Result(widest, "Integer arithmetic over integers is an integer", (call,), operands)
-    if not all(typing.exact_numeric for typing in known):
-        return _unknown(call, "An operand is not a number")
-    if len(known) == 1:
-        return Result(known[0], "Negation keeps the type of an exact number", (call,), operands)
-    return Result(_DECIMAL_EXPRESSION, "Arithmetic over exact numbers is a decimal", (call,), operands)
 
 
 @analysis(Stratum.COMPARISON)

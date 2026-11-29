@@ -80,12 +80,14 @@ class OpaqueExpression(ScalarExpr):
 
 @dataclass(frozen=True)
 class Argument:
-    """What a Builtin's property function sees of one argument (ADR 0011): its
-    `typing`, when known, and its `literal` value, when it is a literal. None
-    is unknown, and an unknown gives no property."""
+    """What a Builtin's property and typing functions see of one argument (ADR
+    0011): its `typing`, when known, and its `literal` value, when it is a
+    literal; `null` when it is the NULL literal, which has no type of its
+    own. None is unknown, and an unknown gives no property."""
 
     typing: ValueTyping | None = None
     literal: LiteralValue | None = None
+    null: bool = False
 
 
 @dataclass(frozen=True)
@@ -123,6 +125,15 @@ class CallProperties:
 # of the call's own typing (a CAST's target).
 type PropertyFunction = Callable[[tuple[Argument, ...], ValueTyping | None], CallProperties]
 
+# A Builtin's result type as a function of what is known of its arguments: the
+# type, or None and why there is none.
+type TypingFunction = Callable[[tuple[Argument, ...]], tuple[ValueTyping | None, str]]
+
+
+def untyped(arguments: tuple[Argument, ...]) -> tuple[ValueTyping | None, str]:
+    """The typing of a Builtin whose result type is not known."""
+    return None, "sqlassert knows no result type for the function in this dialect"
+
 
 @dataclass(frozen=True)
 class Builtin:
@@ -143,6 +154,12 @@ class Builtin:
 
     With `skips_null` the value is non-null whenever any argument is
     (`greatest` where it ignores NULLs), and it is not total.
+
+    Its `typing` is the type of its value as a function of what is known of
+    its arguments (`untyped` when the dialect gives it no result type), which
+    `typed` says it is statically, and `typing_reads` the positions of the
+    arguments it reads. A CAST's target is captured in a Builtin built for
+    its call site (`functions.captured`), so `Call.arguments` stay values.
     """
 
     name: str
@@ -152,6 +169,9 @@ class Builtin:
     rejecting: tuple[bool, ...] = field(default=(), kw_only=True)
     skips_null: bool = field(default=False, kw_only=True)
     true_only_if_argument: bool = field(default=False, kw_only=True)
+    typing: TypingFunction = field(default=untyped, kw_only=True)
+    typed: bool = field(default=False, kw_only=True)
+    typing_reads: tuple[int, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self) -> None:
         unknown = self.properties((Argument(),) * self.arity, None)
@@ -382,33 +402,15 @@ class CastTable:
         return "lossy", f"no common type of {left.comparison_type} and {right.comparison_type} is modelled"
 
 
-@dataclass(frozen=True)
-class ArgumentTyping:
-    """The type of a call that depends on one argument's type
-    (`DialectSemantics.argument_result_types`): `results` by the argument's
-    `comparison_type`, and, when `keeps`, any other type is the argument's
-    own. A type not listed, or an argument of unknown type, leaves the call
-    untyped."""
-
-    argument: int
-    results: tuple[tuple[str, ValueTyping], ...]
-    keeps: bool = False
-
-
 class Call(ScalarExpr):
     """A Builtin applied to arguments: `n + 1`, `n > 0`, `CAST(n AS BIGINT)`, `NOT p`.
 
-    `typing` is how its values compare, where the type is known from the call
-    itself: a CAST's (`IrParser._cast_typing`) or a function the dialect gives
-    a fixed result type (`DialectSemantics.result_types`). Arithmetic and
-    NULLIF are typed by their operands (`rules/value_typing.py`), and a
-    function whose type follows an argument's by `typed_by`."""
+    How its values compare is its Builtin's `typing`, asked with the
+    arguments' types (`rules/value_typing.scalar_typing`)."""
 
     function: Builtin
     arguments: tuple[ScalarExpr, ...]
     description: str
-    typing: ValueTyping | None = None
-    typed_by: ArgumentTyping | None = None
 
     def __post_init__(self) -> None:
         assert self.function.accepts(len(self.arguments)), f"{self.function.name} takes no {len(self.arguments)} arguments"
@@ -421,7 +423,7 @@ class Call(ScalarExpr):
         strictness or totality needs one. The rules derive types and ask for
         the rest (`rules/value_typing.call_properties`)."""
         summaries = tuple(Argument(literal=argument.value if isinstance(argument, Constant) else None) for argument in self.arguments)
-        return self.function.properties(summaries, self.typing)
+        return self.function.properties(summaries, self.function.typing(summaries)[0])
 
     @property
     def strict_arguments(self) -> tuple[ScalarExpr, ...]:
@@ -449,17 +451,13 @@ class OpaquePureFunction(ScalarExpr):
     function of its arguments, and nothing else is known about it. Searched
     CASE, and `concat`, `||` or `greatest` where the dialect's is not modelled.
 
-    `typing` is how its values compare, where the dialect fixes the result
-    type of the function (`DialectSemantics.result_types`). `results` are the
-    positions of the arguments it returns one of, or NULL, when it only
-    selects among them (a searched CASE, IF): its type is the type they share.
-    `typed_by`: its type follows an argument's (`ArgumentTyping`)."""
+    `results` are the positions of the arguments it returns one of, or NULL,
+    when it only selects among them (a searched CASE, IF): its type is the
+    type they share."""
 
     arguments: tuple[ScalarExpr, ...]
     description: str
-    typing: ValueTyping | None = None
     results: tuple[int, ...] | None = None
-    typed_by: ArgumentTyping | None = None
 
 
 class Count(ScalarExpr):

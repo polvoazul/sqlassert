@@ -6,15 +6,14 @@ same change, tentative (from memory) where it is neither probed nor read.
 
 One `DialectSemantics` per dialect name (SQLGlot's), read by `ir/convert/`
 while it lowers SQL: which Builtins raise an error rather than return NULL,
-which text compares by identity, what `||`, `concat()`, `greatest()` and
-and subscripts do with NULL. A dialect not listed gets
-`DialectSemantics()`, whose arithmetic, collation and `||` are the cautious
-choice. Whether a database enforces its declared constraints is not modelled:
-every declared constraint is trusted (ADR 0012).
+which text compares by identity. What each function does with NULL, and its
+result type, is the function table's (`functions/table.py`). A dialect not
+listed gets `DialectSemantics()`, whose arithmetic and collation are the
+cautious choice. Whether a database enforces its declared constraints is not
+modelled: every declared constraint is trusted (ADR 0012).
 
 Every flag is a claim about the dialect's latest release under its default
-settings, strict modes on (ADR 0006): MySQL's `||` is OR, since the default
-`sql_mode` has no PIPES_AS_CONCAT; Spark is modelled with ANSI mode on. `docs/dialects.md` argues each entry and says how soundness is judged
+settings, strict modes on (ADR 0006): Spark is modelled with ANSI mode on. `docs/dialects.md` argues each entry and says how soundness is judged
 without DuckDB; `docs/dialect-provenance.json` records, per fact, the engine
 versions it was certified on or the vendor doc it rests on
 (`scripts/certify_dialects.py`).
@@ -27,20 +26,6 @@ from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from sqlassert.ir.model import CastKind, CastTarget, TypeFamily
-
-# What `a || b` is: concatenation whose NULL operand makes it NULL ("strict"),
-# or concatenation that may skip a NULL operand ("lenient", Postgres arrays);
-# None when it is not modelled (MySQL, where it is OR).
-type PipesMeaning = Literal["strict", "lenient"] | None
-
-# What `concat(a, ...)` does with NULL: makes the result NULL ("strict"), or
-# skips it, so the result is never NULL ("skips-null"); None when not modelled.
-type ConcatMeaning = Literal["strict", "skips-null"] | None
-
-# What `greatest(a, ...)` and `least(a, ...)` do with NULL: make the result
-# NULL ("strict"), or skip it, so the result is NULL only when every argument
-# is ("skips-null"); None when not modelled.
-type GreatestMeaning = Literal["strict", "skips-null"] | None
 
 # A modifier of a star (`DialectSemantics.star_modifiers`).
 type StarModifier = Literal["except", "replace", "rename"]
@@ -88,14 +73,6 @@ class DialectSemantics:
     # to a later time that day (which an engine casting the timestamp down to
     # a DATE would match).
     casts: tuple[tuple[TypeFamily, CastTarget, CastKind], ...] = ()
-    pipes: PipesMeaning = None
-    concat: ConcatMeaning = None
-    # What `concat_ws(sep, a, ...)` does with a NULL value (a NULL separator
-    # makes it NULL either way); None where it does not exist or is not modelled.
-    concat_ws: ConcatMeaning = None
-    greatest: GreatestMeaning = None
-    # `xs[i]` (an element of a list, array, map or struct) is NULL when `xs` is.
-    subscript_strict: bool = False
     # The column order of `*` over `a JOIN b USING (k, ...)`. "standard": the
     # USING columns first in the USING list's order, then the left input's
     # others, then the right's. "left_position": each USING column stays at its
@@ -134,29 +111,6 @@ class DialectSemantics:
     # it is no soundness claim and is not certified: a wrong True suggests SQL
     # the engine rejects, never a wrong proof.
     set_operations_all: bool = False
-    # The type each function returns whatever its arguments' types, by the
-    # SQLGlot node it parses to: a select item that is such a call has that
-    # type, as a column declared with it would. Only where every argument type
-    # the engine accepts gives the same result type (`date_trunc` keeps its
-    # input's type, so it is not here). Certified with the engine's own type
-    # function (`scripts/certify_dialects.py`); a dialect without one claims none.
-    # A function SQLGlot parses as `Anonymous` is keyed `Anonymous:<lowercase name>`.
-    result_types: tuple[tuple[str, str], ...] = ()
-    # The type of a function whose result type follows one argument's, by the
-    # SQLGlot node, the argument's key in the node, and the result type for
-    # each argument type (`result_type(Node,ARGTYPE)=TYPE`), as the engine
-    # names them; `("*", "=")` makes any other argument type the result's
-    # (`result_type(Node,*)==`). An argument of a type not listed, or of
-    # unknown type, leaves the call untyped. Certified like `result_types`.
-    argument_result_types: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = ()
-    # Hash functions modelled as strict and total, by SQLGlot node: NULL
-    # exactly when the argument is. SQLGlot parses a hex-text hash as `MD5`,
-    # `SHA` (sha1) or `SHA2` and a raw-bytes one as `MD5Digest`, `SHA1Digest`
-    # or `SHA2Digest`, though ClickHouse's `SHA1`/`SHA256` (bytes) parse as
-    # `SHA`/`SHA2`. None is standard SQL, so each dialect claims its own.
-    # `sha2(x, n)` where `n` is free is NULL for an unsupported `n` in MySQL,
-    # Spark and Hive, so `SHA2` is claimed only where the length is fixed.
-    hash_functions: tuple[str, ...] = ()
     # The type of a number literal that is not an integer, by kind, as the
     # engine names the type (`literal_type(KIND)=TYPE`): "decimal", a literal
     # written with a point (`0.1`), and "exponent", one written with an exponent
@@ -234,32 +188,9 @@ _SPARK = DialectSemantics(
     # the session zone, beside a TIMESTAMP_NTZ its midnight. A cast into
     # VARCHAR(n) is not claimed to keep the text.
     casts=(*_CASTS, _DATE_TO_INSTANT),
-    pipes="strict",
-    concat="strict",
-    concat_ws="skips-null",
     # Certified on Spark 4.3, not Databricks (`databricks` below drops them).
     checked_sum=True,
-    greatest="skips-null",
-    subscript_strict=True,
     set_operations_all=True,
-    # Tentative. Not SHA2: `sha2(x, n)` is NULL for an unsupported `n`.
-    # Not `concat`, `||` or `reverse` of arrays (arrays), nor `datediff`
-    # (INT for two arguments, BIGINT for three).
-    result_types=(
-        ("MD5", "STRING"), ("SHA", "STRING"),
-        *((node, "STRING") for node in ("Lower", "Upper", "Trim", "Replace", "Left", "Right", "Substring", "Pad", "Repeat", "Initcap", "SplitPart", "Translate", "Overlay", "Chr", "ConcatWs", "RegexpReplace", "RegexpExtract", "RegexpSubstr", "Dayname", "Monthname", "TimeToStr", "ToChar",)),
-        *((node, "INT") for node in ("Length", "StrPosition", "Ascii", "BitLength", "Anonymous:octet_length", "Year", "Month", "Day", "Hour", "Minute", "Second", "Quarter", "DayOfWeek", "DayOfYear", "Week",)),
-        *((node, "BOOLEAN") for node in ("RegexpLike", "StartsWith", "EndsWith", "Contains",)),
-        *((node, "DOUBLE") for node in ("Ln", "Exp", "Sqrt", "Pow", "Log", "Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2", "Sign",)),
-        *((node, "DATE") for node in ("LastDay", "DateTrunc",)),
-        *((node, "TIMESTAMP") for node in ("TimestampTrunc",)),
-    ),
-    argument_result_types=(
-        ("DPipe", "this", (("STRING", "STRING"),)),
-        ("Reverse", "this", (("STRING", "STRING"),)),
-        ("Abs", "this", (("*", "="),)),
-    ),
-    hash_functions=("MD5", "SHA"),
     values_types=(("string", "string"), ("integer", "int"), ("bigint", "bigint"), ("decimal", "decimal")),
     literal_types=(("decimal", "DECIMAL"), ("exponent", "DOUBLE")),
     # `* EXCEPT (c)`, and `* EXCEPT (s.f)` drops the field f of a struct s
@@ -284,41 +215,9 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         checked_sum=True,
         text_is_binary=True,
         zoned_timestamp_is_instant=True,
-        pipes="strict",
-        concat="skips-null",
-        concat_ws="skips-null",
-        greatest="skips-null",
-        subscript_strict=True,
         using_star_order="left_position",
         set_operations_all=True,
         star_modifiers=("except", "replace", "rename"),
-        result_types=(
-            *((node, "VARCHAR") for node in (
-                "MD5", "SHA", "SHA2", "Lower", "Upper", "Trim", "Replace", "Left", "Right", "Substring", "ConcatWs", "Dayname", "Monthname",
-                "Pad", "RegexpReplace", "Reverse", "SplitPart", "Translate", "Overlay", "Chr", "TimeToStr", "ArrayToString", "Format",
-                "Anonymous:nfc_normalize",
-            )),
-            *((node, "BIGINT") for node in (
-                "Length", "StrPosition", "Year", "Month", "Day", "Hour", "Minute", "Second", "Quarter", "Week", "DayOfWeek",
-                "DayOfYear", "DayOfWeekIso", "DateDiff", "BitLength", "Anonymous:octet_length", "Anonymous:strlen",
-            )),
-            *((node, "DOUBLE") for node in ("Ln", "Exp", "Sqrt", "Pow", "Log", "Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2")),
-            *((node, "BOOLEAN") for node in (
-                "RegexpLike", "RegexpFullMatch", "StartsWith", "EndsWith", "Contains", "Anonymous:prefix", "Anonymous:suffix",
-            )),
-            ("Ascii", "INTEGER"), ("Sign", "TINYINT"), ("LastDay", "DATE"), ("DateFromParts", "DATE"),
-        ),
-        # Not `regexp_extract` (a STRUCT for a list of group names), `concat` or `repeat` of a list.
-        argument_result_types=(
-            ("TimestampTrunc", "this", (
-                *((source, "TIMESTAMP") for source in ("DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS")),
-                ("TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITH TIME ZONE"), ("INTERVAL", "INTERVAL"),
-            )),
-            ("DPipe", "this", (("VARCHAR", "VARCHAR"),)),
-            ("Repeat", "this", (("VARCHAR", "VARCHAR"), ("BLOB", "BLOB"))),
-            ("Abs", "this", (("*", "="),)),
-        ),
-        hash_functions=("MD5", "SHA", "SHA2"),
         values_types=(("string", "VARCHAR"), ("integer", "INTEGER"), ("bigint", "BIGINT"), ("decimal", "DECIMAL")),
         literal_types=(("decimal", "DECIMAL"), ("exponent", "DOUBLE")),
         table_functions=(
@@ -337,34 +236,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         text_is_binary=True,
         unscaled_decimal=True,
         zoned_timestamp_is_instant=True,
-        pipes="lenient",  # `ARRAY[1] || NULL` is `{1}`.
-        concat="skips-null",
-        concat_ws="skips-null",
-        greatest="skips-null",
-        subscript_strict=True,
         set_operations_all=True,
-        # `sha256(x)` returns bytea: SHA2Digest. No Postgres SQL parses to SHA or SHA2.
-        # Tentative beyond the hashes (probed by hand on 18.6, not certified).
-        # No `year`, `last_day`, `datediff` or `dayname`: Postgres has none.
-        result_types=(
-            ("MD5", "TEXT"), ("SHA2Digest", "BYTEA"),
-            *((node, "TEXT") for node in ("Lower", "Upper", "Trim", "Replace", "Left", "Right", "Substring", "Pad", "Repeat", "Reverse", "Initcap", "SplitPart", "Translate", "Overlay", "Normalize", "Chr", "Concat", "ConcatWs", "Format", "ArrayToString", "RegexpReplace", "RegexpSubstr", "TimeToStr",)),
-            *((node, "INTEGER") for node in ("Length", "StrPosition", "BitLength", "Ascii", "Anonymous:octet_length",)),
-            *((node, "DOUBLE PRECISION") for node in ("Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2",)),
-            *((node, "BOOLEAN") for node in ("RegexpLike", "StartsWith",)),
-            *((node, "DATE") for node in ("Anonymous:make_date",)),
-        ),
-        # `date_trunc` of a DATE is a TIMESTAMPTZ; `ln` and the like keep a NUMERIC.
-        argument_result_types=(
-            ("TimestampTrunc", "this", (("DATE", "TIMESTAMP WITH TIME ZONE"), ("TIMESTAMP", "TIMESTAMP"), ("TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITH TIME ZONE"), ("INTERVAL", "INTERVAL"),)),
-            ("DPipe", "this", (("TEXT", "TEXT"), ("VARCHAR", "TEXT"),)),
-            ("Abs", "this", (("*", "="),)),
-            ("Ln", "this", (("SMALLINT", "DOUBLE PRECISION"), ("INTEGER", "DOUBLE PRECISION"), ("BIGINT", "DOUBLE PRECISION"), ("REAL", "DOUBLE PRECISION"), ("DOUBLE PRECISION", "DOUBLE PRECISION"), ("NUMERIC", "NUMERIC"),)),
-            ("Exp", "this", (("SMALLINT", "DOUBLE PRECISION"), ("INTEGER", "DOUBLE PRECISION"), ("BIGINT", "DOUBLE PRECISION"), ("REAL", "DOUBLE PRECISION"), ("DOUBLE PRECISION", "DOUBLE PRECISION"), ("NUMERIC", "NUMERIC"),)),
-            ("Sqrt", "this", (("SMALLINT", "DOUBLE PRECISION"), ("INTEGER", "DOUBLE PRECISION"), ("BIGINT", "DOUBLE PRECISION"), ("REAL", "DOUBLE PRECISION"), ("DOUBLE PRECISION", "DOUBLE PRECISION"), ("NUMERIC", "NUMERIC"),)),
-            ("Sign", "this", (("SMALLINT", "DOUBLE PRECISION"), ("INTEGER", "DOUBLE PRECISION"), ("BIGINT", "DOUBLE PRECISION"), ("REAL", "DOUBLE PRECISION"), ("DOUBLE PRECISION", "DOUBLE PRECISION"), ("NUMERIC", "NUMERIC"),)),
-        ),
-        hash_functions=("MD5", "SHA2Digest"),
         # A numeric literal with a point is an unscaled NUMERIC: no decimal is claimed.
         values_types=(("string", "text"), ("integer", "integer"), ("bigint", "bigint")),
         # A numeric constant with a point or an exponent is a NUMERIC (an unscaled one).
@@ -404,28 +276,8 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # Not `text_is_binary`: the default collations ignore case (and
         # accents, and some trailing spaces).
         zoned_timestamp_is_instant=True,  # TIMESTAMP is converted to UTC.
-        concat="strict",
-        concat_ws="skips-null",
-        greatest="strict",
-        # Not `subscript_strict`: MySQL has no `xs[i]`.
         enum_strips_trailing_spaces=True,
         set_operations_all=True,  # Since 8.0.31.
-        # No type function to certify result types with. Not SHA2: its length is free.
-        hash_functions=("MD5", "SHA"),
-        # Tentative (probed by hand on 8.4, not certified). A text result
-        # carries its argument's length and collation, so only `regexp_replace`
-        # (always LONGTEXT) is claimed among them. `year()` is a YEAR.
-        result_types=(
-            *((node, "INT") for node in ("Length", "BitLength", "StrPosition", "Ascii", "Anonymous:octet_length", "Month", "Day", "Hour", "Minute", "Second", "Quarter", "Week", "DayOfWeek", "DayOfYear", "DateDiff", "RegexpLike",)),
-            *((node, "DOUBLE") for node in ("Ln", "Exp", "Sqrt", "Pow", "Log", "Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2",)),
-            *((node, "BIGINT") for node in ("Sign",)),
-            *((node, "YEAR") for node in ("Year",)),
-            *((node, "DATE") for node in ("LastDay",)),
-            *((node, "LONGTEXT") for node in ("RegexpReplace",)),
-        ),
-        argument_result_types=(
-            ("Abs", "this", (("*", "="),)),
-        ),
         # Every integer literal is a BIGINT. MySQL spells a row `ROW(...)`, which is not lowered.
         values_types=(("string", "varchar"), ("integer", "bigint"), ("bigint", "bigint"), ("decimal", "decimal")),
         literal_types=(("decimal", "DECIMAL"), ("exponent", "DOUBLE")),
@@ -441,31 +293,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # Not `checked_arithmetic`: its docs never say integer overflow raises.
         checked_division=True,
         text_is_binary=True,  # With no COLLATE, text compares by its UTF-8 representation.
-        pipes="strict",
-        concat="strict",
-        concat_ws="strict",  # `concat_ws(',', 'a', NULL)` is NULL.
-        # Tentative (docs/dialect-provenance.json). `md5_binary` is MD5Digest.
-        # Tentative, from its docs. `ln` and the like are FLOAT but for a DECFLOAT.
-        result_types=(
-            ("MD5", "VARCHAR"), ("SHA", "VARCHAR"), ("MD5Digest", "BINARY"),
-            *((node, "VARCHAR") for node in ("Lower", "Upper", "Trim", "Replace", "Repeat", "Translate", "Initcap", "SplitPart", "RegexpReplace", "RegexpExtract", "Chr", "Dayname", "Monthname", "ToChar",)),
-            *((node, "NUMBER") for node in ("Length", "StrPosition", "Ascii", "Year", "Month", "Day", "DateDiff",)),
-            *((node, "FLOAT") for node in ("Ln", "Exp", "Sqrt", "Pow", "Log", "Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2",)),
-            *((node, "BOOLEAN") for node in ("RegexpLike", "StartsWith", "EndsWith", "Contains",)),
-            *((node, "DATE") for node in ("LastDay",)),
-        ),
         # VARCHAR or BINARY, as the argument is.
-        argument_result_types=(
-            ("Pad", "this", (("*", "="),)),
-            ("Substring", "this", (("*", "="),)),
-            ("Left", "this", (("*", "="),)),
-            ("Right", "this", (("*", "="),)),
-            ("Reverse", "this", (("*", "="),)),
-            ("TimestampTrunc", "this", (("*", "="),)),
-            ("Abs", "this", (("*", "="),)),
-            ("DPipe", "this", (("VARCHAR", "VARCHAR"),)),
-        ),
-        hash_functions=("MD5", "SHA", "MD5Digest"),
         # `0.1` is a NUMBER(1,1) (tentative, from memory); the docs give `1e10` an exact NUMBER(11,0).
         literal_types=(("decimal", "NUMBER"), ("exponent", "NUMBER")),
     ),
@@ -480,40 +308,6 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         checked_sum=True,
         text_is_binary=True,  # With no collation specification, binary collation.
         zoned_timestamp_is_instant=True,
-        pipes="strict",
-        concat="strict",
-        # Tentative. `md5` and `sha256` return BYTES; `to_hex(md5(x))` parses as MD5.
-        # Tentative, from its docs. String functions return STRING or BYTES as
-        # their argument is; `floor` and the like of an INT64 are a FLOAT64.
-        result_types=(
-            ("MD5", "STRING"), ("MD5Digest", "BYTES"), ("SHA1Digest", "BYTES"), ("SHA2Digest", "BYTES"),
-            *((node, "INT64") for node in ("Length", "StrPosition", "Ascii", "DateDiff",)),
-            *((node, "STRING") for node in ("Chr", "Normalize", "Initcap", "TimeToStr",)),
-            *((node, "BOOL") for node in ("RegexpLike", "StartsWith", "EndsWith",)),
-            *((node, "FLOAT64") for node in ("Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2",)),
-            *((node, "DATE") for node in ("LastDay",)),
-        ),
-        argument_result_types=(
-            ("Lower", "this", (("*", "="),)),
-            ("Upper", "this", (("*", "="),)),
-            ("Trim", "this", (("*", "="),)),
-            ("Pad", "this", (("*", "="),)),
-            ("Reverse", "this", (("*", "="),)),
-            ("Left", "this", (("*", "="),)),
-            ("Right", "this", (("*", "="),)),
-            ("Replace", "this", (("*", "="),)),
-            ("Substring", "this", (("*", "="),)),
-            ("RegexpReplace", "this", (("*", "="),)),
-            ("RegexpExtract", "this", (("*", "="),)),
-            ("DPipe", "this", (("*", "="),)),
-            ("Abs", "this", (("*", "="),)),
-            ("Sign", "this", (("*", "="),)),
-            ("DateTrunc", "this", (("*", "="),)),
-            ("Ln", "this", (("INT64", "FLOAT64"), ("FLOAT64", "FLOAT64"), ("NUMERIC", "NUMERIC"), ("BIGNUMERIC", "BIGNUMERIC"),)),
-            ("Exp", "this", (("INT64", "FLOAT64"), ("FLOAT64", "FLOAT64"), ("NUMERIC", "NUMERIC"), ("BIGNUMERIC", "BIGNUMERIC"),)),
-            ("Sqrt", "this", (("INT64", "FLOAT64"), ("FLOAT64", "FLOAT64"), ("NUMERIC", "NUMERIC"), ("BIGNUMERIC", "BIGNUMERIC"),)),
-        ),
-        hash_functions=("MD5", "MD5Digest", "SHA1Digest", "SHA2Digest"),
         # A decimal is written `NUMERIC '0.1'`: `0.1` is a FLOAT64.
         literal_types=(("decimal", "DOUBLE"), ("exponent", "DOUBLE")),
         # Tentative. `UNNEST(xs) AS x` has the one column `x` (SQLGlot reads the alias as a column list).
@@ -528,25 +322,6 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # Not `checked_sum`: its docs say nothing of a sum that overflows or meets NaN.
         # Not `text_is_binary`: a comparison ignores trailing spaces, in VARCHAR too.
         zoned_timestamp_is_instant=True,
-        pipes="strict",
-        # Tentative.
-        # Tentative, from its docs and memory. A CHAR argument may give a CHAR.
-        # `datediff` parses as TsOrDsDiff.
-        result_types=(
-            ("MD5", "VARCHAR"), ("SHA", "VARCHAR"),
-            *((node, "VARCHAR") for node in ("Lower", "Upper", "Trim", "Replace", "Left", "Right", "Substring", "Pad", "Repeat", "Reverse", "Initcap", "SplitPart", "RegexpReplace", "RegexpExtract", "Concat", "TimeToStr",)),
-            *((node, "INTEGER") for node in ("Length", "StrPosition", "Ascii", "Anonymous:octet_length",)),
-            *((node, "DOUBLE PRECISION") for node in ("Ln", "Exp", "Sqrt", "Pow", "Log", "Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2",)),
-            *((node, "DATE") for node in ("LastDay",)),
-            *((node, "BIGINT") for node in ("TsOrDsDiff",)),
-        ),
-        argument_result_types=(
-            ("Abs", "this", (("*", "="),)),
-            ("Sign", "this", (("*", "="),)),
-            ("DPipe", "this", (("VARCHAR", "VARCHAR"),)),
-            ("TimestampTrunc", "this", (("DATE", "TIMESTAMP"), ("TIMESTAMP", "TIMESTAMP"), ("TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITH TIME ZONE"),)),
-        ),
-        hash_functions=("MD5", "SHA"),
         # Tentative, from memory: `0.1` is a NUMERIC as in PostgreSQL, `1e0` a DOUBLE PRECISION.
         literal_types=(("decimal", "DECIMAL"), ("exponent", "DOUBLE")),
         # Tentative. Unnesting a SUPER array, `FROM t, t.xs AS x`, has the one column `x` (SQLGlot reads it as an UNNEST).
@@ -555,37 +330,19 @@ _SEMANTICS: dict[str, DialectSemantics] = {
     "databricks": replace(
         _SPARK, checked_division=True, casts_raise=True,
         # Certified on Apache Spark only; Databricks's docs do not say a sum meets NaN as a value.
-        checked_sum=False, greatest=None, subscript_strict=False,
+        checked_sum=False,
     ),
     "spark": _SPARK,
-    "hive": DialectSemantics(casts_raise=False, pipes="strict", concat="strict",
+    "hive": DialectSemantics(casts_raise=False,
         # Tentative: a DATE beside a TIMESTAMP is its midnight. A cast into
         # VARCHAR(n) truncates.
         casts=_CASTS,
-        # Tentative. Not SHA2: `sha2(x, n)` is NULL for an unsupported `n`.
-        # Tentative, from its docs and memory. Not `concat` (BINARY of BINARY);
-        # `last_day` is a STRING.
-        result_types=(
-            ("MD5", "STRING"), ("SHA", "STRING"),
-            *((node, "STRING") for node in ("Lower", "Upper", "Trim", "Replace", "Substring", "Pad", "Repeat", "Reverse", "Initcap", "Translate", "Chr", "ConcatWs", "RegexpReplace", "RegexpExtract", "TimeToStr", "LastDay",)),
-            *((node, "INT") for node in ("Length", "StrPosition", "Ascii", "Year", "Month", "Day", "Hour", "Minute", "Second", "Quarter", "DateDiff",)),
-            *((node, "BOOLEAN") for node in ("RegexpLike",)),
-            *((node, "DOUBLE") for node in ("Ln", "Exp", "Sqrt", "Pow", "Log", "Sin", "Cos", "Tan", "Asin", "Acos", "Atan",)),
-        ),
-        argument_result_types=(
-            ("Abs", "this", (("*", "="),)),
-        ),
-        hash_functions=("MD5", "SHA"),
         # A decimal literal is a DOUBLE unless it has a `BD` suffix.
         literal_types=(("decimal", "DOUBLE"), ("exponent", "DOUBLE")),
     ),
-    # SQLite claims no function result type: a value's type is its own
-    # (storage class), not its expression's.
     "sqlite": DialectSemantics(
         # No `casts`: SQLite has no date or time type, and a column's declared
         # type does not bound the storage classes of its values.
-        pipes="strict",
-        concat_ws="skips-null",
         using_star_order="left_position",
         # Only an INTEGER PRIMARY KEY (the rowid) is never NULL.
         primary_key_not_null=False,
@@ -594,9 +351,6 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         literal_types=(("decimal", "real"), ("exponent", "real")),
     ),
     # A ClickHouse primary key orders and indexes a table; it never rejects a duplicate.
-    # Its `MD5`/`SHA1`/`SHA256` return FixedString bytes, wrapped in Nullable
-    # for a Nullable argument: a type that follows the argument, so no result
-    # type is claimed.
     "clickhouse": DialectSemantics(
         # EXCEPT and REPLACE without STRICT ignore a name no column has
         # (probed); APPLY and COLUMNS('re') are opaque.
@@ -604,21 +358,6 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         case_sensitive_names=True,
         # Tentative: a Date beside a DateTime or DateTime64 is its midnight.
         casts=(*_CASTS, _UUID_TO_TEXT),
-        concat_ws="strict", hash_functions=("MD5Digest", "SHA", "SHA2"),
-        # Tentative (probed by hand on 26.10, not certified): of a Nullable or
-        # LowCardinality argument, the result is wrapped alike. Not `abs`
-        # (Int32 gives UInt32) or `date_trunc` (by the unit).
-        result_types=(
-            *((node, "UInt64") for node in ("Length", "StrPosition", "Anonymous:octet_length",)),
-            *((node, "String") for node in ("Lower", "Upper", "Trim", "Replace", "Left", "Right", "Substring", "Pad", "Repeat", "Reverse", "Initcap", "Translate", "Overlay", "Concat", "ConcatWs", "DPipe", "RegexpReplace", "RegexpExtract", "Monthname", "TimeToStr",)),
-            *((node, "UInt8") for node in ("RegexpLike", "Month", "Day",)),
-            *((node, "UInt16") for node in ("Year",)),
-            *((node, "Int32") for node in ("Ascii",)),
-            *((node, "Float64") for node in ("Ln", "Exp", "Sqrt", "Pow", "Log", "Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2",)),
-            *((node, "Int8") for node in ("Sign",)),
-            *((node, "Date") for node in ("LastDay",)),
-            *((node, "Int64") for node in ("DateDiff",)),
-        ),
         literal_types=(("decimal", "Float64"), ("exponent", "Float64")),
     ),
     "oracle": DialectSemantics(
@@ -628,35 +367,6 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # two digits of the year.
         casts=tuple(entry for entry in _CASTS if entry[0] not in ("date", "time", "timestamp") or entry[1] != "text"),
         empty_string_is_null=True,
-        # Tentative, from its docs and memory: text functions return VARCHAR2
-        # or CLOB as their argument is, math functions keep NUMBER or a binary float.
-        result_types=(
-            *((node, "NUMBER") for node in ("Length", "StrPosition", "Ascii", "Sign",)),
-            *((node, "VARCHAR2") for node in ("Chr", "ToChar",)),
-            *((node, "DATE") for node in ("LastDay", "DateTrunc",)),
-        ),
-        argument_result_types=(
-            ("Lower", "this", (("*", "="),)),
-            ("Upper", "this", (("*", "="),)),
-            ("Initcap", "this", (("*", "="),)),
-            ("Trim", "this", (("*", "="),)),
-            ("Pad", "this", (("*", "="),)),
-            ("Replace", "this", (("*", "="),)),
-            ("Substring", "this", (("*", "="),)),
-            ("Translate", "this", (("*", "="),)),
-            ("RegexpReplace", "this", (("*", "="),)),
-            ("RegexpSubstr", "this", (("*", "="),)),
-            ("Abs", "this", (("*", "="),)),
-            ("Ln", "this", (("*", "="),)),
-            ("Exp", "this", (("*", "="),)),
-            ("Sqrt", "this", (("*", "="),)),
-            ("Sin", "this", (("*", "="),)),
-            ("Cos", "this", (("*", "="),)),
-            ("Tan", "this", (("*", "="),)),
-            ("Asin", "this", (("*", "="),)),
-            ("Acos", "this", (("*", "="),)),
-            ("Atan", "this", (("*", "="),)),
-        ),
         # A number literal without an `f` or `d` suffix is a NUMBER, point or exponent alike.
         literal_types=(("decimal", "NUMBER"), ("exponent", "NUMBER")),
     ),
@@ -674,36 +384,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         text_is_binary=True,
         # Not `zoned_timestamp_is_instant`: a TIMESTAMP WITH TIME ZONE keeps
         # its zone, and `CAST(ts AS VARCHAR)` writes it.
-        # Unlike Postgres, a NULL array or element operand makes `||` NULL too.
-        pipes="strict",
-        concat="strict",
-        greatest="strict",
-        # NULL for a NULL array or map; an index out of range raises.
-        subscript_strict=True,
-        # Not modelled: it skips a NULL VARCHAR, but its ARRAY(VARCHAR)
-        # overload is NULL for a NULL array, and SQLGlot parses both alike.
         set_operations_all=True,
-        # `md5`/`sha1`/`sha256` take and return VARBINARY.
-        # Beyond the hashes, tentative (probed by hand on 484, not certified).
-        # A text result keeps its argument's length, so only those that lose it
-        # are fixed; `repeat` is an array function.
-        result_types=(
-            ("MD5Digest", "VARBINARY"), ("SHA", "VARBINARY"), ("SHA2Digest", "VARBINARY"),
-            *((node, "BIGINT") for node in ("Length", "StrPosition", "Year", "Month", "Day", "Hour", "Minute", "Second", "Quarter", "DayOfWeek", "DayOfYear", "DateDiff",)),
-            *((node, "VARCHAR") for node in ("Pad", "Translate", "Concat", "ConcatWs", "Normalize", "TimeToStr",)),
-            *((node, "BOOLEAN") for node in ("RegexpLike", "StartsWith",)),
-            *((node, "DOUBLE") for node in ("Ln", "Exp", "Sqrt", "Pow", "Log", "Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2",)),
-            *((node, "DATE") for node in ("LastDay",)),
-        ),
-        argument_result_types=(
-            ("Abs", "this", (("*", "="),)),
-            ("TimestampTrunc", "this", (("*", "="),)),
-            ("Upper", "this", (("*", "="),)),
-            ("Lower", "this", (("*", "="),)),
-            ("Reverse", "this", (("*", "="),)),
-            ("DPipe", "this", (("VARCHAR", "VARCHAR"),)),
-        ),
-        hash_functions=("MD5Digest", "SHA", "SHA2Digest"),
         # A string is `varchar(n)` for its longest value.
         values_types=(("string", "varchar"), ("integer", "integer"), ("bigint", "bigint"), ("decimal", "decimal")),
         literal_types=(("decimal", "DECIMAL"), ("exponent", "DOUBLE")),

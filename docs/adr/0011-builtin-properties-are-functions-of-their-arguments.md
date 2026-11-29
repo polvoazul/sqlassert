@@ -1,6 +1,6 @@
 # Builtin properties are functions of their arguments
 
-Extends [ADR 0009](0009-equal-and-fixing-comparisons.md). Code: `ir.Builtin` and `ir.CallProperties` in `sqlassert/ir/model.py`, the registry in `sqlassert/ir/convert/builtins.py`, facts in `DialectSemantics.casts`.
+Extends [ADR 0009](0009-equal-and-fixing-comparisons.md). Code: `ir.Builtin` and `ir.CallProperties` in `sqlassert/ir/model.py`, the function table in `sqlassert/functions/table.py`, facts in `DialectSemantics.casts`.
 
 ## The question
 

@@ -71,8 +71,9 @@ it is opaque and warns `unsupported-construct`. Where the default behaviour
 is not established (not certified on the engine, nor stated in its docs), the
 fact is written from memory and recorded tentative, which makes the dialect
 low support ("Support levels"). A dialect not listed gets `DialectSemantics()`:
-cautious arithmetic, collation and `||` (the behaviour before dialects
-were listed; see "Not done").
+cautious arithmetic and collation (the behaviour before dialects were
+listed; see "Not done"), no function result types, and no property for a
+function whose properties differ by dialect (`||`, `concat`).
 
 ## Semantics by dialect
 
@@ -89,9 +90,15 @@ were listed; see "Not done").
 | `concat()` | skips NULL | skips NULL | strict | strict | strict | strict | not modelled | strict |
 | `concat_ws()` | skips NULL | skips NULL | skips NULL | strict | none | skips NULL | none | not modelled (array overload) |
 | `greatest()`, `least()` | skip NULL | skip NULL | strict | not modelled | not modelled | Spark skip NULL; Databricks not modelled | not modelled | strict |
-| `xs[i]` NULL for a NULL `xs` (`subscript_strict`) | yes | yes | no (no subscripts) | no | no | Spark yes; Databricks no | no | yes |
+| `xs[i]` NULL for a NULL `xs` | yes | yes | no (no subscripts) | no | no | Spark yes; Databricks no | no | yes |
 | `EXCEPT ALL`, `INTERSECT ALL` (`set_operations_all`) | yes | yes | yes (8.0.31) | no | no | yes | no | yes |
 | VALUES column of literals (`values_types`) | string, integer, bigint, decimal | string, integer, bigint (no decimal: an unscaled NUMERIC) | string, bigint for every integer, decimal (`ROW(...)` rows not lowered) | none (not certified) | none (no VALUES) | Spark string, int, bigint, decimal (engine); Databricks the same from memory | none (no column list) | string, integer, bigint, decimal |
+
+The rows from `||` to `xs[i]` are entries of the function table
+(`sqlassert/functions/table.py`, "Function table" below): one entry per SQLGlot
+node, whose property function reads the flags above, or, where the properties
+differ by dialect beyond them (those rows), pairs each dialect's keyword with
+its own.
 
 A VALUES column whose non-NULL values are literals of one kind is typed as
 the engine types it (`DialectSemantics.values_types`, probed as
@@ -369,13 +376,15 @@ certified by `scripts/certify_dialects.py`.
   `a` (`NULLIF(int, 1.5)` is INTEGER), but another engine may compare in the
   common type.
 - A call of a function whose result type the dialect fixes, whatever its
-  arguments' types (`DialectSemantics.result_types`, `result_type(Node)=TYPE`),
-  has that type; one whose type follows one argument's
-  (`argument_result_types`, `result_type(Node,ARGTYPE)=TYPE`, or
-  `result_type(Node,*)==` where it keeps any argument type) has the type the
-  dialect gives for that argument's, and stays untyped for an argument of a
-  type not listed or of unknown type. A function SQLGlot does not know is keyed
-  `Anonymous:<name>`. DuckDB's are certified on the engine, probed over every
+  arguments' types (a string keyword in the function table,
+  `result_type(Node)=TYPE`), has that type; one whose type follows one
+  argument's (`keep(i)`, `on_arg(i, {FAMILY: ...}, otherwise=...)`,
+  `result_type(Node,ARGTYPE)=TYPE`, or `result_type(Node,*)==` where it keeps
+  any argument type) has the type the dialect gives for that argument's
+  family, and stays untyped for an argument of a family not listed or of
+  unknown type (an INTERVAL, a BLOB or a BIGNUMERIC has no family yet, so
+  `date_trunc` of an INTERVAL and `repeat` of a BLOB are untyped). A function
+  SQLGlot does not know is keyed `Anonymous:<name>`. DuckDB's are certified on the engine, probed over every
   argument type it accepts; every other dialect's are tentative
   (`docs/dialect-provenance.json`: probed by hand on Postgres 18.6, MySQL 8.4,
   ClickHouse 26.10, Trino 484 and Spark 4.3, read in the docs for the
@@ -721,12 +730,52 @@ SQLGlot parses `BY NAME` and `CORRESPONDING` for every dialect, so the dialect
 is checked in `_align_by_name`, not by the parser. A flag in `DialectSemantics`
 would replace that check if another dialect is modelled.
 
+## Function table
+
+`sqlassert/functions/table.py` holds what sqlassert knows of each SQL function
+and operator: one `Function` entry per SQLGlot node (`Anonymous:<name>` for a
+function SQLGlot does not know), never one per spelling, since SQLGlot already
+turns each dialect's spelling into a node. An entry gives
+
+- its property function (`STRICT`, `STRICT_CHECKED`, `SUM`, `CAST`, `CONSERVATIVE`,
+  ...: strictness, totality and which arguments it is one-to-one in, as the
+  dialect's `DialectSemantics` flags make them, ADR 0011), or `PER_DIALECT`
+  where the properties differ by dialect beyond the flags (`||`, `concat`,
+  `concat_ws`, `greatest`, `least`, `xs[i]`, the hashes), and then every
+  keyword pairs its typing with its own property function;
+- its `signatures`, the argument keys a call reads: a call carrying another
+  argument is no call of the function (`floor(x, 2)` is not `floor(x)`) and is
+  typed but not modelled, unless the key is in `ignores`;
+- an `example` call, in DuckDB spelling;
+- one required keyword per dialect, its result type: a string (a fixed type,
+  in the dialect's spelling), `keep(i)` (argument i's type, parameters
+  included), `family(i)` (its base type, parameters dropped), `on_arg(i,
+  {FAMILY: ...}, otherwise=...)` (by the argument's `ir.TypeFamily`),
+  `common(i, j, ...)`, `target` (a CAST's), `ABSENT` (no SQL in the dialect
+  parses to the node), `UNDECIDED` (not looked at yet) or
+  `unmodelled(Reason.X)` (looked at, not modelled, and why).
+
+A missing keyword is an error for the type checker and at import, so every
+dialect is decided explicitly. A function with a result type is a `Call` of a
+Builtin with that typing (`CONSERVATIVE` properties where nothing more is
+known); one without, `UNDECIDED` or `unmodelled`, warns `unknown-function`
+where it is written. An argument of unknown type gives an unknown result,
+silently. Arithmetic's type is the shorthand `PROMOTED`, built from the same
+words. The dialects not listed in `dialects.py` decide nothing: their entries
+are `UNDECIDED`.
+
+Provenance of a result type is per fact (`result_type(Node)=TYPE` and
+`result_type(Node,ARGTYPE)=TYPE`, "Certifying facts"). A decision outside the
+vocabulary (an INTERVAL, a BLOB or a BIGNUMERIC argument, which have no
+`ir.TypeFamily`) is not stated until the vocabulary has the word.
+
 ## Certifying facts
 
 Every claim a dialect's flags make, every Builtin fact
-(`strict(op)`, `total(op)`, `skips_null(op)`) `ir/convert/builtins.dialect_builtins`
-derives from them, and every function result type (`result_type(Node)=TYPE`,
-from `DialectSemantics.result_types`, `result_type(Node,ARGTYPE)=TYPE`, from `argument_result_types`, `values_type(KIND)=TYPE`, from `values_types`, `literal_type(KIND)=TYPE`, from `literal_types`, `table_function(NAME)=COLUMNS`, from `table_functions`, `cast(T->U)=KIND`, from `casts`, and `star_modifier(KIND)`, from `star_modifiers`) has a provenance in `docs/dialect-provenance.json`:
+(`strict(op)`, `total(op)`, `skips_null(op)`) the function table
+(`sqlassert/functions/table.py`) derives from them, and every function result
+type (`result_type(Node)=TYPE` and `result_type(Node,ARGTYPE)=TYPE`, from the
+table's keywords, `values_type(KIND)=TYPE`, from `values_types`, `literal_type(KIND)=TYPE`, from `literal_types`, `table_function(NAME)=COLUMNS`, from `table_functions`, `cast(T->U)=KIND`, from `casts`, and `star_modifier(KIND)`, from `star_modifiers`) has a provenance in `docs/dialect-provenance.json`:
 `{"engine": [versions]}` when probed on a real engine, `{"doc": url, "read":
 version or date}` when read in the engine's documentation, and
 `{"tentative": why}` when stated from memory,

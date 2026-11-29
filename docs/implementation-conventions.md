@@ -164,9 +164,11 @@ domain language in `CONTEXT.md` and the architecture decisions in
   type has value equality without collation. `rules/value_typing.py` decides
   the type of every scalar expression, once: `scalar_typing(expression)` reads
   what convert records of one node (a column's declared typing, a literal's
-  kind, a CAST's target, a dialect-fixed result type, a row number) and derives
-  the rest (integer arithmetic, a float contaminating arithmetic, the common
-  type of a CASE, COALESCE or NULLIF's results, a set operation's columns).
+  kind, a row number) and a call's Builtin says of its result type from its
+  arguments' (the function table: a CAST's target, a dialect-fixed result
+  type, integer arithmetic, a float contaminating arithmetic, the common type
+  of NULLIF's results), and derives the rest (the common type of a CASE or
+  COALESCE's results, a set operation's columns).
   An equality asks one of two questions (ADR 0009): `fixes(bound, value)`
   (at most one value of `bound` is TRUE against `value`) for what it binds,
   pins and the Functional Dependencies it gives; `exact_comparison(left,
@@ -205,12 +207,14 @@ domain language in `CONTEXT.md` and the architecture decisions in
   (`scalar_typing`), whether it is projected or a grouping key. The type is how
   values compare and implies no uniqueness or dependency (docs/dialects.md).
   Convert records what one node says of its type, wherever it is written, so
-  a join's ON can bind a column through it: a CAST (`ir.Call.typing`), a call
-  with a dialect-fixed result type, a `row_number()` window
-  (`ir.OpaqueExpression.typing`), a literal (`ir.Constant.typing`, from
-  `DialectSemantics.literal_types`), and which arguments a searched CASE or IF
-  returns (`ir.OpaquePureFunction.results`); everything else is derived in
-  `rules/value_typing.py` (docs/dialects.md, "Types of computed expressions").
+  a join's ON can bind a column through it: a call's Builtin (`ir.Builtin.typing`,
+  from the function table `functions/table.py`: a CAST's target, a
+  dialect-fixed result type, one that follows an argument's), a
+  `row_number()` window (`ir.OpaqueExpression.typing`), a literal
+  (`ir.Constant.typing`, from `DialectSemantics.literal_types`), and which
+  arguments a searched CASE or IF returns (`ir.OpaquePureFunction.results`);
+  everything else is derived in `rules/value_typing.py` (docs/dialects.md,
+  "Types of computed expressions").
 - `python_engine.py` evaluates Python analysis functions with an analysis-scoped
   arena, caching, and trusted declarations. An analysis function returns
   `Result[Value]`: `.value` is its computed Value and its direct fields carry
