@@ -2,7 +2,7 @@
 
 - **State:** open
 - **Priority:** P2 (ready): Analysis time grows about quadratically with the depth of a chain of views or CTEs, and lowering still recurses past Python's limit on very deep chains; real dbt projects stack models and CTEs deeply.
-- **Theme:** lowering
+- **Theme:** performance
 - **Labels:** P2, performance, engine
 - **Created:** 2026-11-28
 - **Source:** the recursion-limit regression fix (28568be), measured on a synthetic chain of views
