@@ -387,6 +387,7 @@ def render_html(repositories, rows):
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SQL repository audit</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%230f172a'/><path d='M14 18v28c0 5 8 9 18 9s18-4 18-9V18' fill='%231e40af'/><ellipse cx='32' cy='18' rx='18' ry='8' fill='%233b82f6'/><path d='M22 37l7 7 13-14' fill='none' stroke='%23f87171' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/></svg>">
   <link rel="stylesheet" href="https://cdn.datatables.net/2.3.5/css/dataTables.dataTables.min.css">
   <style>
     body {{ margin: clamp(1rem, 3vw, 3rem); font: 15px/1.5 system-ui, sans-serif; color: #172333; }}
