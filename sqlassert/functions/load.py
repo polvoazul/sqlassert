@@ -67,7 +67,7 @@ def call(dialect: str, expression: Expr) -> tuple[ir.Builtin, list[Expr]] | None
 
 def _by_literal(entry: _Entry, builtin: ir.Builtin, expression: Expr, arity: int) -> ir.Builtin:
     """`builtin`, typed by the literal the call is written with where its
-    keyword branches on one (`on_literal`)."""
+    keyword branches on one (`OnLiteral`)."""
     if not entry.literal_keys:
         return builtin
     resolved = _resolve(entry.typing, expression, arity)
@@ -86,7 +86,7 @@ def _literal(expression: Expr, key: str) -> str | None:
 
 
 def _resolve(typing: Typing, expression: Expr, arity: int | None = None) -> Typing:
-    """`typing` with each `on_literal` replaced by the branch the call's literal picks."""
+    """`typing` with each `OnLiteral` replaced by the branch the call's literal picks."""
     match typing:
         case OnLiteral(key, branches, otherwise=otherwise):
             return _resolve(branches.get(_literal(expression, key) or "", otherwise), expression, arity)
@@ -355,7 +355,7 @@ def _kept(
 
 
 def _family(typing: ir.ValueTyping) -> ir.TypeFamily | None:
-    """The family `on_arg` branches on. A decimal literal, or an unsigned
+    """The family `OnArg` branches on. A decimal literal, or an unsigned
     integer, has no family of its own but is an exact number that is no
     signed integer: a decimal."""
     if typing.family is not None:

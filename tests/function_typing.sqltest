@@ -46,7 +46,7 @@ FROM days
 /**ASSERT MANY TO ONE**/ JOIN years ON days.y = years.k  --~ PROVED
 
 -- case: extract_epoch_is_a_double_that_binds_nothing
--- `on_literal`: the unit decides the type.
+-- `OnLiteral`: the unit decides the type.
 WITH epochs AS (SELECT DISTINCT extract(epoch FROM seen) AS k FROM items)
 SELECT *
 FROM days
@@ -102,7 +102,7 @@ SELECT TRY_CAST(id AS VARCHAR) AS k FROM items /**ASSERT UNIQUE(k)**/  --~ PROVE
 SELECT TRY_CAST(id AS VARCHAR) AS k FROM items /**ASSERT NOT NULL(k)**/  --~ UNKNOWN
 
 -- case: postgres_round_is_typed_by_its_number_of_arguments
--- `on_arity`: `round(n)` of an integer is a double precision, `round(n, 2)` a numeric; both typed.
+-- `OnArity`: `round(n)` of an integer is a double precision, `round(n, 2)` a numeric; both typed.
 -- dialect: postgres
 CREATE TABLE t (n INTEGER NOT NULL);
 SELECT round(n) AS a, round(n, 2) AS b FROM t

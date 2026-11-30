@@ -773,7 +773,7 @@ turns each dialect's spelling into a node. An entry gives
 A missing keyword is an error for the type checker and at import, so every
 dialect is decided explicitly. A function with a result type is a `Call` of a
 Builtin with that typing (`CONSERVATIVE` properties where nothing more is
-known); one without, `UNDECIDED` or `unmodelled`, warns `unknown-function`
+known); one without, `UNDECIDED` or `Unmodelled`, warns `unknown-function`
 where it is written. An argument of unknown type gives an unknown result,
 silently. Arithmetic's type is the shorthand `PROMOTED`, built from the same
 words. The dialects not listed in `dialects.py` decide nothing: their entries

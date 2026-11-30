@@ -546,7 +546,7 @@ assert set(DIALECTS) == MODELLED_DIALECTS, "the table decides exactly the dialec
 # values are assumed to stay in range (ADR 0007), so overflow does not change
 # it. A float operand makes the result a float. Integers give the widest
 # integer; any other arithmetic over exact numbers is a decimal, whose
-# precision is not claimed (`family` of a decimal). An operand of unknown type
+# precision is not claimed (`Family` of a decimal). An operand of unknown type
 # gives none, and so does one that is no number beside no float.
 # Provenance: DuckDB 2.0.0 `typeof` (`x + 1`, `x * 2` of an integer type keep
 # it; `DECIMAL(10,2) + 1` is `DECIMAL(13,2)`); other engines from memory

@@ -164,7 +164,7 @@ def _column_typing(column: ir.OutputColumn) -> Result[ir.ValueTyping | None]:
 
 def _common_typing(expression: ir.ScalarExpr, results: Sequence[ir.ScalarExpr]) -> Result[ir.ValueTyping | None]:
     """The type of a COALESCE or simple CASE that returns one of `results` (or
-    NULL): the type they share (`ir.common_typing`, which a call's `common`
+    NULL): the type they share (`ir.common_typing`, which a call's `Common`
     typing asks too)."""
     typed = {id(value): scalar_typing(value) for value in results if not isinstance(value, ir.NullLiteral)}
     arguments = [
