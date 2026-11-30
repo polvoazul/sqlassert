@@ -15,6 +15,10 @@ through query operators. Local copies (gitignored) live in `papers/`.
   Data Sources*** (SIGMOD 2018). Architecture background, to read:
   [paper](https://arxiv.org/abs/1802.10233). Specific inference behavior must
   be checked against versioned source and tests.
+- **dbt column lineage** — dbt's own static analysis of a project's SQL, a
+  comparison source for column lineage. Run
+  `dbt compile --generate-info-schema --static-analysis strict`, then inspect
+  with `dbt show --info column_lineage`.
 
 ## Read
 
