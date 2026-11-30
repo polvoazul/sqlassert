@@ -2687,3 +2687,6 @@ FUNCTIONS: tuple[Function, ...] = (
         trino="BOOLEAN"),
 
 )
+
+_keys = [function.key for function in FUNCTIONS]
+assert len(set(_keys)) == len(_keys), f"one entry per node: {sorted({key for key in _keys if _keys.count(key) > 1})} repeat"
