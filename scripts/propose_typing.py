@@ -2,8 +2,8 @@
 
 For each entry, the first argument of its `example` is replaced by one
 literal per `ir.TypeFamily` (DuckDB spelling), `typeof(f(x))` runs in the
-in-process DuckDB, and the proposed keyword (a fixed type, `keep(0)`,
-`family(0)` or `on_arg(0, {...})`) is printed beside the current one. It
+in-process DuckDB, and the proposed keyword (a fixed type, `Keep(0)`,
+`Family(0)` or `OnArg(0, {...})`) is printed beside the current one. It
 proposes edits to the entries, never a file they read (issue 81). DuckDB
 only: no other engine is started.
 
@@ -74,14 +74,14 @@ def propose(results: dict[str, tuple[str, str] | None]) -> str:
     if len(call_types) == 1:
         return repr(next(iter(call_types)))
     if all(argument_type == call_type for argument_type, call_type in accepted.values()):
-        return "keep(0)"
+        return "Keep(0)"
     by_family: dict[str, str] = {}
     for name, (argument_type, call_type) in accepted.items():
         family = FAMILY_OF.get(name, name)
-        by_family[family] = "keep" if call_type == argument_type else (
-            "family" if call_type.split("(")[0] == argument_type.split("(")[0] else repr(call_type)
+        by_family[family] = "Keep(0)" if call_type == argument_type else (
+            "Family(0)" if call_type.split("(")[0] == argument_type.split("(")[0] else repr(call_type)
         )
-    return "on_arg(0, {" + ", ".join(f"{family}: {shown}" for family, shown in sorted(by_family.items())) + "})"
+    return "OnArg(0, {" + ", ".join(f"{family}: {shown}" for family, shown in sorted(by_family.items())) + "})"
 
 
 def current(function: table.Function) -> str:

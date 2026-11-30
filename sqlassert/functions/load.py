@@ -16,7 +16,7 @@ from sqlassert import ir
 from sqlassert.declared_types import declared_typing
 from sqlassert.dialects import DialectSemantics, semantics
 from sqlassert.functions.table import (
-    CONSERVATIVE, FUNCTIONS, Absent, Common, FamilyOf, Function, Keep, OnArg, OnArity, OnLiteral, PerDialect, Properties, Shape, Target, Typing,
+    CONSERVATIVE, FUNCTIONS, Absent, Common, Family, Function, Keep, OnArg, OnArity, OnLiteral, PerDialect, Properties, Shape, Target, Typing,
     Undecided, Unmodelled, Unreachable, Volatile,
 )
 
@@ -88,12 +88,12 @@ def _literal(expression: Expr, key: str) -> str | None:
 def _resolve(typing: Typing, expression: Expr, arity: int | None = None) -> Typing:
     """`typing` with each `on_literal` replaced by the branch the call's literal picks."""
     match typing:
-        case OnLiteral(key, branches, otherwise):
+        case OnLiteral(key, branches, otherwise=otherwise):
             return _resolve(branches.get(_literal(expression, key) or "", otherwise), expression, arity)
-        case OnArity(branches, otherwise):
+        case OnArity(branches, otherwise=otherwise):
             return _resolve(branches.get(arity, otherwise) if arity is not None else otherwise, expression, arity)
-        case OnArg(index, branches, otherwise):
-            return OnArg(index, {family: _resolve(branch, expression, arity) for family, branch in branches.items()}, _resolve(otherwise, expression, arity))
+        case OnArg(index, branches, otherwise=otherwise):
+            return OnArg(index, {family: _resolve(branch, expression, arity) for family, branch in branches.items()}, otherwise=_resolve(otherwise, expression, arity))
         case _:
             return typing
 
@@ -262,13 +262,13 @@ def _check_indices(function: Function, typing: Typing) -> None:
 
 def _indices(typing: Typing) -> list[int]:
     match typing:
-        case Keep(index) | FamilyOf(index):
+        case Keep(index) | Family(index):
             return [index]
-        case OnArg(index, branches, otherwise):
+        case OnArg(index, branches, otherwise=otherwise):
             return [index, *(i for branch in (*branches.values(), otherwise) for i in _indices(branch))]
-        case OnArity(branches, otherwise):
+        case OnArity(branches, otherwise=otherwise):
             return [i for branch in (*branches.values(), otherwise) for i in _indices(branch)]
-        case OnLiteral(_, branches, otherwise):
+        case OnLiteral(_, branches, otherwise=otherwise):
             return [i for branch in (*branches.values(), otherwise) for i in _indices(branch)]
         case Common(indices):
             return list(indices)
@@ -280,7 +280,7 @@ def _has_literal(typing: Typing) -> bool:
     match typing:
         case OnLiteral() | OnArity():
             return True
-        case OnArg(_, branches, otherwise):
+        case OnArg(_, branches, otherwise=otherwise):
             return any(_has_literal(branch) for branch in (*branches.values(), otherwise))
         case _:
             return False
@@ -317,9 +317,9 @@ def _compile(typing: Typing, dialect: str) -> _Compiled:
             return _Compiled(lambda arguments: (result, why), ())
         case Keep(index):
             return _Compiled(lambda arguments: _kept(arguments, index, lambda typing: typing, "The type of its argument"), (index,))
-        case FamilyOf(index):
+        case Family(index):
             return _Compiled(lambda arguments: _kept(arguments, index, _base, "The base type of its argument"), (index,))
-        case OnArg(index, branches, otherwise):
+        case OnArg(index, branches, otherwise=otherwise):
             compiled = {family: _compile(branch, dialect) for family, branch in branches.items()}
             fallback = _compile(otherwise, dialect)
 

@@ -32,7 +32,7 @@ def short(typing: table.Typing) -> str:
             return typing
         case table.Keep(index):
             return f"= arg {index}"
-        case table.FamilyOf(index):
+        case table.Family(index):
             return f"~ arg {index}"
         case table.OnArg(index):
             return f"by arg {index}"

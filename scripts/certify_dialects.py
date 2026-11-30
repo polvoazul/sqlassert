@@ -712,7 +712,7 @@ def _typing_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
                     expected, query = branch, lambda call, branch=branch: _type_is(dialect, of(call), branch)
                 elif isinstance(branch, function_table.Keep) and branch.index == 0:
                     expected, query = "=", lambda call, family=family: _same_type(dialect, call, function.key, family, base=False)
-                elif isinstance(branch, function_table.FamilyOf) and branch.index == 0:
+                elif isinstance(branch, function_table.Family) and branch.index == 0:
                     expected, query = "~", lambda call, family=family: _same_type(dialect, call, function.key, family, base=True)
                 else:
                     continue

@@ -378,7 +378,7 @@ certified by `scripts/certify_dialects.py`.
 - A call of a function whose result type the dialect fixes, whatever its
   arguments' types (a string keyword in the function table,
   `result_type(Node)=TYPE`), has that type; one whose type follows one
-  argument's (`keep(i)`, `on_arg(i, {FAMILY: ...}, otherwise=...)`,
+  argument's (`Keep(i)`, `OnArg(i, {FAMILY: ...}, otherwise=...)`,
   `result_type(Node,ARGTYPE)=TYPE`, or `result_type(Node,*)==` where it keeps
   any argument type) has the type the dialect gives for that argument's
   family, and stays untyped for an argument of a family not listed or of
@@ -756,19 +756,19 @@ turns each dialect's spelling into a node. An entry gives
   function of its arguments (`now()`, `random()`, `current_date`): it has a type
   but lowers to an `OpaqueExpression` carrying it, never to a `Call`;
 - one required keyword per dialect, its result type: a string (a fixed type,
-  in the dialect's spelling), `keep(i)` (argument i's type, parameters
-  included), `family(i)` (its base type, parameters dropped), `on_arg(i,
+  in the dialect's spelling), `Keep(i)` (argument i's type, parameters
+  included), `Family(i)` (its base type, parameters dropped), `OnArg(i,
   {FAMILY: ...}, otherwise=...)` (by the argument's `ir.TypeFamily`),
-  `on_literal(key, {value: ...}, otherwise=...)` (by a literal the call is
+  `OnLiteral(key, {value: ...}, otherwise=...)` (by a literal the call is
   written with: `extract(epoch FROM ts)`, MySQL's `str_to_date` format),
-  `on_arity({n: ...}, otherwise=...)` (by the number of arguments: Postgres's
-  `round(x)` and `round(x, k)`), `common(i, j, ...)`, `target` (a CAST's),
+  `OnArity({n: ...}, otherwise=...)` (by the number of arguments: Postgres's
+  `round(x)` and `round(x, k)`), `Common(i, j, ...)`, `target` (a CAST's),
   `UNREACHABLE` (no SQL of the dialect lowers to the node: SQLGlot has no
   spelling of it there, or reads it as another node), `ABSENT` (SQLGlot reads
   the dialect's SQL as the node, but the engine has no such function; probed as
   `absent(Node)`: the engine rejects the call), `UNDECIDED` (not looked at yet;
   a test pins how many remain, and the number may only fall) or
-  `unmodelled(Reason.X)` (looked at, not modelled, and why).
+  `Unmodelled(Reason.X)` (looked at, not modelled, and why).
 
 A missing keyword is an error for the type checker and at import, so every
 dialect is decided explicitly. A function with a result type is a `Call` of a
@@ -788,7 +788,7 @@ memory (tentative facts are true, AGENTS.md).
 `ir.TypeFamily` has interval, bytes, json, array, struct and geography beside the
 families the cast table classifies; the cast table has no entry for them, so
 they cast only to their own type. A composite result (`split`, `array`,
-`struct`, `json_extract_array`) is `unmodelled(Reason.COMPOSITE)`: a
+`struct`, `json_extract_array`) is `Unmodelled(Reason.COMPOSITE)`: a
 `ValueTyping` has no composite type. Provenance is per function and dialect
 ("Certifying facts"). A decision outside the vocabulary is not stated until the
 vocabulary has the word.
