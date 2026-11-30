@@ -88,6 +88,21 @@ FROM f
 GROUP BY a, a + random()
 /**ASSERT UNIQUE(a)**/  --~ UNKNOWN
 
+-- case: a_function_of_no_arguments_is_no_constant__user_defined_function
+-- An unknown function of no arguments may differ per row (a sequence such as
+-- Snowflake's seq4()): grouping by it beside a leaves several rows per a.
+SELECT a, count(*) AS c
+FROM f
+GROUP BY a, my_seq()  --~ unknown-function "my_seq()"
+/**ASSERT UNIQUE(a)**/  --~ UNKNOWN
+
+-- case: a_function_of_no_arguments_is_no_constant__sequence
+-- dialect: snowflake
+SELECT a, count(*) AS c
+FROM f
+GROUP BY a, seq4()
+/**ASSERT UNIQUE(a)**/  --~ UNKNOWN
+
 -- case: a_deterministic_function_is_determined_by_its_arguments__collated_text
 -- dialect: mysql
 -- MySQL's default collation ignores case: 'a' = 'A', yet concat tells them apart.
