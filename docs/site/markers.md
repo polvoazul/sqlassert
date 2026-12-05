@@ -54,7 +54,7 @@ A `NOT NULL UNIQUE` assertion is proved when the columns are a Unique Set and ea
 
 Uniqueness is proved through functional dependencies, so a key does not have to pass through unchanged. A column pinned to a constant drops out of a key (`select id from items where tenant_id = 5` is unique on `id` when `(tenant_id, id)` is), a column equal to a key column stands in for it (an inner join `on o.user_id = u.id` lets `u.id` replace `o.user_id`), and grouping columns another grouping column determines are not needed (`group by u.id, u.name` is unique on `id`).
 
-`PRIMARY KEY` is accepted as a convenience alias for `NOT NULL UNIQUE` (`/**ASSERT PRIMARY KEY(id)**/`, `/**DECLARE PRIMARY KEY(id)**/`). Unlike SQL's `PRIMARY KEY`, it does not mean one key per relation: a relation may have several Non-Null Unique Sets, and nothing checks that only one is marked.
+`KEY` is accepted as a convenience alias for `NOT NULL UNIQUE` (`/**ASSERT KEY(id)**/`, `/**DECLARE KEY(id)**/`). It is named for brevity: in database theory a key is a *minimal* superkey, and sqlassert does not prove minimality. `/**ASSERT KEY(id, email)**/` is proved whenever `(id, email)` is unique and non-null, even if `id` alone already is. What it proves is a non-null superkey. It is not SQL's `PRIMARY KEY` either: a relation may have several Non-Null Unique Sets, and none is singled out.
 
 ## Not Null
 

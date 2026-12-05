@@ -75,7 +75,7 @@ ASSERTED_KINDS: dict[type[props.Property], str] = {
     props.NonNullColumns: "not-null",
     props.NonNullElements: "not-null-elements",
     props.UniqueSet: "unique",
-    props.NonNullUniqueSet: "not-null-unique",  # also written PRIMARY KEY
+    props.NonNullUniqueSet: "not-null-unique",  # also written KEY
     props.FunctionalDependency: "determines",
     props.EnumeratedDomain: "enum",
     props.ReferentialCoverage: "foreign-key",

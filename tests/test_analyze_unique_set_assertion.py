@@ -1,7 +1,7 @@
 """Unique Set Assertions: `/**ASSERT UNIQUE(...)**/` and `/**ASSERT NOT NULL UNIQUE(...)**/`
 written on a Select Expression -- a Root Select, a view, a CTE, or a
 subquery -- asserting that the named output columns form a Unique Set or,
-for `NOT NULL UNIQUE` (alias `PRIMARY KEY`), the stricter Non-Null Unique Set.
+for `NOT NULL UNIQUE` (alias `KEY`), the stricter Non-Null Unique Set.
 
 Proof is defined purely in terms of a Relation Expression and its Output Columns:
 nothing here should behave differently depending on whether the Select
@@ -16,12 +16,12 @@ import pytest
 from sqlassert import Outcome, analyze
 
 
-NON_NULL_UNIQUE_SPELLINGS = pytest.mark.parametrize("spelling", ["NOT NULL UNIQUE", "PRIMARY KEY"])
+NON_NULL_UNIQUE_SPELLINGS = pytest.mark.parametrize("spelling", ["NOT NULL UNIQUE", "KEY"])
 
 
 @NON_NULL_UNIQUE_SPELLINGS
 def test_a_non_null_unique_assertion_is_proved_under_either_spelling(spelling):
-    """`PRIMARY KEY` is a convenience alias for the canonical `NOT NULL UNIQUE`."""
+    """`KEY` is a convenience alias for the canonical `NOT NULL UNIQUE`."""
     report = analyze(
         f"""
         CREATE TABLE users (id INTEGER PRIMARY KEY, email VARCHAR);

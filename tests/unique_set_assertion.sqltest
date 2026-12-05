@@ -1,7 +1,7 @@
 -- Unique Set Assertions: `ASSERT UNIQUE(...)` and `ASSERT NOT NULL UNIQUE(...)`
 -- written on a Select Expression -- a Root Select, a view, a CTE, or a
 -- subquery -- asserting that the named output columns form a Unique Set or,
--- for `NOT NULL UNIQUE` (alias `PRIMARY KEY`), the stricter Non-Null Unique Set.
+-- for `NOT NULL UNIQUE` (alias `KEY`), the stricter Non-Null Unique Set.
 --
 -- Proof is defined purely in terms of a Relation Expression and its Output Columns:
 -- nothing here should behave differently depending on whether the Select

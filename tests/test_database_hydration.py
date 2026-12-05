@@ -248,14 +248,14 @@ def test_composite_and_nullable_unique_sets_keep_current_semantics():
     memberships = table("memberships", "org_id", "user_id", nullable=("user_id",), unique=(("org_id", "user_id"),))
 
     unique = analyze_database("SELECT org_id, user_id FROM memberships /**ASSERT UNIQUE(org_id, user_id)**/", FakeFetcher((memberships,)))
-    key = analyze_database("SELECT org_id, user_id FROM memberships /**ASSERT PRIMARY KEY(org_id, user_id)**/", FakeFetcher((memberships,)))
+    key = analyze_database("SELECT org_id, user_id FROM memberships /**ASSERT KEY(org_id, user_id)**/", FakeFetcher((memberships,)))
 
     assert unique.proved
     assert not key.proved
 
 
 def test_a_candidate_key_assertion_uses_catalog_uniqueness_and_non_nullness():
-    report = analyze_database("SELECT id, email FROM users /**ASSERT PRIMARY KEY(id)**/", FakeFetcher((USERS,)))
+    report = analyze_database("SELECT id, email FROM users /**ASSERT KEY(id)**/", FakeFetcher((USERS,)))
 
     assert report.proved
 

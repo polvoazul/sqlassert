@@ -145,7 +145,7 @@ Proved tests are passed to `dbt build` as `--exclude`, so they never run. See [s
 |---|---|---|
 | [Join cardinality](https://polvoazul.github.io/sqlassert/markers/#join-cardinality) | `UNIQUE`, `MANY TO ONE`, `ONE TO MANY`, `ONE TO ONE` before a join | row multiplication | – |
 | [Exactly One Join](https://polvoazul.github.io/sqlassert/markers/#exactly-one-join) | `EXACTLY ONE` before a join | rows multiplied *or dropped*; a LEFT JOIN that pads | – |
-| [Unique Set](https://polvoazul.github.io/sqlassert/markers/#unique-set-and-non-null-unique-set) | `UNIQUE(cols)`, `NOT NULL UNIQUE(cols)`, `PRIMARY KEY(cols)` | duplicate keys, wrong grain | yes |
+| [Unique Set](https://polvoazul.github.io/sqlassert/markers/#unique-set-and-non-null-unique-set) | `UNIQUE(cols)`, `NOT NULL UNIQUE(cols)`, `KEY(cols)` | duplicate keys, wrong grain | yes |
 | [Not Null](https://polvoazul.github.io/sqlassert/markers/#not-null) | `NOT NULL(cols)` | NULLs from outer joins and nullable sources | yes |
 | [Not Null Elements](https://polvoazul.github.io/sqlassert/markers/#not-null-elements) | `NOT NULL ELEMENTS(cols)` | NULLs inside arrays, rows and maps | yes |
 | [Foreign Key](https://polvoazul.github.io/sqlassert/markers/#foreign-key) | `FOREIGN KEY(cols) REFERENCES rel(cols)` | orphaned rows | yes |

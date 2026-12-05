@@ -148,7 +148,7 @@ def test_recognized_markers_leave_the_reconciliation_quiet():
 
 
 # Unique Set Assertion markers -- `/**ASSERT UNIQUE(...)**/` and
-# `/**ASSERT PRIMARY KEY(...)**/` -- attach at the one production shared by a Root
+# `/**ASSERT KEY(...)**/` -- attach at the one production shared by a Root
 # Select, a CTE, a view body, and a subquery, trailing right before whatever
 # closes that Select Expression.
 
@@ -181,20 +181,20 @@ def test_a_unique_set_assertion_marker_attaches_at_every_select_expression_site(
     assert found[0] == (ColumnMarker("unique", ("id",), at(sql, "/**ASSERT UNIQUE(id)**/")),), label
 
 
-def test_a_primary_key_flavored_marker_is_recognized():
+def test_a_key_marker_is_recognized():
     parser = SqlParser("duckdb")
-    sql = "SELECT id FROM t /**ASSERT PRIMARY KEY(id)**/"
+    sql = "SELECT id FROM t /**ASSERT KEY(id)**/"
     program = parser.parse(sql)
 
     assert program.diagnostics == ()
     assert program.root_select is not None
     markers = column_markers(program.root_select)
-    assert markers == (ColumnMarker("key", ("id",), Span(1, 18, 1, 46)),)
+    assert markers == (ColumnMarker("key", ("id",), Span(1, 18, 1, 38)),)
 
 
 def test_stacked_unique_set_assertion_markers_are_all_recognized():
     parser = SqlParser("duckdb")
-    sql = "SELECT a, b FROM t /**ASSERT UNIQUE(a)**/ /**ASSERT PRIMARY KEY(a, b)**/"
+    sql = "SELECT a, b FROM t /**ASSERT UNIQUE(a)**/ /**ASSERT KEY(a, b)**/"
     program = parser.parse(sql)
 
     assert program.diagnostics == ()
@@ -202,15 +202,15 @@ def test_stacked_unique_set_assertion_markers_are_all_recognized():
     markers = column_markers(program.root_select)
     assert markers == (
         ColumnMarker("unique", ("a",), at(sql, "/**ASSERT UNIQUE(a)**/")),
-        ColumnMarker("key", ("a", "b"), at(sql, "/**ASSERT PRIMARY KEY(a, b)**/")),
+        ColumnMarker("key", ("a", "b"), at(sql, "/**ASSERT KEY(a, b)**/")),
     )
 
 
 UNIQUE_SET_MARKER_SHAPES = [
     "/**ASSERT UNIQUE(id)**/",
     "/**ASSERT UNIQUE(id, name)**/",
-    "/**ASSERT PRIMARY KEY(id)**/",
-    "/**ASSERT PRIMARY KEY(id, name)**/",
+    "/**ASSERT KEY(id)**/",
+    "/**ASSERT KEY(id, name)**/",
 ]
 
 

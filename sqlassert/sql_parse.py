@@ -138,13 +138,13 @@ MARKERS = {
     "/**ASSERT EXHAUSTIVE**/": SqlassertToken.SQLASSERT_EXHAUSTIVE,
     "/**ASSERT UNIQUE(": SqlassertToken.SQLASSERT_UNIQUE_SET_OPEN,
     "/**ASSERT NOT NULL UNIQUE(": SqlassertToken.SQLASSERT_NON_NULL_UNIQUE_SET_OPEN,
-    # `PRIMARY KEY` is a convenience alias for `NOT NULL UNIQUE`: it does not
-    # mean one key per relation, and a relation may carry several.
-    "/**ASSERT PRIMARY KEY(": SqlassertToken.SQLASSERT_NON_NULL_UNIQUE_SET_OPEN,
+    # `KEY` is a convenience alias for `NOT NULL UNIQUE`: strictly a non-null
+    # superkey, since minimality is not proved, and a relation may carry several.
+    "/**ASSERT KEY(": SqlassertToken.SQLASSERT_NON_NULL_UNIQUE_SET_OPEN,
     "/**ASSERT NOT NULL(": SqlassertToken.SQLASSERT_NOT_NULL_OPEN,
     "/**DECLARE UNIQUE(": SqlassertToken.SQLASSERT_DECLARED_UNIQUE_SET_OPEN,
     "/**DECLARE NOT NULL UNIQUE(": SqlassertToken.SQLASSERT_DECLARED_NON_NULL_UNIQUE_SET_OPEN,
-    "/**DECLARE PRIMARY KEY(": SqlassertToken.SQLASSERT_DECLARED_NON_NULL_UNIQUE_SET_OPEN,
+    "/**DECLARE KEY(": SqlassertToken.SQLASSERT_DECLARED_NON_NULL_UNIQUE_SET_OPEN,
     "/**DECLARE NOT NULL(": SqlassertToken.SQLASSERT_DECLARED_NOT_NULL_OPEN,
     "/**ASSERT NOT NULL ELEMENTS(": SqlassertToken.SQLASSERT_NOT_NULL_ELEMENTS_OPEN,
     "/**DECLARE NOT NULL ELEMENTS(": SqlassertToken.SQLASSERT_DECLARED_NOT_NULL_ELEMENTS_OPEN,
@@ -201,11 +201,11 @@ _EXHAUSTIVE_AT = "sqlassert.exhaustive_at"
 _COLUMN_MARKER_OPENS: dict[str, ColumnMarkerKind] = {
     "/**ASSERT UNIQUE(": "unique",
     "/**ASSERT NOT NULL UNIQUE(": "key",
-    "/**ASSERT PRIMARY KEY(": "key",
+    "/**ASSERT KEY(": "key",
     "/**ASSERT NOT NULL(": "not-null",
     "/**DECLARE UNIQUE(": "declared-unique",
     "/**DECLARE NOT NULL UNIQUE(": "declared-key",
-    "/**DECLARE PRIMARY KEY(": "declared-key",
+    "/**DECLARE KEY(": "declared-key",
     "/**DECLARE NOT NULL(": "declared-not-null",
     "/**ASSERT NOT NULL ELEMENTS(": "not-null-elements",
     "/**DECLARE NOT NULL ELEMENTS(": "declared-not-null-elements",

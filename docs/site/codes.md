@@ -11,7 +11,7 @@ Causes say where the Property is lost; `--explain` prints the whole proof.
 | Code | Marker |
 |---|---|
 | `unproved-unique` | `ASSERT UNIQUE(...)` |
-| `unproved-not-null-unique` | `ASSERT NOT NULL UNIQUE(...)`, `ASSERT PRIMARY KEY(...)` |
+| `unproved-not-null-unique` | `ASSERT NOT NULL UNIQUE(...)`, `ASSERT KEY(...)` |
 | `unproved-not-null` | `ASSERT NOT NULL(...)` |
 | `unproved-not-null-elements` | `ASSERT NOT NULL ELEMENTS(...)` |
 | `unproved-foreign-key` | `ASSERT FOREIGN KEY(...) REFERENCES ...` |

@@ -271,8 +271,8 @@ A Unique Set established for one Relation Expression by functional dependencies 
 _Avoid_: Propagated key
 
 **Non-Null Unique Set**:
-A Unique Set whose columns are all non-null, so every row has a distinct, complete value combination.
-_Avoid_: Candidate key, nullable unique set
+A Unique Set whose columns are all non-null, so every row has a distinct, complete value combination. In theory terms a non-null superkey: it need not be minimal. The marker alias `KEY` names it for brevity.
+_Avoid_: Candidate key, primary key, nullable unique set
 
 **Referential Coverage**:
 A Property between ordered referencing columns of one relation and equally

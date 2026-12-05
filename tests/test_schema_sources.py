@@ -55,7 +55,7 @@ CASES = {
     "primary key": Case(
         "CREATE TABLE users (id INTEGER PRIMARY KEY, email VARCHAR NOT NULL);",
         "CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER);",
-        ("SELECT id, email FROM users /**ASSERT PRIMARY KEY(id)**/",
+        ("SELECT id, email FROM users /**ASSERT KEY(id)**/",
          "SELECT * FROM orders /**ASSERT MANY TO ONE**/ JOIN users ON orders.user_id = users.id",
          # Grouped by its primary key, a table's other columns are determined.
          "SELECT users.email FROM users GROUP BY users.id /**ASSERT NOT NULL(email)**/"),

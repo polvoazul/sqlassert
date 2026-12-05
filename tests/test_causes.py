@@ -247,7 +247,7 @@ def test_ties_between_closest_keys_are_all_named():
 def test_a_non_null_unique_set_names_the_join_that_pads_its_column():
     sql = (
         "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER NOT NULL UNIQUE);\n"
-        "SELECT a.id, b.id AS b_id FROM a\nLEFT JOIN b ON b.a_id = a.id\n/**ASSERT PRIMARY KEY(id, b_id)**/"
+        "SELECT a.id, b.id AS b_id FROM a\nLEFT JOIN b ON b.a_id = a.id\n/**ASSERT KEY(id, b_id)**/"
     )
     assert causes(sql) == [(4, "sql", "padded", "LEFT JOIN b ON b.a_id = a.id pads 'b_id'")]
 

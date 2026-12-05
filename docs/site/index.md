@@ -29,7 +29,7 @@ sqlassert suggest my_query.sql    # what can already be proved, and what looks w
 |---|---|---|
 | [Join cardinality](markers.md#join-cardinality) | `UNIQUE`, `MANY TO ONE`, `ONE TO MANY`, `ONE TO ONE` before a join | row multiplication |
 | [Exactly One Join](markers.md#exactly-one-join) | `EXACTLY ONE` before a join | rows multiplied *or dropped*; a LEFT JOIN that pads |
-| [Unique Set](markers.md#unique-set-and-non-null-unique-set) | `UNIQUE(cols)`, `NOT NULL UNIQUE(cols)`, `PRIMARY KEY(cols)` | duplicate keys, wrong grain |
+| [Unique Set](markers.md#unique-set-and-non-null-unique-set) | `UNIQUE(cols)`, `NOT NULL UNIQUE(cols)`, `KEY(cols)` | duplicate keys, wrong grain |
 | [Not Null](markers.md#not-null) | `NOT NULL(cols)` | NULLs from outer joins and nullable sources |
 | [Not Null Elements](markers.md#not-null-elements) | `NOT NULL ELEMENTS(cols)` | NULLs inside arrays, rows and maps |
 | [Foreign Key](markers.md#foreign-key) | `FOREIGN KEY(cols) REFERENCES rel(cols)` | orphaned rows |

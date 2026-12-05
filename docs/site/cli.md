@@ -28,8 +28,8 @@ Options:
 
 Every `UNKNOWN` assertion lists its Causes under the finding, with or without `--explain`: where the Property is lost, at `path:line:column`, tagged with who can act (`[sql]`: the query as written loses it; `[declare]`: a key, `NOT NULL`, Foreign Key or domain the tables do not declare; `[sqlassert]`: something sqlassert does not see through). By marker:
 
-- `UNIQUE`, `PRIMARY KEY`, `DETERMINES`, and the join markers: a join that repeats rows (with why it is not many-to-one in that direction, or where its key's type is lost and why: a call sqlassert knows no result type for also warns `unknown-function` where it is written, and a `CAST` to the type it returns fixes it), a UNION no asserted column separates, a computed column, or a table, `GROUP BY` or `DISTINCT` whose keys the columns miss, with the closest minimal keys and what each lacks.
-- `NOT NULL` (and the `NULL` half of `PRIMARY KEY` and `EXACTLY ONE`): the join that pads the column, the nullable table column where it is read, a `CASE` with no `ELSE`, a `NULL` literal.
+- `UNIQUE`, `KEY`, `DETERMINES`, and the join markers: a join that repeats rows (with why it is not many-to-one in that direction, or where its key's type is lost and why: a call sqlassert knows no result type for also warns `unknown-function` where it is written, and a `CAST` to the type it returns fixes it), a UNION no asserted column separates, a computed column, or a table, `GROUP BY` or `DISTINCT` whose keys the columns miss, with the closest minimal keys and what each lacks.
+- `NOT NULL` (and the `NULL` half of `KEY` and `EXACTLY ONE`): the join that pads the column, the nullable table column where it is read, a `CASE` with no `ELSE`, a `NULL` literal.
 - `FOREIGN KEY` (and `EXACTLY ONE`'s match): the table with no Foreign Key, where it is read; a relation that drops referenced rows; a computed referencing column.
 - `ENUM`, `EXHAUSTIVE`: the column with no domain, where it is read; or the values not listed, each with the literal, `CHECK` or `DECLARE ENUM` it comes from.
 
@@ -45,7 +45,7 @@ q.sql:61:1: error unproved-unique: /**ASSERT UNIQUE(transaction_id, account_id, 
 ```
 
 `json` gives them as `causes`, `sarif` as `relatedLocations`, and `github` as a `::notice` where each is written.
-- `--ignore CODE`: also drop Findings with this code, on top of the configured `ignore` (repeatable, or comma-separated). The codes are the Diagnostic codes plus one per marker for an assertion that is not proved: `unproved-unique`, `unproved-not-null-unique` (also `PRIMARY KEY`), `unproved-not-null`, `unproved-not-null-elements`, `unproved-foreign-key`, `unproved-determines`, `unproved-enum`, `unproved-exhaustive`, `unproved-unique-join`, `unproved-many-to-one-join`, `unproved-one-to-many-join`, `unproved-one-to-one-join`, `unproved-exactly-one-join`.
+- `--ignore CODE`: also drop Findings with this code, on top of the configured `ignore` (repeatable, or comma-separated). The codes are the Diagnostic codes plus one per marker for an assertion that is not proved: `unproved-unique`, `unproved-not-null-unique` (also `KEY`), `unproved-not-null`, `unproved-not-null-elements`, `unproved-foreign-key`, `unproved-determines`, `unproved-enum`, `unproved-exhaustive`, `unproved-unique-join`, `unproved-many-to-one-join`, `unproved-one-to-many-join`, `unproved-one-to-one-join`, `unproved-exactly-one-join`.
 - `--only-ignore CODE`: drop Findings with these codes instead of the configured `ignore`; `--only-ignore ''` ignores nothing.
 - `--dialect NAME`: the SQLGlot dialect (default `duckdb`).
 

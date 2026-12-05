@@ -128,7 +128,7 @@ def test_every_diagnostic_code_and_unproved_kind_can_be_ignored():
     [
         ("CREATE TABLE t (a INTEGER);\nSELECT a FROM t /**ASSERT UNIQUE(a)**/\n", "unproved-unique"),
         ("CREATE TABLE t (a INTEGER);\nSELECT a FROM t /**ASSERT NOT NULL(a)**/\n", "unproved-not-null"),
-        ("CREATE TABLE t (a INTEGER);\nSELECT a FROM t /**ASSERT PRIMARY KEY(a)**/\n", "unproved-not-null-unique"),
+        ("CREATE TABLE t (a INTEGER);\nSELECT a FROM t /**ASSERT KEY(a)**/\n", "unproved-not-null-unique"),
         (UNKNOWN, "unproved-many-to-one-join"),
     ],
 )

@@ -55,7 +55,7 @@ def test_a_marker_that_does_not_mark_a_join_is_reported(label: str, sql: str, co
     [
         ("/**UNIQUE**/", "/**ASSERT UNIQUE**/"),
         ("/**UNIQUE(id)**/", "/**ASSERT UNIQUE(id)**/"),
-        ("/**PRIMARY KEY(id)**/", "/**ASSERT PRIMARY KEY(id)**/"),
+        ("/**KEY(id)**/", "/**ASSERT KEY(id)**/"),
     ],
 )
 def test_a_bare_marker_is_rejected_and_points_at_its_explicit_spelling(bare: str, explicit: str):
