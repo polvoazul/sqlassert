@@ -818,14 +818,16 @@ documented), and reruns the DuckDB and SQLite probes.
 
 ### Every engine at once
 
-Anything added to `sqlassert/dialects.py` (a flag, a Builtin fact, a result
-type, a table function) is added for every modelled dialect where the
+Anything added to `sqlassert/dialects.py` (a flag, a table function) or to
+the function table `sqlassert/functions/table.py` (a function's properties or
+result type, "Function table") is added for every modelled dialect where the
 construct exists, in the same change, not only for the engine at hand. What
 is not probed or read in the docs yet goes in from memory, `{"tentative":
 why}`: leaving an engine out is not an option, a wrong guess can make that
 dialect's proofs wrong (it is low support, "Support levels"), and a probe
 promotes the fact later. A dialect is left out only where the function or construct
-does not exist in it, with a comment saying so.
+does not exist in it: `UNREACHABLE` in the function table, a comment saying
+so in `sqlassert/dialects.py`.
 
 `scripts/certify_dialects.py` (not part of the package) generates one probe
 per fact from the fact itself. A type grid of one fixture per `ir.TypeFamily`
