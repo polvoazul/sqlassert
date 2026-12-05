@@ -36,6 +36,8 @@ OFFLINE_PROFILES = {
     "bigquery": {"type": "bigquery", "method": "oauth", "project": "offline", "dataset": "offline"},
     "postgres": {"type": "postgres", "host": "offline", "user": "offline", "password": "offline",
                  "port": 5432, "dbname": "offline", "schema": "offline"},
+    "trino": {"type": "trino", "method": "none", "host": "offline", "port": 8080, "user": "offline",
+              "database": "offline", "schema": "offline"},
 }
 
 
@@ -247,6 +249,11 @@ def compile_project(project, output, settings):
         # An empty local file named as the real warehouse's database, so relation
         # names match a catalog.json generated there; nothing else is in it.
         profile["path"] = str(output / f"{settings['database']}.duckdb")
+    elif settings.get("database"):
+        # The real warehouse's database, so manifest relations match what the SQL reads
+        # (and a project whose source() override hard-codes it, as spellbook's does).
+        key = {"bigquery": "project", "postgres": "dbname"}.get(profile["type"], "database")
+        profile[key] = settings["database"]
     elif settings.get("seed") and profile["type"] == "duckdb":
         profile["path"] = str(output / "audit.duckdb")
     # A package (no profile of its own) is compiled as a root project under a placeholder profile.

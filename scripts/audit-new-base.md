@@ -207,6 +207,26 @@ rows on ties, `count(distinct x)` inside a group that already fixes `x`.
   tests, 23/23 base tables typed. Finding: line items repeat per partial
   refund in `stripe__line_item_enhanced`.
 
+### 2026-12-05: spellbook (solana subproject)
+
+- Five dbt projects under `dbt_subprojects/`; sampled `solana` (264 models,
+  555 tests). Installed `dbt-trino` 1.12.0 (the repo pins <1.11; we model
+  current releases) and added a `trino` offline profile. Compiled as is.
+- Spellbook overrides `source()` to put every source in `delta_prod` on
+  Trino, while the manifest's sources kept the profile's `offline`, so base
+  facts never met the SQL. The target's `database` now sets the offline
+  profile's database for every adapter, not only DuckDB.
+- The 67 compiled files with `cast(null as ...)` are spellbook's own union
+  padding, not placeholders.
+- Baseline 11/461 eligible tests proved; base facts on the 9 most-read
+  sources (Dune data catalog) move joins (396 → 388 UNKNOWN), not tests.
+- What blocks: 129/264 models are opaque incremental (`{% set x = '...' %}`
+  or `{{ incremental_predicate(...) }}` before the SQL), about 128 decoded
+  `*_call_*` tables with no schema, and unqualified columns over tables
+  without a full column list.
+- Two risks found (prices joined by symbol; currency by `contains()` over
+  account arguments), unverified without the warehouse.
+
 ## Open problems
 
 - Excluded models (`--exclude`) still show as `dbt-unanalyzed-model`.
@@ -220,6 +240,11 @@ rows on ties, `count(distinct x)` inside a group that already fixes `x`.
 - SOMA's two pattern-union models need a pre-run and a macro override.
 - No non-dbt path (filecoin-data-portal's asset SQL); dagster-open-platform
   ships no models.
+- Dune decoded tables (`*_call_*`) have no schema anywhere in spellbook; a
+  generator over Dune's decoding convention could type their `call_*`
+  columns.
+- Trino builtins missing from the function table: `try`, `transform_values`,
+  `filter`, `any_match`, `from_base64`, `json_parse`.
 - sqlassert gaps seen across repos: casts to the same or a wider type drop
   keys; `SELECT * EXCEPT`; set-returning functions in the select list
   (`unnest(generate_series())`); result types for common functions
