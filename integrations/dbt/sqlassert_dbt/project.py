@@ -22,18 +22,17 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from sqlassert_dbt.expectations import Expectation, PropertyKind, expectations
+from sqlassert_dbt.expectations import Expectation, expectations
 from sqlassert_dbt.manifest import Catalog, CatalogTable, Column, Manifest, ManifestError, Relation, load_catalog, load_manifest
 from sqlassert_dbt.program import (
     QUERY_MATERIALIZATIONS, Body, BranchResult, Builder, Suggested, SuggestResult, _canonical, raw_line_of,
 )
 from sqlassert_dbt.report import (
-    DbtReport, Location, MarkerOutcome, ModelSuggestion, Problem, Status, SuggestReport, TestOutcome, Untested,
+    DbtReport, Location, MarkerOutcome, ModelSuggestion, Problem, Status, SuggestReport, TestOutcome,
 )
 from sqlassert.dialects import MODELLED_DIALECTS
 from sqlassert.discovery import DatabaseKnowledgeFetcher
 from sqlassert.rewrites import SuggestType
-from sqlassert.ir.model import LiteralValue
 from sqlassert.reporting import Outcome
 from sqlassert.sql_parse import _marker_shapes
 
@@ -174,7 +173,6 @@ class _Analysis:
         dialect = self._dialect(requested, problems)
         tests: list[TestOutcome] = []
         markers: list[MarkerOutcome] = []
-        untested: list[Untested] = []
         builder = self._builder(dialect, problems) if dialect is not None else None
         relations = sorted(self.manifest.relations.values(), key=lambda relation: relation.unique_id)
         if builder is not None:
@@ -189,11 +187,10 @@ class _Analysis:
             outcome = self._model(builder, relation, own)
             tests.extend(outcome.tests)
             markers.extend(outcome.markers)
-            untested.extend(outcome.untested)
             problems.extend(outcome.problems)
         if builder is not None:
             problems.extend(self._shared_problems(builder))
-        return DbtReport(dialect, tuple(tests), tuple(markers), tuple(untested), tuple(_unique(problems)))
+        return DbtReport(dialect, tuple(tests), tuple(markers), tuple(_unique(problems)))
 
     def suggest(self, requested: str | None, models: list[Relation]) -> Iterator[SuggestReport]:
         """One report per model as it is analyzed, then one of the warnings
@@ -326,8 +323,6 @@ class _Analysis:
             outcome.tests.append(self._test(expectation, relation, results, complete, found.unrendered))
         outcome.markers.extend(self._markers(relation, results, found.unrendered))
         outcome.problems.extend(self._problems(relation, results))
-        if complete and relation.materialized != "ephemeral":
-            outcome.untested.extend(self._untested(relation, own, results))
         return outcome
 
     def _outcome(self, e: Expectation, relation: Relation, status: Status, reason: str, explanation: str = "") -> TestOutcome:
@@ -415,37 +410,15 @@ class _Analysis:
                 found.append(Problem(diagnostic.code, message, "warning" if problem.warning else "error", location, relation.name))
         return found
 
-    def _untested(self, relation: Relation, own: list[Expectation], results: list[tuple[Body, BranchResult]]) -> list[Untested]:
-        incremental = relation.materialized == "incremental"
-        if relation.materialized not in QUERY_MATERIALIZATIONS and not incremental:
-            return []
-        additions = [
-            {(a.kind, a.columns, a.values): a for a in result.additions
-             if not incremental or a.kind in {"not_null", "enum"}}
-            for _, result in results
-        ]
-        common = [addition for key, addition in additions[0].items() if all(key in other for other in additions[1:])]
-        stated = [(e.asserted, {c.lower() for c in e.columns}) for e in own]
-        location = Location(relation.patch_path or relation.original_file_path)
-        found = []
-        for addition in common:
-            columns = {column.lower() for column in addition.columns}
-            entry = _schema_entry(addition.kind, addition.columns, addition.values, stated, columns)
-            if entry is not None:
-                column = addition.columns[0] if len(addition.columns) == 1 else None
-                found.append(Untested(relation.name, location, column, entry, addition.explanation))
-        return found
-
 
 @dataclass
 class _ModelOutcome:
     tests: list[TestOutcome]
     markers: list[MarkerOutcome]
-    untested: list[Untested]
     problems: list[Problem]
 
     def __init__(self) -> None:
-        self.tests, self.markers, self.untested, self.problems = [], [], [], []
+        self.tests, self.markers, self.problems = [], [], []
 
 
 def _catalog_columns(
@@ -566,34 +539,6 @@ def _past_block_ends(raw_code: str, line: int) -> int:
     while line < len(lines) and _BLOCK_END.fullmatch(lines[line]):
         line += 1
     return line
-
-
-def _schema_entry(
-    kind: PropertyKind, columns: tuple[str, ...], values: tuple[LiteralValue, ...],
-    stated: list[tuple[PropertyKind | None, set[str]]], members: set[str],
-) -> str | None:
-    """The schema.yml test stating a proved Property, None when a test already
-    states it or no standard test does (a nullable composite Unique Set)."""
-    def tested(*kinds: str) -> bool:
-        return any(asserted in kinds and found == members for asserted, found in stated)
-
-    match kind:
-        case "not_null":
-            return None if tested("not_null") or any(a == "key" and members <= found for a, found in stated) else "not_null"
-        case "enum":
-            if tested("enum"):
-                return None
-            listed = ", ".join(value.sql() if value.type == "string" else value.text for value in values)
-            quote = "" if all(value.type == "string" for value in values) else ", quote: false"
-            return f"accepted_values: {{values: [{listed}]{quote}}}"
-        case "unique" | "key" if len(columns) == 1:
-            return None if tested("unique", "key") else "unique"
-        case "key":
-            if tested("unique", "key"):
-                return None
-            return f"dbt_utils.unique_combination_of_columns: {{combination_of_columns: [{', '.join(columns)}]}}"
-        case _:
-            return None
 
 
 def _raw_lines_in(message: str, body: Body) -> str:

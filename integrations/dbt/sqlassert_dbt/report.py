@@ -66,18 +66,6 @@ class MarkerOutcome:
 
 
 @dataclass(frozen=True)
-class Untested:
-    """A Property proved of a model that none of its tests states: `test` is
-    the entry to add under the column (or, with no column, the model) in `location`."""
-
-    model: str
-    location: Location
-    column: str | None
-    test: str
-    explanation: str = ""
-
-
-@dataclass(frozen=True)
 class Problem:
     """A Diagnostic: a part of the project analysis could not model. A warning
     names a fact a connection or the project could supply; it never fails. An
@@ -95,7 +83,6 @@ class DbtReport:
     dialect: str | None
     tests: tuple[TestOutcome, ...] = ()
     markers: tuple[MarkerOutcome, ...] = ()
-    untested: tuple[Untested, ...] = ()
     problems: tuple[Problem, ...] = ()
 
     @property
@@ -250,17 +237,10 @@ def format_text(report: DbtReport, *, explain: bool = False, warning_limit: int 
         for test in unproved:
             lines.append(f"  {test.location}  {test.name}  ({test.kind} on {test.model}): {test.reason}")
             evidence(test.explanation)
-    if report.untested:
-        lines.append("")
-        lines.append("Proved but untested (schema.yml additions):")
-        for item in report.untested:
-            target = f"{item.model}.{item.column}" if item.column else item.model
-            lines.append(f"  {item.location}  {target}: {item.test}")
-            evidence(item.explanation)
     markers_unknown = sum(marker.outcome is Outcome.UNKNOWN for marker in report.markers)
     lines.append("")
     lines.append(
-        f"{len(proved)} proved, {len(unproved)} not proved, {len(report.untested)} untested properties, "
+        f"{len(proved)} proved, {len(unproved)} not proved, "
         f"{len(report.markers)} markers ({markers_unknown} unknown), "
         f"{sum(p.severity == 'error' for p in report.problems)} errors, {sum(p.severity == 'warning' for p in report.problems)} warnings"
         f"{_suppressed(limit)}"

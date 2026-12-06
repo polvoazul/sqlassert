@@ -30,7 +30,7 @@ from sqlglot.tokens import TokenType
 
 from sqlassert import diagnostics as diag
 from sqlassert import ir
-from sqlassert_dbt.expectations import Expectation, PropertyKind
+from sqlassert_dbt.expectations import Expectation
 from sqlassert_dbt.jinja import Rendered, Unrenderable, align, has_incremental_branch, render
 from sqlassert_dbt.manifest import Column, Relation
 from sqlassert.diagnostics import Diagnostic
@@ -48,12 +48,10 @@ from sqlassert.properties import (
 )
 from sqlassert.python_engine import Arena, Engine
 from sqlassert.reporting import AssertionReport, Outcome, Report
-from sqlassert.rules.domain import _domain
 from sqlassert.rules.value_typing import _binary_text, _comparison_type, _identity_comparison
-from sqlassert.rules.uniqueness import minimal_keys
 from sqlassert.hazards import Hazard
 from sqlassert.sql_parse import ParsedProgram, SqlParser, _marker_shapes
-from sqlassert.suggest import MAX_ENUM_VALUES, Suggester, Suggestion
+from sqlassert.suggest import Suggester, Suggestion
 
 # Materializations whose relation holds exactly the rows of the model's query
 # when its children are built. An incremental model's table keeps rows of
@@ -279,21 +277,10 @@ class Problem:
 
 
 @dataclass(frozen=True)
-class Addition:
-    """A Property proved of the model and tested by nothing: `kind` and its columns (and values)."""
-
-    kind: PropertyKind
-    columns: tuple[str, ...]
-    values: tuple[ir.LiteralValue, ...] = ()
-    explanation: str = ""
-
-
-@dataclass(frozen=True)
 class BranchResult:
     tests: dict[str, TestResult] = field(default_factory=dict)
     markers: tuple[MarkerResult, ...] = ()
     problems: tuple[Problem, ...] = ()
-    additions: tuple[Addition, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -471,9 +458,8 @@ class Builder:
     # Each Assertion's report, once checked: the tests' are found by their Assertion.
     _outcomes: dict[ir.Assertion, AssertionReport] = field(default_factory=dict)
     _name_set: frozenset[str] | None = None
-    # One Arena for every analysis of the Program, once checked: what one model's proofs found, the next reuses.
+    # The Arena `check` analyzed the Program in, for a caller that inspects it further.
     _arena: Arena | None = None
-    _views: dict[str, ir.NamedRelation] = field(default_factory=dict)
     _read: set[str] = field(default_factory=set)
 
     def branches(self, model: Relation) -> Branches:
@@ -770,7 +756,6 @@ class Builder:
         assert self._conversion is not None and self._ast is not None
         conversion = self._conversion
         self._arena = Arena(conversion.program, conversion.knowledge)
-        self._views = _named(conversion.program)
         self._report = Engine().run_in(self._arena, self._ast.diagnostics + conversion.diagnostics, conversion.warnings)
         self._outcomes = dict(zip(conversion.program.assertions, self._report.assertions, strict=True))
 
@@ -786,7 +771,6 @@ class Builder:
                 tests={**statement.unplaced, **self._tests(statement)},
                 markers=_markers(report, statement),
                 problems=_problems(report.diagnostics, report.warnings, statement, self._names()),
-                additions=self._additions(statement),
             )))
         return found
 
@@ -949,40 +933,6 @@ class Builder:
                         case None:
                             pass
         return declared
-
-    def _additions(self, statement: Statement) -> tuple[Addition, ...]:
-        """Unique Sets, Not Null columns and Enumerated Domains proved of a body."""
-        assert self._arena is not None
-        view = self._views.get(_canonical(statement.name, self.dialect))
-        root = view.body if view is not None else None
-        if root is None:
-            return ()
-        names = [column.name.lower() for column in root.output_columns]
-        columns = tuple(column for column in root.output_columns if names.count(column.name.lower()) == 1)
-        found: list[Addition] = []
-        with Engine().entered(self._arena) as arena:
-            non_null = {column: arena.prove(NonNullColumns(columns=frozenset((column,)))) for column in columns}
-            for key in minimal_keys(root):
-                if not set(key) <= set(columns):
-                    continue
-                evidence = arena.prove(UniqueSet(columns=frozenset(key)))
-                if not evidence.value:
-                    continue
-                strict = all(non_null[column].value for column in key)
-                found.append(Addition("key" if strict else "unique", tuple(c.name for c in key), (), evidence.explain()))
-            for column, evidence in non_null.items():
-                if evidence.value:
-                    found.append(Addition("not_null", (column.name,), (), evidence.explain()))
-            for column in columns:
-                if isinstance(column.scalar_expr, ir.Constant):
-                    continue
-                domain = _domain(column).value
-                if domain and len(domain) <= MAX_ENUM_VALUES and len({value.type for value in domain}) == 1:
-                    evidence = arena.prove(EnumeratedDomain(column=column, values=domain))
-                    if evidence.value:
-                        values = tuple(sorted(domain, key=lambda value: value.text))
-                        found.append(Addition("enum", (column.name,), values, evidence.explain()))
-        return tuple(found)
 
 
 def _synthetic(model: Relation, index: int, dialect: str) -> str:

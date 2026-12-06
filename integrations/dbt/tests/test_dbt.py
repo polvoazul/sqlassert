@@ -219,21 +219,6 @@ def test_a_marker_is_found_by_its_text_when_the_raw_code_does_not_render(report)
     assert marker.location.line == 4
 
 
-# Proved but untested
-
-
-def test_untested_properties_are_offered_as_schema_additions(report):
-    offered = {(item.model, item.column, item.test) for item in report.untested}
-    assert ("customers", "customer_id", "not_null") in offered
-    assert ("stg_orders", "status", "not_null") in offered
-    assert ("active_customers", "customer_id", "unique") in offered
-    # Already tested.
-    assert ("customers", "n_orders", "not_null") not in offered
-    assert ("stg_customers", "customer_id", "unique") not in offered
-    # An incremental table keeps rows of earlier runs: no key is offered.
-    assert not any(item.model == "orders_incremental" and item.test == "unique" for item in report.untested)
-
-
 # Problems
 
 
@@ -278,7 +263,7 @@ def test_command_exits_1_on_an_unproved_marker(compiled, capsys):
     assert main(["check", str(compiled)]) == 1
     out = capsys.readouterr().out
     assert "models/customers.sql:12: UNKNOWN /**ASSERT NOT NULL(first_name)**/" in out
-    assert "Proved statically" in out and "schema.yml additions" in out
+    assert "Proved statically" in out
 
 
 def test_command_exits_0_when_every_marker_is_proved(copy_project, capsys):

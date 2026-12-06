@@ -53,18 +53,15 @@ Proved statically (a test here can be skipped):
 
 Not proved (the warehouse run still checks these):
   models/schema.yml  accepted_values_stg_orders_status__placed__shipped__returned  (test on stg_orders): its Property is not proved from the SQL
-
-Proved but untested (schema.yml additions):
-  models/schema.yml  customers.customer_id: not_null
 ```
 
-Three lists come out:
+Two lists come out:
 
 - **Proved statically:** tests the SQL already guarantees. Skip them.
 - **Not proved:** tests that still need the warehouse. Nothing is wrong; the
   SQL alone can't show the property.
-- **Proved but untested:** properties sqlassert proved that no test states.
-  Free `schema.yml` additions, which cost nothing to keep.
+
+What the SQL proves that no test states yet is `suggest`'s job (below).
 
 | Option | |
 |---|---|
