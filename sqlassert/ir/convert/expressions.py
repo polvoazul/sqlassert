@@ -39,7 +39,9 @@ class _Expressions:
             return False  # A star's expansion carries each column itself.
         bindings = tuple(bindings)
         name = column.name.lower()
-        at = origin if origin.line is not None else replace(origin, line=_source_line(column))
+        def at() -> Origin:
+            return origin if origin.line is not None else replace(origin, line=_source_line(column))
+
         found = _renamed(bindings, qualifier, schema, name)
         if found is None:
             first = next((
@@ -53,7 +55,7 @@ class _Expressions:
                     f"column {quoted(column.name)} is ambiguous: {first.qualifier} outputs the name {quoted(column.name)} more than once, "
                     "and sqlassert reads the first, as DuckDB does (another engine rejects the reference): "
                     "give the repeated columns distinct aliases",
-                    at,
+                    at(),
                 ))
             return False
         table, repeated = found
@@ -62,7 +64,7 @@ class _Expressions:
             f"column {quoted(column.name)} may be one the engine renamed: {table} outputs the name {quoted(repeated)} more than once, "
             f"and DuckDB names the repeats {quoted(repeated + '_1')}, {quoted(repeated + '_2')}, ... (another engine rejects them or names them otherwise), "
             "so which column it reads depends on the engine: give the repeated columns distinct aliases",
-            at,
+            at(),
         ))
         return True
 
