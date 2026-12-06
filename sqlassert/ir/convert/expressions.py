@@ -131,12 +131,10 @@ class _Expressions:
                 ))
             if len(matches) == 1:
                 return ir.ColumnRef(origin=origin, column=matches[0].column)
-            return ir.OpaqueExpression(origin=origin, description=expression.sql(dialect=self.dialect))
+            return ir.OpaqueExpression(origin=origin, written=self._written(expression))
         if isinstance(expression, _COMPARISONS):
             self._check_zoned_text(expression, lower, self._origin(expression, line or _source_line(expression)))
-        def description() -> str:
-            return expression.sql(dialect=self.dialect)
-
+        written = self._written(expression)
         quantified = isinstance(expression, exp.Binary) and any(
             isinstance(operand, (exp.Any, exp.All)) for operand in (expression.this, expression.expression)
         )  # `n > ANY (...)` is FALSE over no rows, even for a NULL `n`.
@@ -144,11 +142,11 @@ class _Expressions:
             case exp.Paren():
                 return self._lower_expression(expression.this, bindings, schema_complete=schema_complete, line=line)
             case exp.Collate():
-                return ir.OpaqueExpression(origin=origin, description=description())  # `parse` warns.
+                return ir.OpaqueExpression(origin=origin, written=written)  # `parse` warns.
             case exp.Null():
                 return ir.NullLiteral(origin=origin)
             case exp.Count():
-                return ir.Count(origin=origin, description=description())
+                return ir.Count(origin=origin, written=written)
             case exp.Coalesce():
                 return ir.Coalesce(origin=origin, arguments=tuple(lower(argument) for argument in (expression.this, *expression.expressions)))
             case exp.Case() if expression.this is not None:
@@ -171,19 +169,19 @@ class _Expressions:
                     rejects=self._checked_comparison(expression, lower),
                 )
             case exp.NullSafeNEQ() if not quantified:
-                return ir.Call(origin=origin, function=_IS_DISTINCT_FROM, arguments=(lower(expression.this), lower(expression.expression)), description=description())
+                return ir.Call(origin=origin, function=_IS_DISTINCT_FROM, arguments=(lower(expression.this), lower(expression.expression)), written=written)
             case exp.EQ() | exp.NEQ() | exp.GT() | exp.GTE() | exp.LT() | exp.LTE() if isinstance(expression.expression, exp.Any) and not isinstance(expression.this, (exp.Any, exp.All)):
                 function = _any_comparison(type(expression))
                 arguments = (lower(expression.this), lower(expression.expression))
-                return ir.Call(origin=origin, function=function, arguments=arguments, description=description())
+                return ir.Call(origin=origin, function=function, arguments=arguments, written=written)
             case exp.Exists():
-                subquery = ir.OpaqueExpression(origin=origin, description=description())
-                return ir.Call(origin=origin, function=_EXISTS, arguments=(subquery,), description=subquery.description)
+                subquery = ir.OpaqueExpression(origin=origin, written=written)
+                return ir.Call(origin=origin, function=_EXISTS, arguments=(subquery,), written=written)
             case exp.Is(expression=exp.Null()):
                 return ir.IsNull(origin=origin, operand=lower(expression.this))
             case exp.Is(expression=exp.Boolean() as truth):
                 function = _IS_TRUE if truth.this else _IS_FALSE
-                return ir.Call(origin=origin, function=function, arguments=(lower(expression.this),), description=description())
+                return ir.Call(origin=origin, function=function, arguments=(lower(expression.this),), written=written)
             case exp.Not(this=exp.Is(expression=exp.Null()) as test):
                 return ir.IsNotNull(origin=origin, operand=lower(test.this))
             case exp.In() if expression.expressions and not any(expression.args.get(key) for key in ("query", "unnest", "field")):
@@ -222,10 +220,10 @@ class _Expressions:
             ]
             if composites:
                 function, arguments = self._composite_comparison(expression, function, arguments, composites, self._origin(expression, line or _source_line(expression)))
-            return self._typed_call(expression, ir.Call(origin=origin, function=function, arguments=arguments, description=description()))
+            return self._typed_call(expression, ir.Call(origin=origin, function=function, arguments=arguments, written=written))
         if isinstance(expression, _NOT_A_FUNCTION_OF_ITS_COLUMNS):
             # A function SQLGlot does not know has the type the dialect gives it, if any.
-            opaque = ir.OpaqueExpression(origin=origin, description=description(), typing=functions.fixed_typing(self.dialect, expression) if isinstance(expression, exp.Anonymous) or functions.volatile(self.dialect, expression) else None)
+            opaque = ir.OpaqueExpression(origin=origin, written=written, typing=functions.fixed_typing(self.dialect, expression) if isinstance(expression, exp.Anonymous) or functions.volatile(self.dialect, expression) else None)
             if isinstance(expression, exp.Anonymous):
                 self._typed_call(expression, opaque)
             if isinstance(expression, exp.Window):
@@ -240,12 +238,12 @@ class _Expressions:
             results = tuple(index for index, (_, is_result) in enumerate(parts) if is_result)
             return ir.Call(
                 origin=origin, function=functions.selection(type(expression).__name__.upper(), len(parts), results),
-                arguments=tuple(lower(part) for part, _ in parts), description=description(),
+                arguments=tuple(lower(part) for part, _ in parts), written=written,
             )
         children = list(expression.iter_expressions())
         return self._typed_call(expression, ir.Call(
             origin=origin, function=functions.unmodelled(expression, len(children)),
-            arguments=tuple(lower(child) for child in children), description=description(),
+            arguments=tuple(lower(child) for child in children), written=written,
         ))
 
     def _typed_call[T: ir.Call | ir.OpaqueExpression](self: IrParser, expression: Expr, call: T) -> T:

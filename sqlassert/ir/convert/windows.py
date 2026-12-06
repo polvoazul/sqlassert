@@ -82,7 +82,7 @@ class _Windows:
         return ir.Filter(
             origin=origin, output_columns=_pass_output_columns(relation.output_columns, origin),
             is_schema_complete=relation.is_schema_complete, input=relation,
-            predicate=ir.OpaqueExpression(origin=origin, description=dropping.sql(dialect=self.dialect)),
+            predicate=ir.OpaqueExpression(origin=origin, written=self._written(dropping)),
         )
 
     def _lower_distinct_on(

@@ -42,7 +42,7 @@ class _Joins:
             return filtered
         if _is_positional(join):
             # A FULL JOIN on row position: an opaque condition, as no column holds it.
-            predicate = ir.OpaqueExpression(origin=origin, description="row position")
+            predicate = ir.OpaqueExpression(origin=origin, written="row position")
         input_columns = left.relation.output_columns + right.relation.output_columns
         output_columns = _pass_output_columns(input_columns, origin)
         remapped = {source: output for source, output in zip(input_columns, output_columns)}
@@ -134,13 +134,13 @@ class _Joins:
     def _opaque_join(self: IrParser, left: _Lowered, right: _Lowered, join: exp.Join, origin: Origin) -> _Lowered:
         """A join whose kind is not modelled: every column it outputs is opaque,
         and a marker on it is reported as unanalyzed."""
-        description = join.sql(dialect=self.dialect)
+        written = self._written(join)
         input_columns = left.relation.output_columns + right.relation.output_columns
         opaque = {
-            column: ir.OutputColumn(origin=origin, name=column.name, scalar_expr=ir.OpaqueExpression(origin=origin, description=description))
+            column: ir.OutputColumn(origin=origin, name=column.name, scalar_expr=ir.OpaqueExpression(origin=origin, written=written))
             for column in input_columns
         }
-        relation = ir.OpaqueRelation(origin=origin, output_columns=tuple(opaque.values()), is_schema_complete=False, description=description)
+        relation = ir.OpaqueRelation(origin=origin, output_columns=tuple(opaque.values()), is_schema_complete=False, written=written)
         keywords = " ".join(part for part in (join.args.get("method"), join.side, join.kind, "JOIN") if part)
         self._unsupported.append((relation, keywords + (" in ClickHouse" if self.dialect == "clickhouse" else "")))
         return _Lowered(relation, tuple(

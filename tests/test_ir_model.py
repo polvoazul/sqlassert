@@ -15,7 +15,7 @@ def test_ir_nodes_are_frozen_identity_dataclasses_with_direct_references():
     table_column = ir.OutputColumn(
         origin=_origin("users.id"),
         name="id",
-        scalar_expr=ir.OpaqueExpression(origin=_origin("users.id"), description="table column"),
+        scalar_expr=ir.OpaqueExpression(origin=_origin("users.id"), written="table column"),
     )
     users = ir.NamedRelation(
         origin=_origin("CREATE TABLE users"),
@@ -45,7 +45,7 @@ def test_ir_nodes_are_frozen_identity_dataclasses_with_direct_references():
 def test_properties_are_values_over_ir_occurrences():
     def column() -> ir.OutputColumn:
         return ir.OutputColumn(
-            origin=_origin("t.id"), name="id", scalar_expr=ir.OpaqueExpression(origin=_origin("t.id"), description="table column"),
+            origin=_origin("t.id"), name="id", scalar_expr=ir.OpaqueExpression(origin=_origin("t.id"), written="table column"),
         )
 
     first, second = column(), column()
@@ -66,10 +66,10 @@ def test_assertions_point_directly_into_the_relation_graph():
     column = ir.OutputColumn(
         origin=_origin("result.id"),
         name="id",
-        scalar_expr=ir.OpaqueExpression(origin=_origin("result.id"), description="result column"),
+        scalar_expr=ir.OpaqueExpression(origin=_origin("result.id"), written="result column"),
     )
-    empty = ir.OpaqueRelation(origin=_origin("unsupported"), output_columns=(column,), description="unsupported")
-    other = ir.OpaqueRelation(origin=_origin("unsupported"), output_columns=(), description="unsupported")
+    empty = ir.OpaqueRelation(origin=_origin("unsupported"), output_columns=(column,), written="unsupported")
+    other = ir.OpaqueRelation(origin=_origin("unsupported"), output_columns=(), written="unsupported")
     join = ir.Join(origin=_origin("JOIN"), output_columns=(), kind="inner", left=empty, right=other)
     join_property = UniqueJoin(join=join)
     set_property = UniqueSet(columns=frozenset({column}))
@@ -113,7 +113,7 @@ def test_every_node_subclass_is_a_dataclass_without_repeating_the_decorator():
 
 def _opaque_column(name: str) -> ir.OutputColumn:
     return ir.OutputColumn(
-        origin=_origin(name), name=name, scalar_expr=ir.OpaqueExpression(origin=_origin(name), description=name)
+        origin=_origin(name), name=name, scalar_expr=ir.OpaqueExpression(origin=_origin(name), written=name)
     )
 
 
@@ -138,8 +138,8 @@ def test_program_indexes_each_output_column_to_its_parent_relation():
 
 def test_program_rejects_an_output_column_shared_by_two_relations():
     shared = _opaque_column("shared")
-    left = ir.OpaqueRelation(origin=_origin("left"), output_columns=(shared,), description="left")
-    right = ir.OpaqueRelation(origin=_origin("right"), output_columns=(shared,), description="right")
+    left = ir.OpaqueRelation(origin=_origin("left"), output_columns=(shared,), written="left")
+    right = ir.OpaqueRelation(origin=_origin("right"), output_columns=(shared,), written="right")
     join = ir.Join(origin=_origin("JOIN"), output_columns=(), kind="inner", left=left, right=right)
 
     with pytest.raises(ValueError, match="belongs to both"):
@@ -148,7 +148,7 @@ def test_program_rejects_an_output_column_shared_by_two_relations():
 
 def test_program_rejects_a_relation_read_twice():
     # Only a Named Relation is shared, each occurrence through its own Alias.
-    subquery = ir.OpaqueRelation(origin=_origin("(SELECT ...)"), output_columns=(), description="subquery")
+    subquery = ir.OpaqueRelation(origin=_origin("(SELECT ...)"), output_columns=(), written="subquery")
     join = ir.Join(origin=_origin("JOIN"), output_columns=(), kind="inner", left=subquery, right=subquery)
 
     with pytest.raises(ValueError, match="OpaqueRelation is read twice, by Join and Join"):
@@ -157,7 +157,7 @@ def test_program_rejects_a_relation_read_twice():
 
 def test_program_rejects_a_named_relation_read_without_an_alias():
     users = ir.NamedRelation(origin=_origin("users"), output_columns=(), name="users", role=ir.RelationRole.TABLE)
-    other = ir.OpaqueRelation(origin=_origin("other"), output_columns=(), description="other")
+    other = ir.OpaqueRelation(origin=_origin("other"), output_columns=(), written="other")
     join = ir.Join(origin=_origin("JOIN"), output_columns=(), kind="inner", left=users, right=other)
 
     with pytest.raises(ValueError, match="named relation users is read by a Join, not an Alias"):

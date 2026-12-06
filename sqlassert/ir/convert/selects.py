@@ -103,7 +103,7 @@ class _Selects:
                 relation = ir.Filter(
                     origin=origin, output_columns=_pass_output_columns(relation.output_columns, origin),
                     is_schema_complete=True, input=relation,
-                    predicate=ir.OpaqueExpression(origin=origin, description=distinct.sql(dialect=self.dialect)),
+                    predicate=ir.OpaqueExpression(origin=origin, written=self._written(distinct)),
                 )
         elif select.args.get("distinct") is not None and select.args["distinct"].args.get("on") is not None:
             relation = self._lower_distinct_on(lowered, select, items, select.args["distinct"].args["on"])
@@ -179,7 +179,7 @@ class _Selects:
         names = tuple(f"value{index}" for index in range(len(calls)))
         values = ir.OpaqueRelation(
             origin=origin, output_columns=self._opaque_output_columns(names, origin), is_schema_complete=True,
-            description="rows of " + ", ".join(call.sql(dialect=self.dialect) for call in calls),
+            written="rows of " + ", ".join(call.sql(dialect=self.dialect) for call in calls),
         )
         input_columns = lowered.relation.output_columns + values.output_columns
         output_columns = _pass_output_columns(input_columns, origin)

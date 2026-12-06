@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields
 from functools import cached_property
 from enum import Enum
-from typing import TYPE_CHECKING, Literal, assert_never, cast, dataclass_transform
+from typing import TYPE_CHECKING, Literal, Protocol, assert_never, cast, dataclass_transform
 
 from sqlassert.provenance import AttachmentSite, Origin
 
@@ -66,7 +66,24 @@ class ScalarExpr(Node, abstract=True):
         return cast(AnyScalar, self)
 
 
-class OpaqueExpression(ScalarExpr):
+class _HasWritten(Protocol):
+    @property
+    def written(self) -> str | Callable[[], str]: ...
+
+
+class Written:
+    """A node whose `description` is the SQL it stands for. `written` is that
+    text, or what renders it: lowering writes it out only when it is read."""
+
+    @property
+    def description(self: _HasWritten) -> str:
+        if not isinstance(self.written, str):
+            object.__setattr__(self, "written", self.written())
+        assert isinstance(self.written, str)
+        return self.written
+
+
+class OpaqueExpression(ScalarExpr, Written):
     """An expression nothing is known about: not even which columns its value
     depends on. A user-defined or volatile function, an aggregate or window,
     a subquery, or a column that does not resolve.
@@ -74,7 +91,7 @@ class OpaqueExpression(ScalarExpr):
     `typing` is how its values compare, where the type is known though the
     value is not: a `row_number()` window is an integer."""
 
-    description: str
+    written: str | Callable[[], str]
     typing: ValueTyping | None = None
 
 
@@ -443,7 +460,7 @@ class CastTable:
         return "lossy", f"no common type of {left.comparison_type} and {right.comparison_type} is modelled"
 
 
-class Call(ScalarExpr):
+class Call(ScalarExpr, Written):
     """A Builtin applied to arguments: `n + 1`, `n > 0`, `CAST(n AS BIGINT)`, `NOT p`.
 
     How its values compare is its Builtin's `typing`, asked with the
@@ -451,7 +468,7 @@ class Call(ScalarExpr):
 
     function: Builtin
     arguments: tuple[ScalarExpr, ...]
-    description: str
+    written: str | Callable[[], str]
 
     def __post_init__(self) -> None:
         assert self.function.accepts(len(self.arguments)), f"{self.function.name} takes no {len(self.arguments)} arguments"
@@ -487,11 +504,11 @@ class Call(ScalarExpr):
         return None if flags is None else tuple(argument for argument, total in zip(self.arguments, flags) if total)
 
 
-class Count(ScalarExpr):
+class Count(ScalarExpr, Written):
     """`count(*)` or `count(...)`: never NULL, even over no rows; its value is
     otherwise opaque."""
 
-    description: str
+    written: str | Callable[[], str]
 
 
 @dataclass(frozen=True)
@@ -864,13 +881,13 @@ class Limit(RelationExpr):
     count: int | None = None
 
 
-class AggregateCall(Node):
+class AggregateCall(Node, Written):
     """One aggregate function call in a grouped Select's list or its HAVING:
     its SQL, and its arguments lowered against the Aggregate's input (none
     for `count(*)`). Only hazards and rewrites read it; an aggregate's value
     is opaque to every proof."""
 
-    description: str
+    written: str | Callable[[], str]
     arguments: tuple[ScalarExpr, ...]
 
 
@@ -923,8 +940,8 @@ class QualifyByPartition(RelationExpr):
     ordering: tuple[ScalarExpr, ...] = ()
 
 
-class OpaqueRelation(RelationExpr):
-    description: str
+class OpaqueRelation(RelationExpr, Written):
+    written: str | Callable[[], str]
 
 
 class RecursiveRelation(OpaqueRelation):

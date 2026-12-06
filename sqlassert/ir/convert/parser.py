@@ -3,7 +3,7 @@ its symbols, lowers its queries, and returns an `IrConversionResult`."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 
 from sqlglot import Expr, exp
@@ -255,6 +255,10 @@ class IrParser(_Schema, _Scopes, _Queries, _Sources, _ValueTypes, _Joins, _Selec
         """`node`'s Origin with where it is written, for a relation an
         explanation points at (`rules/causes`)."""
         return _placed(self._origin(node), node)
+
+    def _written(self, node: Expr) -> Callable[[], str]:
+        """What writes out `node`'s SQL, for an IR node's description: only a report reads one."""
+        return lambda: node.sql(dialect=self.dialect)
 
     def _origin(self, node: Expr, line: int | None = None) -> Origin:
         # A star's expansion names a merged USING column by a qualifier no SQL can write (`_merge_using`).
