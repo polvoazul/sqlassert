@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import sys
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -359,9 +360,15 @@ class Engine:
         # and guards the C recursion separately, so a high limit is safe.
         limit = sys.getrecursionlimit()
         sys.setrecursionlimit(max(limit, _RECURSION_LIMIT))
+        # The Program and what the Arena already holds live as long as the
+        # session: the cycle collector need not scan them again on every full
+        # collection (a large dbt project's Arena holds tens of millions of
+        # objects, and those scans took a third of its analysis).
+        gc.freeze()
         try:
             yield arena
         finally:
+            gc.unfreeze()
             sys.setrecursionlimit(limit)
             _active.reset(token)
 
