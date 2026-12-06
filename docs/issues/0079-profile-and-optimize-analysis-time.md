@@ -62,34 +62,36 @@ process per depth, with peak RSS and the proof:
 
 | Views | 28568be | Now | Peak RSS now |
 |---|---|---|---|
-| 50 | 0.5 s | 0.2 s | 56 MiB |
-| 100 | 1.2 s | 0.6 s | 81 MiB |
-| 200 | 5.7 s | 3.1 s | 174 MiB |
-| 400 | 34 s | 17 s | 570 MiB |
-| 1000 | about 6.5 min | 167 s | 3.5 GiB |
+| 50 | 0.5 s | 0.08 s | 51 MiB |
+| 100 | 1.2 s | 0.2 s | 61 MiB |
+| 200 | 5.7 s | 0.65 s | 95 MiB |
+| 400 | 34 s | 3.7 s | 239 MiB |
+| 1000 | about 6.5 min | 47 s | 1.9 GiB |
 
-Lowering now handles 1000 views without a `RecursionError`. On a large
-public dbt project (about 2,900 models), a full analysis went from 505 s and
-18.6 GB to about 130 s and 5.5 GB. `sqlassert-dbt suggest` over every model
-of that project did not finish at c0a2fed: stopped after 38 min, each model
-having scanned every Attachment Site and Diagnostic of the project.
+Lowering handles 1000 views without a `RecursionError`. Foreign-key
+coverage was the quadratic term: each view joined `t0` under its own Alias,
+so each asked its own coverage question through the whole chain. Entering a
+named relation, coverage is now asked onto the upstream target left once
+the referencing query's own targets are dropped, so the answer is shared.
+Time still grows faster than linearly past 400 views.
 
-Time still grows faster than linearly. A profile at 300 views (15 s):
+On a large public dbt project (about 2,900 models), with every proof the
+same: a full check takes about 130 s and 5.5 GB (151 s at c0a2fed, both
+timed beside other jobs). `sqlassert-dbt suggest` over every model did not
+finish at c0a2fed (stopped after 38 min: each model scanned every Attachment
+Site and Diagnostic of the project); now 834 s, with a 22.9 GB peak.
 
-- `foreign_key._input_rows` runs 180,000 times (300 × 600), 11 of 15 s
-  inclusive. Each view joins `t0` under its own Alias, so the referenced
-  columns of each view's coverage question differ, and no view reuses the
-  answers of the view below. Asking coverage of the most upstream target
-  (`_targets`) would share them. A UNION on the referencing side may cover
-  each arm onto a different target, so keep that case.
+Leads:
+
 - `Program.nodes()` walks the whole Program once per Program object: about
   7.5 s each on the large project, three times, because `replace` on a
   Program drops its cached node set.
+- Whole-project suggest: 834 s and 22.9 GB, not yet broken down.
 
 ## To do
 
 - [x] A benchmark: the view chain above at several depths, timed by a script.
 - [ ] The same for one wide project, in CI.
 - [x] Profile at 300 views and record the top functions (above).
-- [ ] Remove the quadratic term (foreign-key coverage above), then re-time.
+- [x] Remove the quadratic term (foreign-key coverage above), then re-time.
 - [x] Lowering handles a chain of 1000 views.
