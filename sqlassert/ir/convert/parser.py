@@ -246,4 +246,4 @@ class IrParser(_Schema, _Scopes, _Queries, _Sources, _ValueTypes, _Joins, _Selec
 
     def _origin(self, node: Expr, line: int | None = None) -> Origin:
         # A star's expansion names a merged USING column by a qualifier no SQL can write (`_merge_using`).
-        return Origin(SQL, written_sql(node, self.dialect).replace(_USING_QUALIFIER, "using"), line)
+        return Origin(SQL, lambda: written_sql(node, self.dialect).replace(_USING_QUALIFIER, "using"), line)

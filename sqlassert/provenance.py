@@ -6,7 +6,10 @@ through reporting.
 
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 
 
 SQL = "sql"
@@ -37,22 +40,56 @@ class Span:
 
 
 def _position(sql: str, offset: int) -> tuple[int, int]:
-    return sql.count("\n", 0, offset) + 1, offset - sql.rfind("\n", 0, offset)
+    starts = _line_starts(sql)
+    line = bisect_right(starts, offset)
+    return line, offset - starts[line - 1] + 1
 
 
-@dataclass(frozen=True)
+@lru_cache(maxsize=8)
+def _line_starts(sql: str) -> tuple[int, ...]:
+    """The offset each line of `sql` starts at: a span's line by bisection,
+    not by counting the newlines before it (a Program's text is long)."""
+    starts = [0]
+    index = sql.find("\n")
+    while index >= 0:
+        starts.append(index + 1)
+        index = sql.find("\n", index + 1)
+    return tuple(starts)
+
+
+@dataclass(frozen=True, eq=False)
 class Origin:
     """A SQL source span or catalog fact that a semantic element arose from.
 
     `line` is the first source line, when known; `span` the exact region,
     when the element is a Property Marker or a relation an explanation points
     at: a JOIN, a FROM item, a CTE's name (its `line` is then `line`).
+
+    `written` is the text, or what renders it: lowering gives every node an
+    Origin, and only those a report reads need their SQL written out
+    (`detail`, rendered once).
     """
 
     kind: str
-    detail: str
+    written: str | Callable[[], str]
     line: int | None = None
     span: Span | None = None
+
+    @property
+    def detail(self) -> str:
+        if not isinstance(self.written, str):
+            object.__setattr__(self, "written", self.written())
+        assert isinstance(self.written, str)
+        return self.written
+
+    def _key(self) -> tuple[str, str, int | None, Span | None]:
+        return self.kind, self.detail, self.line, self.span
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Origin) and self._key() == other._key()
+
+    def __hash__(self) -> int:
+        return hash(self._key())
 
     @classmethod
     def marked(cls, detail: str, span: Span) -> Origin:
