@@ -1,5 +1,6 @@
 """Compile a vendored dbt project offline and analyze its manifest with sqlassert."""
 
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import asdict, replace
 from hashlib import sha256
@@ -68,15 +69,14 @@ def run_dbt(project, output, env, step, *options, offline=False):
 
 
 def join_statistics(models, dialect, analysis, ignored=frozenset(), *, intermediate_tables=frozenset()):
+    """Join and base-table statistics over the Program `analysis.run` built and checked."""
     counts = Counter()
     skipped = {}
     cardinalities = []
     base_tables = {"tables": 0, "typed": 0, "keyed": 0, "not_null": 0, "columns": 0, "typed_columns": 0, "untyped": []}
     opaque_models = {"names": []}
     model_ids = {node["unique_id"] for node in models}
-    builder = analysis._builder(dialect, []) if dialect else None
-    if builder:
-        builder.build(relation for key, relation in analysis.manifest.relations.items() if key in model_ids)
+    builder = analysis.builder
     conversion = builder._conversion if builder else None
     if conversion:
         assert builder is not None  # A conversion only comes from a builder.
@@ -116,12 +116,18 @@ def join_statistics(models, dialect, analysis, ignored=frozenset(), *, intermedi
                 base_tables["untyped"].append(table.name)
             base_tables["keyed"] += any(key <= columns for key in unique_sets)
             base_tables["not_null"] += bool(columns & non_null)
-        with Engine().session(program, conversion.knowledge):
+        assert builder._arena is not None  # `run` checked the Program.
+        # Join sites by offset: a statement holds those within its text.
+        sites = sorted(((site, join) for site, join in program.attachment_sites if isinstance(join, ir.Join) and not site.trailing),
+                       key=lambda pair: pair[0].offset)
+        offsets = [site.offset for site, _ in sites]
+        with Engine().entered(builder._arena):
             for model_id in sorted(model_ids):
                 for branch, statement in enumerate(builder._statements.get(model_id, [])):
                     seen = set()
-                    for site, join in program.attachment_sites:
-                        if not isinstance(join, ir.Join) or site.trailing or join in seen or not statement.has_site(site):
+                    within = sites[bisect_left(offsets, statement.first_offset):bisect_right(offsets, statement.first_offset + len(statement.body.text))]
+                    for site, join in within:
+                        if join in seen or not statement.has_site(site):
                             continue
                         offset = site.offset - statement.first_offset
                         if statement.body.in_injected(offset):
@@ -262,7 +268,16 @@ def compile_project(project, output, settings):
         "target": "audit", "outputs": {"audit": profile},
     }}))
     env = {name: str(value) for name, value in settings.get("env", {}).items()}
-    if (project / "packages.yml").exists() or (project / "dependencies.yml").exists():
+    if packages := settings.get("packages"):
+        # A packages file in place of the project's (one without a private package, or a
+        # package that pins an older dbt): dbt reads only packages.yml, so it stands in while deps runs.
+        original = (project / "packages.yml").read_bytes()
+        try:
+            (project / "packages.yml").write_bytes(Path(packages).read_bytes())
+            run_dbt(project, output, env, "deps")
+        finally:
+            (project / "packages.yml").write_bytes(original)
+    elif (project / "packages.yml").exists() or (project / "dependencies.yml").exists():
         run_dbt(project, output, env, "deps")
     offline = [] if profile["type"] == "duckdb" else ["--no-introspect", "--no-populate-cache"]
     named = [] if config.get("profile") else ["--profile", profile_name]

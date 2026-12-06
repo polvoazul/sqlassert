@@ -149,10 +149,14 @@ def repository_steps(name, settings, sources):
         project = repo / path
         adapter = project_settings.get("adapter", "duckdb")
         output = paths["compile"].with_suffix("")
+        if packages := project_settings.get("packages"):
+            # A packages file kept with the repository's facts, relative to the audit config.
+            project_settings = project_settings | {"packages": str(CONFIG.parent / packages)}
         yield Step("compile", paths["compile"], {
             "commit": commit,
             "worktree": digest(git(repo, "diff", "HEAD").decode()),
-            "settings": {k: project_settings.get(k) for k in ("adapter", "database", "env", "compile_args", "seed", "run")},
+            "packages": file_digest(project_settings["packages"]) if project_settings.get("packages") else None,
+            "settings": {k: project_settings.get(k) for k in ("adapter", "database", "env", "packages", "compile_args", "seed", "run")},
             "dbt": version("dbt-core"), "adapter": version(f"dbt-{adapter}"),
             "code": code_digest(dbt.compile_project, dbt.run_dbt, dbt.OFFLINE_PROFILES) + file_digest(dbt.OFFLINE_DBT),
         }, lambda project=project, output=output, s=project_settings: dbt.compile_project(project, output, s))
