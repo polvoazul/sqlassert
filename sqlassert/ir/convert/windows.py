@@ -182,7 +182,7 @@ class _Windows:
         after the window. RANK and DENSE_RANK repeat on ties, and a named
         window may add keys the item does not write: neither is a row number
         here. A row number inside an expression is no item of its own."""
-        if any(_set_returning_calls(item, self.dialect) for item in items):
+        if not any(_row_number_window(_unaliased(item)) for item in items) or any(_set_returning_calls(item, self.dialect) for item in items):
             return
         for item, column in zip(items, columns):
             window = _row_number_window(_unaliased(item))
