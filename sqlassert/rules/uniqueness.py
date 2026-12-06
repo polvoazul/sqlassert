@@ -1037,25 +1037,33 @@ def _full_join_beneath(project: ir.Project) -> tuple[ir.Join, dict[ir.OutputColu
     return (source, mapping) if isinstance(source, ir.Join) and source.kind == "full" else None
 
 
-def minimal_keys(relation: ir.RelationExpr, max_size: int = 3) -> list[tuple[ir.OutputColumn, ...]]:
-    """The minimal Unique Sets of `relation`, in output order.
+def minimal_keys(
+    relation: ir.RelationExpr, max_size: int = 3, columns: tuple[ir.OutputColumn, ...] | None = None,
+) -> list[tuple[ir.OutputColumn, ...]]:
+    """The minimal Unique Sets of `relation` among `columns` (all its output
+    columns by default), in output order.
 
     Every one of up to `max_size` columns, smallest first, within the Arena's
-    search budget (a size with more combinations is skipped, and every larger
-    one); when none is found, one minimal set found by shrinking all the columns.
+    search budget: a size with more combinations left to try than the budget
+    is skipped, and every larger one. When none is found, one minimal set
+    found by shrinking all the columns.
 
     The search leans on closure being monotone: a subset of a set that is not
     unique is not unique either, so every Unique Set within columns `within`
     holds each column the others of `within` cannot do without.
     """
-    columns = relation.output_columns
+    if columns is None:
+        columns = relation.output_columns
 
     def unique(members: tuple[ir.OutputColumn, ...]) -> bool:
         return RowIdentity(relation) in _closure(relation, frozenset(members), frozenset(members)).value.columns
 
     if not columns or not unique(columns):
         return []
-    keys: list[tuple[ir.OutputColumn, ...]] = [(column,) for column in columns if max_size >= 1 and unique((column,))]
+    singletons = max_size >= 1 and current_arena().within_budget(relation, 1, len(columns))
+    keys: list[tuple[ir.OutputColumn, ...]] = [(column,) for column in columns if singletons and unique((column,))]
+    if not singletons:
+        return _shrunk(columns, (), unique)
     # A larger minimal key avoids every singleton key. If the other columns
     # cannot determine the row, neither can any subset of them.
     within = tuple(column for column in columns if (column,) not in keys)

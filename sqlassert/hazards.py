@@ -433,7 +433,8 @@ def _equates_a_key(join: ir.Join, side: ir.RelationExpr, other: ir.RelationExpr)
                 set(inputs) <= set(other.output_columns)
             ):
                 equated.add(mine.column)
-    return any(set(key) <= equated for key in minimal_keys(side))
+    # They hold a key exactly when they determine the row, however wide the key.
+    return bool(equated) and _reaches_row_identity(_closure(side, frozenset(equated), frozenset(equated))).value
 
 
 def _filter_conjuncts(relation: ir.RelationExpr) -> list[ir.ScalarExpr]:

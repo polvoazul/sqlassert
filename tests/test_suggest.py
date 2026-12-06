@@ -105,7 +105,7 @@ def test_a_key_search_over_the_search_budget_is_skipped_and_warned():
     assert [(s.site.label, s.marker) for s in report.suggestions if "UNIQUE" in s.marker] == keys[1:]
     (warning,) = report.warnings
     assert warning.code == "search-budget-exceeded"
-    assert warning.message.startswith("Unique Sets of 2 or more columns of the Select at line 4 were not searched: 10 combinations")
+    assert warning.message.startswith("Unique Sets of 2 or more columns of the Select at line 4 were not all searched: 10 combinations")
 
 
 def test_the_search_budget_is_a_count():

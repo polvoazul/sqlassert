@@ -22,7 +22,6 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from decimal import Decimal
 from itertools import combinations
-from math import comb
 from typing import ClassVar
 
 from sqlglot import exp
@@ -43,6 +42,7 @@ from sqlassert.properties import (
 from sqlassert.python_engine import DEFAULT_SEARCH_BUDGET, Arena, Engine, Result
 from sqlassert.provenance import AttachmentSite
 from sqlassert.rules.domain import _domain
+from sqlassert.rules.uniqueness import minimal_keys
 from sqlassert.sql_parse import ParsedProgram, SqlParser
 
 DEFAULT_MAX_SIZE = 3
@@ -254,9 +254,9 @@ def _budget_warnings(arena: Arena) -> tuple[Diagnostic, ...]:
         where = f"the Select at line {line}" if line is not None else "a Select"
         found.append(Diagnostic(
             diag.SEARCH_BUDGET_EXCEEDED,
-            f"Unique Sets of {size} or more columns of {where} were not searched: {count:,} combinations of {size} "
-            f"are over the search budget of {arena.search_budget:,}, so a key that wide is neither suggested nor used "
-            "to rule out a hazard; a search budget of 0 (--search-budget 0) searches them all",
+            f"Unique Sets of {size} or more columns of {where} were not all searched: {count:,} combinations of {size} "
+            f"are over the search budget of {arena.search_budget:,}, so a key that wide may be missing from the "
+            "suggestions and from the keys that rule out a hazard; a search budget of 0 (--search-budget 0) searches them all",
             relation.origin,
         ))
     return tuple(found)
@@ -325,16 +325,7 @@ def _select_suggestions(
 ) -> list[Suggestion]:
     columns = _nameable_columns(relation)
     suggestions = []
-    # Proof is monotone in the column set: when the whole set is not unique,
-    # no subset is, and enumerating them would be wasted work.
-    minimal: list[tuple[ir.OutputColumn, ...]] = []
-    if columns and arena.prove(UniqueSet(columns=frozenset(columns))).value:
-        for members in _column_sets(columns, max_size, lambda size, count: arena.within_budget(relation, size, count)):
-            if any(set(found) <= set(members) for found in minimal):
-                continue
-            if arena.prove(UniqueSet(columns=frozenset(members))).value:
-                minimal.append(_shrink(arena, members))
-    for members in minimal:
+    for members in minimal_keys(relation, max_size, columns):
         strong = _proved(arena, site, NonNullUniqueSet(columns=frozenset(members)), columns, dialect)
         suggestions.extend(strong or _proved(arena, site, UniqueSet(columns=frozenset(members)), columns, dialect))
 
@@ -375,29 +366,12 @@ def _proved(
     return [Suggestion(site, property, candidate.marker, evidence)]
 
 
-def _shrink(arena: Arena, members: tuple[ir.OutputColumn, ...]) -> tuple[ir.OutputColumn, ...]:
-    """Drop columns while the rest stays unique. Every set up to `max_size` was
-    tried smallest first, so only a set wider than that can shrink."""
-    for column in members:
-        rest = tuple(other for other in members if other is not column)
-        if rest and arena.prove(UniqueSet(columns=frozenset(rest))).value:
-            return _shrink(arena, rest)
-    return members
-
-
-def _column_sets(
-    columns: tuple[ir.OutputColumn, ...], max_size: int, within: Callable[[int, int], bool] = lambda size, count: True,
-) -> Iterator[tuple[ir.OutputColumn, ...]]:
-    """Column sets smallest first, a size only while `within` allows its
-    count of combinations, ending with all columns when wider than the last
-    size tried."""
-    tried = 0
+def _column_sets(columns: tuple[ir.OutputColumn, ...], max_size: int) -> Iterator[tuple[ir.OutputColumn, ...]]:
+    """Column sets smallest first, up to `max_size` columns, ending with all
+    columns when wider."""
     for size in range(1, min(max_size, len(columns)) + 1):
-        if not within(size, comb(len(columns), size)):
-            break
         yield from combinations(columns, size)
-        tried = size
-    if len(columns) > tried:
+    if len(columns) > max_size:
         yield columns
 
 
