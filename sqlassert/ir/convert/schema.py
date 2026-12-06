@@ -42,7 +42,7 @@ class _Schema:
             return
         name = _qualified_name(table)
         key = name.lower()
-        origin = Origin(SQL, statement.sql(dialect=self.dialect))
+        origin = Origin(SQL, lambda: statement.sql(dialect=self.dialect))
         if key in self._global_symbols:
             self._diagnostics.append(Diagnostic(diag.DUPLICATE_DECLARATION, f"relation {name} is declared more than once", origin))
             return
