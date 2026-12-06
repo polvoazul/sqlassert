@@ -232,19 +232,23 @@ def analysis(stratum: Stratum, evaluates: type[Property] | None = None):
                 arguments = tuple(bound.arguments.values())
             arena = current_arena()
             relation = _subject_relation(arena.program, arguments)
-            if relation is not None:
-                for active, active_stratum, name in arena.active:
-                    assert active is not relation or stratum <= active_stratum, (
-                        f"{function.__name__} ({stratum.name}) called from {name} ({active_stratum.name}) "
-                        "about the same relation: a fact may only use facts at its own or a lower stratum"
-                    )
+            # The innermost active analysis about the same relation has the
+            # lowest stratum of those active about it: checking it checks them all.
+            active = arena.active.get(relation) if relation is not None else None
+            if active:
+                active_stratum, name = active[-1]
+                assert stratum <= active_stratum, (
+                    f"{function.__name__} ({stratum.name}) called from {name} ({active_stratum.name}) "
+                    "about the same relation: a fact may only use facts at its own or a lower stratum"
+                )
             key = (function, arguments)
             if key in arena.cache:
                 return arena.cache[key]
             if key in arena.evaluating:
                 raise _cycle(function.__name__)
             arena.evaluating.add(key)
-            arena.active.append((relation, stratum, function.__name__))
+            if relation is not None:
+                arena.active.setdefault(relation, []).append((stratum, function.__name__))
             try:
                 accepted = arena.accepted.get(evaluates(**dict(zip(names, arguments))), ()) if evaluates is not None else ()
                 result = any_of(accepted) if accepted else function(*args, **kwargs)
@@ -252,7 +256,8 @@ def analysis(stratum: Stratum, evaluates: type[Property] | None = None):
                 arena.cache[key] = claim
                 return claim
             finally:
-                arena.active.pop()
+                if relation is not None:
+                    arena.active[relation].pop()
                 arena.evaluating.remove(key)
 
         checked.stratum = stratum  # ty: ignore[missing-attribute]
@@ -291,7 +296,8 @@ class Arena:
     def __init__(self, program: ir.Program, knowledge: tuple[Property, ...]):
         self.cache: dict[tuple, object] = {}
         self.evaluating: set[tuple] = set()
-        self.active: list[tuple[ir.RelationExpr | None, Stratum, str]] = []
+        # The analyses in progress about each relation, innermost last: their strata never rise.
+        self.active: dict[ir.RelationExpr, list[tuple[Stratum, str]]] = {}
         # Each accepted claim's evidence, under every Property class it is an instance of.
         self.accepted: dict[Property, tuple[Result[bool], ...]] = {}
         self.program = program
