@@ -22,6 +22,7 @@ from sqlassert.ir.convert.shared import (
     _Binding, _source_line, _conjuncts, _TEXT_TYPES, _USING_QUALIFIER, _SCALAR_QUALIFIER, _schema_path, _Carried, _renamed, _row_number_window,
     _NOT_A_FUNCTION_OF_ITS_COLUMNS, _select_label, _placed,
 )
+from sqlassert.ir.convert.value_types import named_typing
 
 if TYPE_CHECKING:
     from sqlassert.ir.convert.parser import IrParser
@@ -230,7 +231,7 @@ class _Expressions:
             if isinstance(expression, exp.Window):
                 if _row_number_window(expression) is not None:
                     # An integer type in every engine, whichever (docs/dialects.md).
-                    opaque = replace(opaque, typing=declared_typing(exp.DataType.build("BIGINT", dialect=self.dialect), self.dialect))
+                    opaque = replace(opaque, typing=named_typing("BIGINT", self.dialect))
                 self._unsupported.append((opaque, "a window function (other than a row_number() select item or QUALIFY row_number() ... = 1)"))
             return opaque
         if isinstance(expression, exp.Case) or isinstance(expression, exp.If):

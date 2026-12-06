@@ -5,6 +5,7 @@ hazards read."""
 from __future__ import annotations
 
 import re
+from functools import cache
 from typing import TYPE_CHECKING, assert_never
 
 from sqlglot import exp
@@ -31,9 +32,9 @@ class _ValueTypes:
             return None
         match literal.type:
             case "string":
-                return declared_typing(exp.DataType.build("TEXT", dialect=self.dialect), self.dialect)
+                return named_typing("TEXT", self.dialect)
             case "boolean":
-                return declared_typing(exp.DataType.build("BOOLEAN", dialect=self.dialect), self.dialect)
+                return named_typing("BOOLEAN", self.dialect)
             case "numeric":
                 pass
             case _:
@@ -41,9 +42,9 @@ class _ValueTypes:
         text = literal.text
         if re.fullmatch(r"-?[0-9]+", text):
             if -(2**31) <= int(text) < 2**31:
-                return declared_typing(exp.DataType.build("INT", dialect=self.dialect), self.dialect)
+                return named_typing("INT", self.dialect)
             if -(2**63) <= int(text) < 2**63:
-                return declared_typing(exp.DataType.build("BIGINT", dialect=self.dialect), self.dialect)
+                return named_typing("BIGINT", self.dialect)
             kind = "decimal"
         else:
             kind = "exponent" if "e" in text.lower() else "decimal"
@@ -52,9 +53,8 @@ class _ValueTypes:
         name = dict(self.semantics.literal_types).get(kind)
         if name is None:
             return None
-        declared = exp.DataType.build(name, dialect=self.dialect)
-        if declared.this in FLOATS:
-            return declared_typing(declared, self.dialect)
+        if exp.DataType.build(name, dialect=self.dialect).this in FLOATS:
+            return named_typing(name, self.dialect)
         # An exact number is compared by value. A literal is one value, so its
         # scale (PostgreSQL's NUMERIC keeps the one written) does not matter.
         return ir.ValueTyping("DECIMAL LITERAL", False, True, True, casts=cast_table(self.semantics))
@@ -76,3 +76,9 @@ class _ValueTypes:
                 return self._declared_types[column]
             expression = column.scalar_expr
         return None
+
+
+@cache
+def named_typing(name: str, dialect: str) -> ir.ValueTyping | None:
+    """How a value of the type `name` compares in `dialect` (`declared_typing`), worked out once."""
+    return declared_typing(exp.DataType.build(name, dialect=dialect), dialect)

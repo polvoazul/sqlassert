@@ -40,7 +40,7 @@ def column_typing(definition: exp.ColumnDef, dialect: str) -> ir.ValueTyping | N
         case _:
             pass
     return ir.ValueTyping(
-        comparison_type, _is_binary_text(definition, meaning), _identity_comparison(definition, dialect, meaning), _exact_numeric(definition, meaning),
+        comparison_type, _is_binary_text(definition, meaning), _identity_comparison(definition, meaning), _exact_numeric(definition, meaning),
         floating=kind.this in FLOATS, integer=_INTEGER_RANK.get(kind.this),
         text=kind.this in exp.DataType.TEXT_TYPES, temporal=kind.this in exp.DataType.TEMPORAL_TYPES,
         family=family, length=length, precision=precision, scale=scale, casts=cast_table(meaning),
@@ -72,12 +72,10 @@ def _type_name(kind: exp.DataType, dialect: str) -> str:
     return kind.sql(dialect=dialect)
 
 
-def _identity_comparison(definition: exp.ColumnDef, dialect: str, meaning: DialectSemantics) -> bool:
-    """Declared with a type whose equal values are identical (text only
-    when compared by identity)."""
-    kind = definition.args.get("kind")
-    if not (_comparison_type(definition, dialect, meaning) is not None and isinstance(kind, exp.DataType)):
-        return False
+def _identity_comparison(definition: exp.ColumnDef, meaning: DialectSemantics) -> bool:
+    """Declared with a type (one with a comparison type) whose equal values
+    are identical (text only when compared by identity)."""
+    kind = definition.args["kind"]
     if kind.this == exp.DataType.Type.TIMESTAMPTZ:
         return meaning.zoned_timestamp_is_instant
     if kind.this in exp.DataType.TEXT_TYPES:
