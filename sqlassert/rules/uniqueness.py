@@ -361,11 +361,16 @@ def _padded_with(relation: ir.RelationExpr, attribute: Attribute, definite: froz
     if not isinstance(attribute, ir.OutputColumn) or not definite:
         return False
     sources = _null_sources(attribute).value
-    covered = {
+    return bool(sources) and sources <= _covered_paddings(definite)
+
+
+@cache
+def _covered_paddings(definite: frozenset[Attribute]) -> frozenset[Padding]:
+    """The paddings that make one of the `definite` columns NULL."""
+    return frozenset(
         source for column in definite if isinstance(column, ir.OutputColumn)
         for source in _null_sources(column).value if isinstance(source, Padding)
-    }
-    return bool(sources) and sources <= covered
+    )
 
 
 @dataclass(frozen=True)
