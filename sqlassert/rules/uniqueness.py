@@ -29,7 +29,7 @@ from typing import assert_never
 from sqlassert.diagnostics import quoted
 from sqlassert import ir
 from sqlassert.properties import FunctionalDependency, NonNullUniqueSet, UniqueSet
-from sqlassert.python_engine import Result, Stratum, all_of, analysis, any_of, current_arena, unknown
+from sqlassert.python_engine import Result, Stratum, all_of, analysis, any_of, cache, current_arena, unknown
 from sqlassert.rules.column_set import Attribute, Closure, RowIdentity
 from sqlassert.rules.equality import _constant_value, _equal_columns, _predicate_constants, _predicate_equalities, _same_set_types, _typed_arms
 from sqlassert.rules.value_typing import (
@@ -431,27 +431,33 @@ def _delegations(relation: ir.RelationExpr) -> list[_Delegation]:
             assert_never(relation)
 
 
+@cache
 def _pass_through(relation: ir.RelationExpr, source: ir.RelationExpr) -> dict[ir.OutputColumn, ir.OutputColumn]:
     """Each output column that passes an input column through, with that column."""
     mapping: dict[ir.OutputColumn, ir.OutputColumn] = {}
+    inputs = frozenset(source.output_columns)
     for column in relation.output_columns:
         match column.scalar_expr:
-            case ir.ColumnRef(column=upstream) if upstream in source.output_columns:
+            case ir.ColumnRef(column=upstream) if upstream in inputs:
                 mapping[column] = upstream
             case _:
                 pass  # A computed column passes nothing through.
     return mapping
 
 
+@cache
 def _one_to_one(relation: ir.RelationExpr, source: ir.RelationExpr) -> dict[ir.OutputColumn, ir.OutputColumn]:
     """Each output column that is an input column, or a one-to-one function
     of one (`a + 1` over integers: `reflected_column`), with that column:
     equal on one, equal on the other."""
     passed = _pass_through(relation, source)
     mapping: dict[ir.OutputColumn, ir.OutputColumn] = {}
+    inputs = frozenset(source.output_columns)
     for column in relation.output_columns:
+        if column in passed:
+            continue
         upstream = reflected_column(column.scalar_expr).value
-        if column not in passed and upstream in source.output_columns:
+        if upstream in inputs:
             mapping[column] = upstream
     return mapping | passed
 

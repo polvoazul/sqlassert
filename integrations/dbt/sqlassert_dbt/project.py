@@ -159,6 +159,8 @@ class _Analysis:
     project_dir: Path = Path(".")
     read_catalog: bool = True
     fetcher: DatabaseKnowledgeFetcher | None = None
+    # The last `run`'s Builder, built and checked, for a caller that inspects its Program further.
+    builder: Builder | None = None
 
     def _builder(self, dialect: str, problems: list[Problem]) -> Builder:
         columns, found = _catalog_columns(self.manifest, self.catalog, self.project_dir, dialect)
@@ -178,6 +180,7 @@ class _Analysis:
         if builder is not None:
             builder.build(relation for relation in relations if relation.resource_type == "model" and self._unanalyzed(relation) is None)
             builder.check()
+        self.builder = builder
         for relation in relations:
             own = [e for e in self.expectations if e.node == relation.unique_id]
             if builder is None:

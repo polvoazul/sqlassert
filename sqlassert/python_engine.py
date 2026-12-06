@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
 from enum import IntEnum
 from functools import wraps
-from inspect import signature
+from inspect import Parameter, signature
 
 from sqlassert import ir
 from sqlassert.diagnostics import ALWAYS_NULL_COLUMN, DUPLICATE_DECLARATION, UNSUPPORTED_CONSTRUCT, Diagnostic, quoted
@@ -142,13 +142,18 @@ evaluators: dict[type[Property], Callable[..., Result[bool]]] = {}
 def cache(function):
     """Memoize only within the active analysis, using normalized arguments."""
     parameters = signature(function)
+    count = len(parameters.parameters)
+    positional = all(each.kind is Parameter.POSITIONAL_OR_KEYWORD for each in parameters.parameters.values())
 
     @wraps(function)
     def cached(*args, **kwargs):
         arena = current_arena()
-        bound = parameters.bind(*args, **kwargs)
-        bound.apply_defaults()
-        key = (function, tuple(bound.arguments.values()))
+        if positional and not kwargs and len(args) == count:
+            key = (function, args)
+        else:
+            bound = parameters.bind(*args, **kwargs)
+            bound.apply_defaults()
+            key = (function, tuple(bound.arguments.values()))
         if key in arena.cache:
             return arena.cache[key]
         if key in arena.evaluating:
@@ -210,16 +215,22 @@ def analysis(stratum: Stratum, evaluates: type[Property] | None = None):
 
     def decorate(function):
         parameters = signature(function)
+        names = tuple(parameters.parameters)
+        # Arguments given positionally, all of them, need no binding: the common call.
+        positional = all(each.kind is Parameter.POSITIONAL_OR_KEYWORD for each in parameters.parameters.values())
 
         # One frame per call, the Stratum check before the cache lookup, so a
         # cached result cannot bypass it and deep chains of views stay within
         # Python's recursion limit.
         @wraps(function)
         def checked(*args, **kwargs):
-            bound = parameters.bind(*args, **kwargs)
-            bound.apply_defaults()
+            if positional and not kwargs and len(args) == len(names):
+                arguments = args
+            else:
+                bound = parameters.bind(*args, **kwargs)
+                bound.apply_defaults()
+                arguments = tuple(bound.arguments.values())
             arena = current_arena()
-            arguments = tuple(bound.arguments.values())
             relation = _subject_relation(arena.program, arguments)
             if relation is not None:
                 for active, active_stratum, name in arena.active:
@@ -235,7 +246,7 @@ def analysis(stratum: Stratum, evaluates: type[Property] | None = None):
             arena.evaluating.add(key)
             arena.active.append((relation, stratum, function.__name__))
             try:
-                accepted = arena.accepted.get(evaluates(**bound.arguments), ()) if evaluates is not None else ()
+                accepted = arena.accepted.get(evaluates(**dict(zip(names, arguments))), ()) if evaluates is not None else ()
                 result = any_of(accepted) if accepted else function(*args, **kwargs)
                 claim = Result(result.value, function.__name__, arguments, [result], "claim", result.members)
                 arena.cache[key] = claim
@@ -318,11 +329,17 @@ _RECURSION_LIMIT = 100_000
 class Engine:
     @contextmanager
     def session(self, program: ir.Program, knowledge: tuple[Property, ...] = ()) -> Generator[Arena]:
+        with self.entered(Arena(program, knowledge)) as arena:
+            yield arena
+
+    @contextmanager
+    def entered(self, arena: Arena) -> Generator[Arena]:
+        """Analyze in `arena` again: what it proved before stays cached, as
+        the program is immutable."""
         assert _active.get(None) is None, "An analysis arena is already active"
         # Importing registers analysis functions; inference remains in rules/.
         from sqlassert.rules import domain, equality, exactly_one, foreign_key, join_cardinality, nullability, uniqueness  # noqa: F401
 
-        arena = Arena(program, knowledge)
         token = _active.set(arena)
         # An analysis recurses through every relation below the one it is about,
         # about 25 frames per view or CTE, so Python's default limit of 1000 stops
@@ -340,9 +357,14 @@ class Engine:
         self, program: ir.Program, knowledge: tuple[Property, ...] = (), diagnostics: tuple[Diagnostic, ...] = (),
         warnings: tuple[Diagnostic, ...] = (),
     ) -> Report:
+        return self.run_in(Arena(program, knowledge), diagnostics, warnings)
+
+    def run_in(self, arena: Arena, diagnostics: tuple[Diagnostic, ...] = (), warnings: tuple[Diagnostic, ...] = ()) -> Report:
+        """`run` in `arena`, which keeps what it proved for later analysis of the same program."""
         from sqlassert.rules.domain import always_null_columns
 
-        with self.session(program, knowledge) as arena:
+        program = arena.program
+        with self.entered(arena):
             assertions = []
             always_null: set[ir.OutputColumn] = set()
             for index, assertion in enumerate(program.assertions, 1):
