@@ -1051,11 +1051,6 @@ def minimal_keys(relation: ir.RelationExpr, max_size: int = 3) -> list[tuple[ir.
     def unique(members: tuple[ir.OutputColumn, ...]) -> bool:
         return RowIdentity(relation) in _closure(relation, frozenset(members), frozenset(members)).value.columns
 
-    def required(within: tuple[ir.OutputColumn, ...]) -> tuple[ir.OutputColumn, ...]:
-        """The columns of `within` in every Unique Set within it: a set
-        lacking one is a subset of the others, which are not unique."""
-        return tuple(column for column in within if not unique(tuple(other for other in within if other is not column)))
-
     if not columns or not unique(columns):
         return []
     keys: list[tuple[ir.OutputColumn, ...]] = [(column,) for column in columns if max_size >= 1 and unique((column,))]
@@ -1064,7 +1059,7 @@ def minimal_keys(relation: ir.RelationExpr, max_size: int = 3) -> list[tuple[ir.
     within = tuple(column for column in columns if (column,) not in keys)
     if max_size <= 1 or (keys and (len(within) < 2 or not unique(within))):
         return keys or _shrunk(columns, (), unique)
-    needed = required(within)
+    needed = _required(within, unique)
     if not keys and needed and unique(needed):
         return [needed]  # Every Unique Set holds them: the only minimal one.
     everywhere = needed if not keys else ()
@@ -1085,21 +1080,59 @@ def minimal_keys(relation: ir.RelationExpr, max_size: int = 3) -> list[tuple[ir.
             within = tuple(column for column in within if column not in excluded)
             if not unique(within):
                 break
-            needed = required(within)
+            needed = _required(within, unique)
     return keys or _shrunk(columns, everywhere, unique)
 
 
-def _shrunk(
-    columns: tuple[ir.OutputColumn, ...], required: tuple[ir.OutputColumn, ...], unique: Callable[[tuple[ir.OutputColumn, ...]], bool]
-) -> list[tuple[ir.OutputColumn, ...]]:
+type _Unique = Callable[[tuple[ir.OutputColumn, ...]], bool]
+
+
+def _required(within: tuple[ir.OutputColumn, ...], unique: _Unique) -> tuple[ir.OutputColumn, ...]:
+    """The columns of `within` in every Unique Set within it: a set lacking
+    one is a subset of the others, which are not unique.
+
+    Asked of halves first: when `within` without a block of columns is
+    unique, so is `within` without any one of them, and none is required."""
+    found: set[ir.OutputColumn] = set()
+
+    def search(block: tuple[ir.OutputColumn, ...]) -> None:
+        if unique(tuple(column for column in within if column not in block)):
+            return
+        if len(block) == 1:
+            found.add(block[0])
+            return
+        half = len(block) // 2
+        search(block[:half])
+        search(block[half:])
+
+    half = len(within) // 2
+    for block in (within[:half], within[half:]):
+        if block:
+            search(block)
+    return tuple(column for column in within if column in found)
+
+
+def _shrunk(columns: tuple[ir.OutputColumn, ...], required: tuple[ir.OutputColumn, ...], unique: _Unique) -> list[tuple[ir.OutputColumn, ...]]:
     """One minimal Unique Set: `columns`, each dropped in turn while the rest
     stay unique. A `required` column stays without asking: dropping it leaves
-    a subset of the others, which are not unique."""
+    a subset of the others, which are not unique.
+
+    Dropped a block at a time: when the rest without the whole block is
+    unique, so is the rest after dropping each prefix of it, so one by one
+    would drop them all; otherwise each half is tried in turn."""
     members = columns
-    for column in columns:
-        if column in required:
-            continue
-        rest = tuple(other for other in members if other is not column)
+
+    def drop(block: tuple[ir.OutputColumn, ...]) -> None:
+        nonlocal members
+        rest = tuple(column for column in members if column not in block)
         if rest and unique(rest):
             members = rest
+        elif len(block) > 1:
+            half = len(block) // 2
+            drop(block[:half])
+            drop(block[half:])
+
+    optional = tuple(column for column in columns if column not in required)
+    if optional:
+        drop(optional)
     return [members]
