@@ -145,16 +145,17 @@ def _closure(relation: ir.RelationExpr, columns: frozenset[Attribute], definite:
         reached[attribute] = evidence
         queue.append(attribute)
 
+    known: dict[Attribute, bool] = {}
+
     def is_definite(attribute: Attribute) -> bool:
-        return attribute in definite or _definite(relation, attribute) or _padded_with(relation, attribute, definite)
+        if attribute not in known:
+            known[attribute] = attribute in definite or _definite(relation, attribute) or _padded_with(relation, attribute, definite)
+        return known[attribute]
 
     dependencies = _functional_dependencies(relation)
+    constants, uses = _dependency_index(relation)
+    # Determinant attributes not yet reached, counted on first use.
     waiting: dict[Dependency, int] = {}
-    uses: dict[Attribute, list[Dependency]] = {}
-    for dependency in dependencies.value:
-        waiting[dependency] = len(dependency.determinant)
-        for attribute in dependency.determinant:
-            uses.setdefault(attribute, []).append(dependency)
 
     def fire(dependency: Dependency) -> None:
         if not dependency.strict and not all(is_definite(attribute) for attribute in dependency.determinant):
@@ -164,9 +165,8 @@ def _closure(relation: ir.RelationExpr, columns: frozenset[Attribute], definite:
 
     for column in columns:
         reach(column, Result(True, "In the requested set", (column,)))
-    for dependency, count in waiting.items():
-        if count == 0:
-            fire(dependency)
+    for dependency in constants:
+        fire(dependency)
     inputs: dict[int, Result[Closure]] = {}
     while True:
         while queue:
@@ -175,8 +175,8 @@ def _closure(relation: ir.RelationExpr, columns: frozenset[Attribute], definite:
                 for column in _row_attributes(relation):
                     reach(column, Result(True, "The row identity determines every column", (relation,), [reached[attribute]]))
             for dependency in uses.get(attribute, ()):
-                waiting[dependency] -= 1
-                if waiting[dependency] == 0:
+                count = waiting[dependency] = waiting.get(dependency, len(dependency.determinant)) - 1
+                if count == 0:
                     fire(dependency)
         for index, delegation in enumerate(_delegations(relation)):
             closure = delegation.run(reached, is_definite)
@@ -201,6 +201,20 @@ def _closure(relation: ir.RelationExpr, columns: frozenset[Attribute], definite:
             break
     value = Closure(relation, set(reached), tuple(inputs.values()))
     return Result(value, "Closure", (relation,), list(inputs.values()), members=reached)
+
+
+@cache
+def _dependency_index(relation: ir.RelationExpr) -> tuple[tuple[Dependency, ...], dict[Attribute, tuple[Dependency, ...]]]:
+    """`relation`'s dependencies with an empty determinant, and those using
+    each attribute, in `_functional_dependencies` order."""
+    constants: list[Dependency] = []
+    uses: dict[Attribute, list[Dependency]] = {}
+    for dependency in _functional_dependencies(relation).value:
+        if not dependency.determinant:
+            constants.append(dependency)
+        for attribute in dependency.determinant:
+            uses.setdefault(attribute, []).append(dependency)
+    return tuple(constants), {attribute: tuple(dependencies) for attribute, dependencies in uses.items()}
 
 
 def _union_closure(
@@ -338,6 +352,7 @@ def _row_attributes(relation: ir.RelationExpr) -> tuple[Attribute, ...]:
             return relation.output_columns
 
 
+@cache
 def _definite(relation: ir.RelationExpr, attribute: Attribute) -> bool:
     """Whether `attribute` is non-null on every row of `relation`."""
     match attribute:
@@ -402,7 +417,10 @@ class _Delegation:
         return _closure(self.input, columns, definite)
 
 
+@cache
 def _delegations(relation: ir.RelationExpr) -> list[_Delegation]:
+    """How `relation`'s rows map onto each input's: fixed per relation, so
+    every closure about it walks the same maps."""
     relation = relation.closed
     match relation:
         case ir.Alias(source=source) | ir.NamedRelation(body=ir.RelationExpr() as source) | ir.Filter(input=source) | ir.Project(input=source) | ir.Limit(input=source) | ir.QualifyByPartition(input=source):
