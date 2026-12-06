@@ -352,7 +352,7 @@ def _renamed(bindings: Iterable[_Binding], qualifier: str, schema: str, name: st
     derived table that repeats the name: which column it reads is then the
     engine's (`ir/names.py`)."""
     for binding in bindings:
-        if qualifier and (binding.qualifier != qualifier or (schema and binding.schema != schema)):
+        if not binding.repeated or (qualifier and (binding.qualifier != qualifier or (schema and binding.schema != schema))):
             continue
         base = next((base for base in sorted(binding.repeated) if may_be_renamed((base,), name)), None)
         if base is not None:

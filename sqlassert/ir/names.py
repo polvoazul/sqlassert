@@ -25,11 +25,15 @@ def repeated_names(names: Iterable[str]) -> frozenset[str]:
     return frozenset(name for name, count in counts.items() if count > 1)
 
 
+# How every name an engine may give a repeat ends (`may_be_renamed`).
+_RENAMED_SUFFIX = re.compile(r"[_:][0-9]+$")
+
+
 def may_be_renamed(repeated: Iterable[str], name: str) -> bool:
     """Whether `name` is of the form `<repeated>_<digits>...`: one an engine may
     give a repeat of `repeated` (`k_1`, `k_2`, or `k_1_1` when `k_1` was taken;
     SQLite's is `k:1`)."""
-    return any(re.fullmatch(re.escape(base) + r"([_:][0-9]+)+", name.lower()) for base in repeated)
+    return _RENAMED_SUFFIX.search(name) is not None and any(re.fullmatch(re.escape(base) + r"([_:][0-9]+)+", name.lower()) for base in repeated)
 
 
 def nameable(columns: Sequence[OutputColumn]) -> tuple[OutputColumn, ...]:
