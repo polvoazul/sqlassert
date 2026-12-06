@@ -1008,7 +1008,12 @@ def _of_test(diagnostic: Diagnostic) -> bool:
 def _about(diagnostic: Diagnostic, names: frozenset[str]) -> bool:
     """Whether `diagnostic` is a table with unknown columns among `names`,
     reported once for the project instead (or unknown by nature)."""
-    return diagnostic.code == diag.UNDECLARED_TABLE and any(f"table {name} has" in diagnostic.message.lower() for name in names)
+    if diagnostic.code != diag.UNDECLARED_TABLE:
+        return False
+    # The message names the table first: "table <name> has no CREATE TABLE ...".
+    message = diagnostic.message.lower()
+    end = message.find(" has no create table")
+    return message.startswith("table ") and end >= 0 and message[len("table "):end] in names
 
 
 def _markers(report: Report, statement: Statement) -> tuple[MarkerResult, ...]:
