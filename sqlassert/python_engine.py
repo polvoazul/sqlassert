@@ -3,30 +3,36 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, fields
 from enum import IntEnum
 from functools import wraps
 from inspect import Parameter, signature
+from types import MappingProxyType
 
 from sqlassert import ir
 from sqlassert.diagnostics import ALWAYS_NULL_COLUMN, DUPLICATE_DECLARATION, UNSUPPORTED_CONSTRUCT, Diagnostic, quoted
 from sqlassert.properties import Property
 from sqlassert.reporting import ASSERTED_KINDS, AssertionReport, Outcome, Report, Step
 
+_NO_MEMBERS: Mapping = MappingProxyType({})
 
-@dataclass(eq=False)
+
+@dataclass(eq=False, slots=True)
 class Result[T]:
-    """A property function's value and evidence, including collection members."""
+    """A property function's value and evidence, including collection members.
+
+    An Arena keeps every Result it computes, millions on a large project:
+    slots, and no premises or members allocated when there are none."""
 
     value: T
     reason: str
     subjects: tuple[object, ...] = ()
-    premises: list[Result] = field(default_factory=list)
+    premises: Sequence[Result] = ()
     kind: str = "structural"
-    members: dict = field(default_factory=dict)
+    members: Mapping = _NO_MEMBERS
 
     def __bool__(self) -> bool:
         raise TypeError("Use .value to inspect a result, or & and | to compose Boolean evidence")
