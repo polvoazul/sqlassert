@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from itertools import combinations, product
+from math import comb
 from typing import assert_never
 
 from sqlassert.diagnostics import quoted
@@ -1039,8 +1040,9 @@ def _full_join_beneath(project: ir.Project) -> tuple[ir.Join, dict[ir.OutputColu
 def minimal_keys(relation: ir.RelationExpr, max_size: int = 3) -> list[tuple[ir.OutputColumn, ...]]:
     """The minimal Unique Sets of `relation`, in output order.
 
-    Every one of up to `max_size` columns, smallest first; when none is that
-    small, one minimal set found by shrinking all the columns.
+    Every one of up to `max_size` columns, smallest first, within the Arena's
+    search budget (a size with more combinations is skipped, and every larger
+    one); when none is found, one minimal set found by shrinking all the columns.
 
     The search leans on closure being monotone: a subset of a set that is not
     unique is not unique either, so every Unique Set within columns `within`
@@ -1068,6 +1070,8 @@ def minimal_keys(relation: ir.RelationExpr, max_size: int = 3) -> list[tuple[ir.
         found = []
         if len(needed) <= size:
             optional = tuple(column for column in within if column not in needed)
+            if not current_arena().within_budget(relation, size, comb(len(optional), size - len(needed))):
+                break
             for extra in combinations(optional, size - len(needed)):
                 members = tuple(sorted((*needed, *extra), key=position.__getitem__))
                 if not any(set(key) <= set(members) for key in keys) and unique(members):

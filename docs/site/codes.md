@@ -83,3 +83,9 @@ missing (often one a connection would supply) and is treated as unknown.
 | `catalog-metadata-unavailable` | Catalog metadata (a table, a view definition) could not be read. | Check the connection's permissions. |
 | `incomplete-catalog-metadata` | Catalog metadata was read but is incomplete, or a view definition is not one analyzable `CREATE VIEW`. | Declare the relation in the SQL instead. |
 | `unbound-foreign-key` (warning) | A catalog foreign key onto a table the SQL declares cannot be bound to that declaration (a referenced column it lacks, or a table declared twice). | Declare the table once, with the referenced columns. |
+
+### Suggest
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `search-budget-exceeded` (warning) | A Select has so many columns that its Unique Sets of some size have more combinations than the search budget (default 20,000), so `suggest` did not search them: a key that wide is neither suggested nor used to rule out a hazard. A smaller key, or one found by shrinking all the columns, still is. | Nothing, or pass `--search-budget 0` (or a larger budget) to search them all. |

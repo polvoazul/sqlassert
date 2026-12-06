@@ -128,7 +128,10 @@ it. dbt's own output goes to stderr, and its `target/` and `logs/` go to a
 temporary directory, leaving the project's alone (`--dbt-compile-inplace`
 compiles there instead, keeping dbt's partial-parse cache; a `--target-path`
 or `--log-path` after `--` is kept). Each model's suggestions print as soon as
-it is analyzed.
+it is analyzed. As in `sqlassert suggest`, a size of Unique Set is searched
+only where a Select has at most `--search-budget` combinations of its columns
+(default 20000; 0: always), and a `search-budget-exceeded` warning names
+each Select skipped.
 
 `--schema-yaml` lists a marker of a model's output as the `schema.yml` tests
 that state it of the model's table instead, ready to paste:

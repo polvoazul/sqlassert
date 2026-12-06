@@ -32,6 +32,7 @@ from sqlassert_dbt.report import (
 )
 from sqlassert.dialects import MODELLED_DIALECTS
 from sqlassert.discovery import DatabaseKnowledgeFetcher
+from sqlassert.python_engine import DEFAULT_SEARCH_BUDGET
 from sqlassert.rewrites import SuggestType
 from sqlassert.reporting import Outcome
 from sqlassert.sql_parse import _marker_shapes
@@ -88,13 +89,15 @@ def suggest_models(
     project_dir: Path, files: list[str], *, manifest_path: Path | None = None, dialect: str | None = None,
     trust_upstream_tests: bool = False, catalog_path: Path | None = None, read_catalog: bool = True,
     on_model: Callable[[SuggestReport], None] | None = None, fetcher: DatabaseKnowledgeFetcher | None = None,
+    search_budget: int = DEFAULT_SEARCH_BUDGET,
 ) -> SuggestReport:
     """What `sqlassert suggest` finds in each model whose file is one of
     `files` (paths relative to `project_dir`; a directory stands for every
     model of the project under it, "." for all), with the relations each
     reads declared as `analyze_project` declares them. `on_model` is called
     with each model's part of the report as soon as it is analyzed, and last
-    with the warnings about what they read. `fetcher` as in `analyze_project`."""
+    with the warnings about what they read. `fetcher` as in `analyze_project`;
+    `search_budget` as in `sqlassert.suggest`."""
     analysis = _analysis(project_dir, manifest_path, trust_upstream_tests, catalog_path, read_catalog, fetcher)
     manifest = analysis.manifest
     by_path = {
@@ -116,7 +119,7 @@ def suggest_models(
             )
         models.extend(model for model in found if model not in models)
     parts = []
-    for part in analysis.suggest(dialect, models):
+    for part in analysis.suggest(dialect, models, search_budget):
         if on_model is not None:
             on_model(part)
         parts.append(part)
@@ -192,9 +195,13 @@ class _Analysis:
             problems.extend(self._shared_problems(builder))
         return DbtReport(dialect, tuple(tests), tuple(markers), tuple(_unique(problems)))
 
-    def suggest(self, requested: str | None, models: list[Relation]) -> Iterator[SuggestReport]:
+    def suggest(
+        self, requested: str | None, models: list[Relation], search_budget: int = DEFAULT_SEARCH_BUDGET,
+    ) -> Iterator[SuggestReport]:
         """One report per model as it is analyzed, then one of the warnings
-        about what they read (or, for an unsupported dialect, that error alone)."""
+        about what they read (or, for an unsupported dialect, that error alone).
+        A model with a body left unrendered gets no marker searched: one
+        must hold in every run dbt may do, so none would be listed."""
         problems: list[Problem] = []
         dialect = self._dialect(requested, problems)
         if dialect is None:
@@ -203,7 +210,7 @@ class _Analysis:
         builder = self._builder(dialect, problems)
         analyzed = [relation for relation in models if self._unanalyzed(relation) is None]
         builder.build(analyzed)
-        with builder.suggester(analyzed) as suggester:
+        with builder.suggester(analyzed, search_budget) as suggester:
             for relation in models:
                 unanalyzed = self._unanalyzed(relation)
                 if unanalyzed is not None:
@@ -219,7 +226,7 @@ class _Analysis:
                         "warning", Location(relation.original_file_path), relation.name,
                     ))
                 own = [e for e in self.expectations if e.node == relation.unique_id]
-                results = builder.suggest(suggester, relation, own)
+                results = builder.suggest(suggester, relation, own, markers=bodies.unrendered is None)
                 found.extend(self._problems(relation, list(zip(bodies.bodies, results))))
                 suggested = _combined(relation, results, complete=bodies.unrendered is None)
                 yield SuggestReport(dialect, (relation.name,), tuple(suggested), tuple(_unique(found)))

@@ -447,9 +447,11 @@ catalog-backed variant: the same Program and Report, with external Relations
 hydrated by a `DatabaseKnowledgeFetcher`.
 Assertion evidence supports `.explain()`.
 
-`suggest(sql, *, dialect="duckdb", max_size=3) -> SuggestionReport` lists the
-Properties `analyze` would prove if their markers were pasted in. Like
-`analyze`, it returns data and never prints.
+`suggest(sql, *, dialect="duckdb", max_size=3, search_budget=20_000) -> SuggestionReport`
+lists the Properties `analyze` would prove if their markers were pasted in. Like
+`analyze`, it returns data and never prints. Every search over combinations of a
+relation's columns asks the Arena first (`Arena.within_budget`): a size with more
+combinations than its search budget is skipped, and the caller warns.
 
 Messages (Diagnostics, Hazards, Rewrites and evidence reasons) write a column
 name, or a term that names one, in single quotes: `'job'`, `('a', 'b')`

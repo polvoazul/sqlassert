@@ -90,6 +90,29 @@ def test_a_unique_set_wider_than_max_size_is_still_found_and_shrunk_to_a_minimal
     assert markers(sql, max_size=2) == [("Root Select", "/**ASSERT UNIQUE(a, b, c, d)**/")]
 
 
+def test_a_key_search_over_the_search_budget_is_skipped_and_warned():
+    sql = """
+    CREATE TABLE t (a INTEGER NOT NULL, b INTEGER NOT NULL, c INTEGER NOT NULL, d INTEGER NOT NULL, e INTEGER,
+        UNIQUE (a, b), UNIQUE (c, d));
+    SELECT a, b, c, d, e FROM t
+    """
+    keys = [("Root Select", "/**ASSERT NOT NULL UNIQUE(a, b)**/"), ("Root Select", "/**ASSERT NOT NULL UNIQUE(c, d)**/")]
+    assert markers(sql, search_budget=0)[:2] == keys
+    assert not suggest(sql, search_budget=0).warnings
+    # 10 pairs of 5 columns: over a budget of 9, no pair is tried, and
+    # shrinking all the columns finds one of the two keys.
+    report = suggest(sql, search_budget=9)
+    assert [(s.site.label, s.marker) for s in report.suggestions if "UNIQUE" in s.marker] == keys[1:]
+    (warning,) = report.warnings
+    assert warning.code == "search-budget-exceeded"
+    assert warning.message.startswith("Unique Sets of 2 or more columns of the Select at line 4 were not searched: 10 combinations")
+
+
+def test_the_search_budget_is_a_count():
+    with pytest.raises(SystemExit):
+        main(["suggest", "--search-budget", "-1", "x.sql"])
+
+
 def test_every_select_expression_is_an_attachment_site():
     sql = SCHEMA + """
     CREATE VIEW active_users AS SELECT id FROM users WHERE id > 0;

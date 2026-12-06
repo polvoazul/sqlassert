@@ -47,7 +47,7 @@ from sqlassert.properties import (
     EnumeratedDomain, NonNullColumn, NonNullColumns, NonNullUniqueSet, Property, ReferentialCoverage,
     UniqueSet,
 )
-from sqlassert.python_engine import Arena, Engine
+from sqlassert.python_engine import DEFAULT_SEARCH_BUDGET, Arena, Engine
 from sqlassert.reporting import AssertionReport, Outcome, Report
 from sqlassert.rules.value_typing import _binary_text, _comparison_type, _identity_comparison
 from sqlassert.hazards import Hazard
@@ -821,19 +821,22 @@ class Builder:
             results[expectation.unique_id] = TestResult(outcome.outcome is Outcome.PROVED, _explained(outcome, None))
         return results
 
-    def suggester(self, models: Iterable[Relation]) -> Suggester:
+    def suggester(self, models: Iterable[Relation], search_budget: int = DEFAULT_SEARCH_BUDGET) -> Suggester:
         """A Suggester over the Program, for the bodies of `models` only."""
         assert self._conversion is not None and self._ast is not None
         statements = [statement for model in models for statement in self._statements.get(model.unique_id, [])]
         return Suggester(
             self._sql, self._ast, self._conversion, dialect=self.dialect,
-            sites=lambda site: any(statement.has_site(site) for statement in statements),
+            sites=lambda site: any(statement.has_site(site) for statement in statements), search_budget=search_budget,
         )
 
-    def suggest(self, suggester: Suggester, model: Relation, own: Iterable[Expectation] = ()) -> list[SuggestResult]:
-        """What `sqlassert suggest` finds in each of `model`'s bodies. A
-        marker of its Root Select that `own` (the model's tests and
-        constraints) already states is left out, or cut to the part none states."""
+    def suggest(
+        self, suggester: Suggester, model: Relation, own: Iterable[Expectation] = (), *, markers: bool = True,
+    ) -> list[SuggestResult]:
+        """What `sqlassert suggest` finds in each of `model`'s bodies; without
+        `markers`, its Rewrites and Hazards only. A marker of its Root Select
+        that `own` (the model's tests and constraints) already states is left
+        out, or cut to the part none states."""
         if model.unique_id in self._left_out:
             return [SuggestResult((), result.problems) for _, result in self._left_out[model.unique_id]]
         assert self._conversion is not None and self._ast is not None
@@ -842,7 +845,7 @@ class Builder:
         results = []
         for statement in self._statements.get(model.unique_id, []):
             body = statement.body
-            report = suggester.suggest(statement.has_site)
+            report = suggester.suggest(statement.has_site, markers=markers)
             root = f"subquery {model.name}".lower()
             found = []
             for item in (*report.rewrites, *report.suggestions, *report.hazards):
@@ -885,7 +888,7 @@ class Builder:
                 ))
             results.append(SuggestResult(
                 tuple(found),
-                _problems(self._ast.diagnostics + self._conversion.diagnostics, self._conversion.warnings, statement, self._names()),
+                _problems(self._ast.diagnostics + self._conversion.diagnostics, report.warnings, statement, self._names()),
             ))
         return results
 

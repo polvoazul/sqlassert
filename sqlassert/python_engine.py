@@ -297,10 +297,23 @@ def current_arena() -> Arena:
     return _active.get()
 
 
-class Arena:
-    """One immutable program's knowledge, memoized values, and evidence graph."""
+# The most column combinations of one size a search tries (`Arena.within_budget`).
+DEFAULT_SEARCH_BUDGET = 20_000
 
-    def __init__(self, program: ir.Program, knowledge: tuple[Property, ...]):
+
+class Arena:
+    """One immutable program's knowledge, memoized values, and evidence graph.
+
+    `search_budget` bounds every search over combinations of a relation's
+    columns, whose number grows faster than its columns: a search of one size
+    tries them only when there are at most that many (0: no bound). What a
+    search skipped is in `over_budget`, for the caller to warn about."""
+
+    def __init__(self, program: ir.Program, knowledge: tuple[Property, ...], search_budget: int = DEFAULT_SEARCH_BUDGET):
+        assert search_budget >= 0, "a search budget is a count, 0 for none"
+        self.search_budget = search_budget
+        # Each relation a search skipped combinations of: the smallest size skipped, and how many there were.
+        self.over_budget: dict[ir.RelationExpr, tuple[int, int]] = {}
         self.cache: dict[tuple, object] = {}
         self.evaluating: set[tuple] = set()
         # The analyses in progress about each relation, innermost last: their strata never rise.
@@ -334,6 +347,17 @@ class Arena:
     def prove(self, property: Property) -> Result[bool]:
         return evaluators[type(property)](**{field.name: getattr(property, field.name) for field in fields(property)})
 
+    def within_budget(self, relation: ir.RelationExpr, size: int, count: int) -> bool:
+        """Whether a search may try `count` combinations of `size` columns of
+        `relation`; when not, the skip is recorded. A search that skips a size
+        skips every larger one, whose combinations are more."""
+        if not self.search_budget or count <= self.search_budget:
+            return True
+        skipped = self.over_budget.get(relation)
+        if skipped is None or size < skipped[0]:
+            self.over_budget[relation] = (size, count)
+        return False
+
 
 # Deep enough for a chain of thousands of views or CTEs (`Engine.session`).
 _RECURSION_LIMIT = 100_000
@@ -341,8 +365,10 @@ _RECURSION_LIMIT = 100_000
 
 class Engine:
     @contextmanager
-    def session(self, program: ir.Program, knowledge: tuple[Property, ...] = ()) -> Generator[Arena]:
-        with self.entered(Arena(program, knowledge)) as arena:
+    def session(
+        self, program: ir.Program, knowledge: tuple[Property, ...] = (), *, search_budget: int = DEFAULT_SEARCH_BUDGET,
+    ) -> Generator[Arena]:
+        with self.entered(Arena(program, knowledge, search_budget)) as arena:
             yield arena
 
     @contextmanager
