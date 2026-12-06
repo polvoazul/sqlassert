@@ -28,7 +28,7 @@ from typing import assert_never
 
 from sqlassert.diagnostics import quoted
 from sqlassert import ir
-from sqlassert.properties import FunctionalDependency, NonNullUniqueSet, UniqueSet
+from sqlassert.properties import FunctionalDependency, NonNullUniqueSet, Property, UniqueSet
 from sqlassert.python_engine import Result, Stratum, all_of, analysis, any_of, cache, current_arena, unknown
 from sqlassert.rules.column_set import Attribute, Closure, RowIdentity
 from sqlassert.rules.equality import _constant_value, _equal_columns, _predicate_constants, _predicate_equalities, _same_set_types, _typed_arms
@@ -642,6 +642,33 @@ def _join_outputs(join: ir.Join) -> dict[ir.OutputColumn, ir.OutputColumn]:
 # Functional dependencies ---------------------------------------------------------
 
 
+@cache
+def _accepted_by_relation() -> dict[ir.RelationExpr | None, list[tuple[int, Property, tuple[Result[bool], ...]]]]:
+    """Accepted Unique Sets and Functional Dependencies by the relation all
+    their columns belong to, in acceptance order (None: no column, so any relation's)."""
+    arena = current_arena()
+    found: dict[ir.RelationExpr | None, list[tuple[int, Property, tuple[Result[bool], ...]]]] = {}
+    for position, (claim, accepted) in enumerate(arena.accepted.items()):
+        match claim:
+            case UniqueSet(columns=columns):
+                pass
+            case FunctionalDependency(determinant=determinant, dependent=dependents):
+                columns = determinant | dependents
+            case _:
+                continue  # Other Knowledge is no dependency.
+        relation = arena.program.relation_of(frozenset(columns)) if columns else None
+        if columns and relation is None:
+            continue  # Columns of several relations are no relation's dependency.
+        found.setdefault(relation, []).append((position, claim, accepted))
+    return found
+
+
+def _accepted_about(relation: ir.RelationExpr) -> list[tuple[Property, tuple[Result[bool], ...]]]:
+    """The accepted claims `_functional_dependencies` may read for `relation`, in acceptance order."""
+    index = _accepted_by_relation()
+    return [(claim, accepted) for _, claim, accepted in sorted([*index.get(relation, ()), *index.get(None, ())], key=lambda item: item[0])]
+
+
 @analysis(Stratum.FUNCTIONAL_DEPENDENCY)
 def _functional_dependencies(relation: ir.RelationExpr) -> Result[Dependencies]:
     """The dependencies `relation` introduces itself, each with its evidence."""
@@ -653,7 +680,7 @@ def _functional_dependencies(relation: ir.RelationExpr) -> Result[Dependencies]:
 
     identity = RowIdentity(relation)
     columns = set(relation.output_columns)
-    for claim, accepted in current_arena().accepted.items():
+    for claim, accepted in _accepted_about(relation):
         match claim:
             case NonNullUniqueSet():
                 pass  # Also accepted as its Unique Set, which adds the dependency once.
