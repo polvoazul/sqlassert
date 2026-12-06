@@ -441,7 +441,7 @@ def test_foreign_key_causes(label: str, select: str, expected: list):
 
 def test_exactly_one_names_the_missing_foreign_key():
     sql = USERS + "SELECT u.id FROM users u\n/**ASSERT EXACTLY ONE**/ LEFT JOIN orgs o ON o.id = u.org_id"
-    assert (4, "declare", "no-foreign-key", "users AS u: no known Foreign Key from users('org_id') to o('id') or orgs('id')") in causes(sql)
+    assert (4, "declare", "no-foreign-key", "users AS u: no known Foreign Key from users('org_id') to orgs('id')") in causes(sql)
 
 
 # ENUM and EXHAUSTIVE -----------------------------------------------------------
