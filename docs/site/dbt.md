@@ -33,4 +33,4 @@ To see what sqlassert can prove about the models you are editing, as `sqlassert 
 $ sqlassert-dbt suggest models/customers.sql models/stg_orders.sql --explain -- --target dev
 ```
 
-It compiles those models and what they read, then lists the rewrites, markers and hazards for each model at its file's lines, with what the model reads declared as `check` declares it. In an incremental model, a rewrite or marker is listed only when both `is_incremental()` branches prove it.
+It compiles those models and what they read, then lists the rewrites, markers and hazards for each model at its file's lines, with what the model reads declared as `check` declares it. In an incremental model, a rewrite or marker is listed only when both `is_incremental()` branches prove it. With `--schema-yaml`, a marker of a model's output is listed instead as the `schema.yml` tests that state it of the model's table (`not_null`, `unique`, `accepted_values`, `dbt_utils.unique_combination_of_columns`), where they do: not for an ephemeral model, nor for a key of an incremental one unless it merges (or deletes and inserts) on that `unique_key`.

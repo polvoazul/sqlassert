@@ -33,6 +33,7 @@ from sqlassert import ir
 from sqlassert_dbt.expectations import Expectation
 from sqlassert_dbt.jinja import Rendered, Unrenderable, align, has_incremental_branch, render
 from sqlassert_dbt.manifest import Column, Relation
+from sqlassert_dbt.report import SchemaTest
 from sqlassert.diagnostics import Diagnostic
 from sqlassert.discovery import DatabaseKnowledgeFetcher
 from sqlassert.edits import unified_diff
@@ -288,7 +289,8 @@ class Suggested:
     """A Rewrite, marker or Hazard `sqlassert suggest` finds in a model's
     SQL: `line` in its body, `raw_line` in its file when known; `kind` the
     rewrite, Property or concern; `text` the marker to paste or the message;
-    `diff` a Rewrite's diff against the body, its compiled SQL."""
+    `diff` a Rewrite's diff against the body, its compiled SQL; `tests` the
+    schema.yml tests stating a marker of the Root Select (`_Stated.tests`)."""
 
     suggest_type: SuggestType
     line: int
@@ -299,6 +301,7 @@ class Suggested:
     explanation: str
     trailing: bool = False
     diff: str = ""
+    tests: tuple[SchemaTest, ...] = ()
 
 
 def _compiled_diff(rewrite: Rewrite, statement: Statement) -> str | None:
@@ -404,6 +407,43 @@ class _Stated:
                 return None if (column.name.lower(), frozenset(values)) in self.enums else marker
             case _:
                 return marker
+
+    def tests(self, property: Property, order: Iterable[ir.OutputColumn]) -> tuple[SchemaTest, ...]:
+        """The schema.yml tests that state the part of `property` no test
+        states (as `untested` cuts its marker); () when no standard test can:
+        a Unique Set of several nullable columns, which
+        `dbt_utils.unique_combination_of_columns` does not prove (NULL equals
+        NULL there), or an Enumerated Domain of mixed types."""
+        def names(columns: frozenset[ir.OutputColumn]) -> list[str]:
+            return [column.name for column in order if column in columns]
+
+        def not_null(columns: frozenset[ir.OutputColumn]) -> list[SchemaTest]:
+            return [SchemaTest("not_null", (name,), "not_null") for name in names(columns) if name.lower() not in self.non_null]
+
+        match property:
+            case NonNullColumns(columns=columns):
+                return tuple(not_null(columns))
+            case UniqueSet(columns=columns):
+                strict = isinstance(property, NonNullUniqueSet)
+                found = not_null(columns) if strict else []
+                if _names(columns) in self.unique:
+                    return tuple(found)
+                members = names(columns)
+                if len(members) == 1:
+                    return (SchemaTest("unique", tuple(members), "unique"), *found)
+                if not strict:
+                    return ()
+                combination = f"dbt_utils.unique_combination_of_columns: {{combination_of_columns: [{', '.join(members)}]}}"
+                return (SchemaTest("key", tuple(members), combination), *found)
+            case EnumeratedDomain(column=column, values=values):
+                if (column.name.lower(), frozenset(values)) in self.enums or len({value.type for value in values}) != 1:
+                    return ()
+                ordered = sorted(values, key=lambda value: value.text)
+                strings = all(value.type == "string" for value in ordered)
+                listed = ", ".join(value.sql() if value.type == "string" else value.text for value in ordered)
+                return (SchemaTest("enum", (column.name,), f"accepted_values: {{values: [{listed}]{'' if strings else ', quote: false'}}}"),)
+            case _:
+                return ()
 
 
 def _names(columns: Iterable[ir.OutputColumn]) -> frozenset[str]:
@@ -807,13 +847,14 @@ class Builder:
             found = []
             for item in (*report.rewrites, *report.suggestions, *report.hazards):
                 site = item.site
-                cut = False
+                cut, tests = False, ()
                 if isinstance(item, Suggestion) and site.label.lower() == root:
                     relation = relations[site]
                     order = () if isinstance(relation, ir.SimpleCase) else relation.output_columns
                     marker = stated.untested(item.property, item.marker, order, self.dialect)
                     if marker is None:
                         continue
+                    tests = stated.tests(item.property, order)
                     item, cut = replace(item, marker=marker), marker != item.marker
                 offset = site.offset - statement.first_offset
                 line = statement.local(site.line)
@@ -840,7 +881,7 @@ class Builder:
                 found.append(Suggested(
                     item.suggest_type, line, _site_line(body, line, anchor, site.trailing),
                     "Root Select" if site.label.lower() == root else site.label, kind, text, item.evidence.explain(), site.trailing,
-                    diff,
+                    diff, tests,
                 ))
             results.append(SuggestResult(
                 tuple(found),

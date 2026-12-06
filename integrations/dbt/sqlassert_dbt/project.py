@@ -28,7 +28,7 @@ from sqlassert_dbt.program import (
     QUERY_MATERIALIZATIONS, Body, BranchResult, Builder, Suggested, SuggestResult, _canonical, raw_line_of,
 )
 from sqlassert_dbt.report import (
-    DbtReport, Location, MarkerOutcome, ModelSuggestion, Problem, Status, SuggestReport, TestOutcome,
+    DbtReport, Location, MarkerOutcome, ModelSuggestion, Problem, Status, SchemaTest, SuggestReport, TestOutcome,
 )
 from sqlassert.dialects import MODELLED_DIALECTS
 from sqlassert.discovery import DatabaseKnowledgeFetcher
@@ -341,35 +341,10 @@ class _Analysis:
         explanation = found[0].explanation
         if not complete:
             return self._outcome(e, relation, Status.NOT_PROVED, unrendered or "a branch was not analyzed", explanation)
-        reason = self._materialization_gap(e, relation)
+        reason = _materialization_gap(e.asserted, e.columns, relation)
         if reason is not None:
             return self._outcome(e, relation, Status.NOT_PROVED, reason, explanation)
         return self._outcome(e, relation, Status.PROVED, "", explanation)
-
-    def _materialization_gap(self, e: Expectation, relation: Relation) -> str | None:
-        """Why a Property of the model's query is not one of its relation, or None."""
-        if relation.materialized in QUERY_MATERIALIZATIONS | {"ephemeral"}:
-            return None
-        if relation.materialized != "incremental":
-            return f"a {relation.materialized} materialization's rows are not known to be its query's"
-        match e.asserted:
-            case "not_null" | "enum":
-                return None  # Every row of the table came from one batch.
-            case "unique" | "key":
-                if relation.incremental_predicates:
-                    return (
-                        "its incremental_predicates can keep an earlier row out of the match on its unique_key, "
-                        "so a key of every batch is not one of the table"
-                    )
-                key = {column.lower() for column in relation.unique_key}
-                if relation.incremental_strategy in _REPLACING_STRATEGIES and key == {column.lower() for column in e.columns}:
-                    return None
-                return (
-                    "an incremental table keeps rows of earlier runs, so a key of every batch is a key of the table only "
-                    "under a merge or delete+insert strategy on that unique_key"
-                )
-            case _:
-                return "an incremental table keeps rows of earlier runs, whose references may since have gone"
 
     def _markers(self, relation: Relation, results: list[tuple[Body, BranchResult]], unrendered: str | None) -> list[MarkerOutcome]:
         grouped: dict[tuple, list] = {}
@@ -524,9 +499,48 @@ def _combined(relation: Relation, results: list[SuggestResult], *, complete: boo
             Location(relation.original_file_path, raw_line) if raw_line is not None
             else Location(relation.compiled_path or relation.original_file_path, item.line),
             item.suggest_type.value, item.label, item.kind, item.text, item.explanation, item.diff,
+            *_schema_tests(relation, item.tests),
         )
         for item, raw_line in placed
     ]
+
+
+def _schema_tests(relation: Relation, tests: tuple[SchemaTest, ...]) -> tuple[tuple[SchemaTest, ...], str | None]:
+    """`tests`, and the model's schema.yml, when each holds of the table dbt
+    builds; else none: the marker alone states it."""
+    if not tests or relation.materialized == "ephemeral":
+        return (), None
+    if any(_materialization_gap(test.kind, test.columns, relation) is not None for test in tests):
+        return (), None
+    return tests, relation.patch_path
+
+
+def _materialization_gap(asserted: str | None, columns: tuple[str, ...], relation: Relation) -> str | None:
+    """Why a Property of the model's query (`asserted` of `columns`, as an
+    Expectation names it) is not one of its relation, or None."""
+    if relation.materialized in QUERY_MATERIALIZATIONS | {"ephemeral"}:
+        return None
+    if relation.materialized != "incremental":
+        return f"a {relation.materialized} materialization's rows are not known to be its query's"
+    match asserted:
+        case "not_null" | "enum":
+            return None  # Every row of the table came from one batch.
+        case "unique" | "key":
+            if relation.incremental_predicates:
+                return (
+                    "its incremental_predicates can keep an earlier row out of the match on its unique_key, "
+                    "so a key of every batch is not one of the table"
+                )
+            key = {column.lower() for column in relation.unique_key}
+            if relation.incremental_strategy in _REPLACING_STRATEGIES and key == {column.lower() for column in columns}:
+                return None
+            return (
+                "an incremental table keeps rows of earlier runs, so a key of every batch is a key of the table only "
+                "under a merge or delete+insert strategy on that unique_key"
+            )
+        case _:
+            return "an incremental table keeps rows of earlier runs, whose references may since have gone"
+
 
 
 _BLOCK_END = re.compile(r"\s*\{%-?\s*end\w*\s*-?%\}\s*")

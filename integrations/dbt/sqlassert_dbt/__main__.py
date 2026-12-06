@@ -107,6 +107,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     suggest.add_argument("--explain", action="store_true", help="print each suggestion's evidence")
     suggest.add_argument(
+        "--schema-yaml", action="store_true",
+        help="list a marker of a model's output as the schema.yml tests that state it of the model's table, where they do",
+    )
+    suggest.add_argument(
         "--trust-upstream-tests", action="store_true",
         help="take the passing tests of what each model reads as facts about it: true when they run first, as in `dbt build`",
     )
@@ -237,7 +241,7 @@ def _report_suggestions(
 
     def shown(part: SuggestReport) -> None:
         part = shortcut.report(part) if shortcut is not None else part
-        print(format_suggestion_blocks(part, explain=arguments.explain, limit=limit), end="", flush=True)
+        print(format_suggestion_blocks(part, explain=arguments.explain, limit=limit, schema_yaml=arguments.schema_yaml), end="", flush=True)
 
     try:
         with _fetcher(arguments, project, dbt_arguments or []) as fetcher:
@@ -250,7 +254,7 @@ def _report_suggestions(
     except (ProjectError, ConnectError) as error:
         print(f"sqlassert-dbt: {error}", file=sys.stderr)
         return EXIT_USAGE
-    sys.stdout.write(format_suggestion_summary(report, limit))
+    sys.stdout.write(format_suggestion_summary(report, limit, schema_yaml=arguments.schema_yaml))
     return EXIT_FINDINGS if report.failed else EXIT_OK
 
 

@@ -130,6 +130,30 @@ compiles there instead, keeping dbt's partial-parse cache; a `--target-path`
 or `--log-path` after `--` is kept). Each model's suggestions print as soon as
 it is analyzed.
 
+`--schema-yaml` lists a marker of a model's output as the `schema.yml` tests
+that state it of the model's table instead, ready to paste:
+
+```bash
+$ sqlassert-dbt suggest models/stg_orders.sql --trust-upstream-tests --schema-yaml
+stg_orders:
+  add to models/schema.yml:
+    models:
+      - name: stg_orders
+        columns:
+          - name: order_id
+            data_tests:
+              - not_null
+          - name: status
+            data_tests:
+              - not_null
+```
+
+A marker no standard test states stays a marker: a Unique Set of several
+nullable columns (`dbt_utils.unique_combination_of_columns` counts NULL equal
+to NULL), anything of an ephemeral model, which has no table, and a key of an
+incremental model unless it merges (or deletes and inserts) on that
+`unique_key`, since the table keeps rows of earlier runs.
+
 ## Markers in models
 
 You can also write sqlassert markers straight into a model, and they are checked
