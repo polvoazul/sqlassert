@@ -372,10 +372,12 @@ class Engine:
         program = arena.program
         with self.entered(arena):
             assertions = []
+            found = list(warnings)
             always_null: set[ir.OutputColumn] = set()
+            duplicated = any(diagnostic.code == DUPLICATE_DECLARATION for diagnostic in diagnostics)
             for index, assertion in enumerate(program.assertions, 1):
                 evidence = arena.prove(assertion.property)
-                if any(diagnostic.code == DUPLICATE_DECLARATION for diagnostic in diagnostics):
+                if duplicated:
                     evidence = evidence & unknown("Duplicate declarations prevent accepting a proof", assertion)
                 unsupported = None if evidence.value else _unsupported_reached(program, assertion.property)
                 assertions.append(AssertionReport(
@@ -389,16 +391,16 @@ class Engine:
                     for column in always_null_columns(assertion.property):
                         if column not in always_null:
                             always_null.add(column)
-                            warnings = (*warnings, Diagnostic(
+                            found.append(Diagnostic(
                                 ALWAYS_NULL_COLUMN, f"{quoted(column.name)} is always NULL, so this {kind} holds trivially: no non-null value of it is possible",
                                 assertion.origin,
                             ))
                 if unsupported is not None:
-                    warnings = (*warnings, Diagnostic(
+                    found.append(Diagnostic(
                         UNSUPPORTED_CONSTRUCT, f"{unsupported} is not supported by sqlassert yet, which may be why this assertion is UNKNOWN",
                         assertion.origin,
                     ))
-            return Report(tuple(assertions), tuple(diagnostics), tuple(warnings))
+            return Report(tuple(assertions), tuple(diagnostics), tuple(found))
 
 
 def _explanation(property: Property) -> Step | None:
@@ -414,7 +416,7 @@ def _unsupported_reached(program: ir.Program, property: Property) -> str | None:
     compute them, and from their relations through those relations' inputs.
     Sibling columns are not followed, so a window function beside an
     asserted column is not blamed for it."""
-    unsupported = {id(node): construct for node, construct in program.unsupported}
+    unsupported = program.unsupported_constructs
     if not unsupported:
         return None
     seen: set[int] = set()

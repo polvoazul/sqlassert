@@ -20,6 +20,7 @@ A table function or UNNEST that reads the left input is evaluated once per
 left row, so none of its rows is repeated (`Join.lateral`, `one_to_many_join`).
 """
 
+from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Literal
@@ -254,7 +255,7 @@ def _cascade(join: ir.Join, sides: tuple[Side, ...] = ("left", "right")) -> tupl
     """Whether a join below an input of `join` has no proved Join Cardinality
     (a semi or anti join has none to prove), and the unsupported construct
     nearest each input, in one walk of the two trees."""
-    unsupported = {id(node): construct for node, construct in current_arena().program.unsupported}
+    unsupported = current_arena().program.unsupported_constructs
     unproved = False
     constructs = []
     for relation in (join.left if side == "left" else join.right for side in sides):
@@ -269,9 +270,9 @@ def _cascade(join: ir.Join, sides: tuple[Side, ...] = ("left", "right")) -> tupl
 
 def _tree(relation: ir.RelationExpr) -> Iterator[ir.RelationExpr]:
     """`relation` and every relation it reads, nearest first, each once."""
-    pending, seen = [relation], set()
+    pending, seen = deque([relation]), set()
     while pending:
-        node = pending.pop(0)
+        node = pending.popleft()
         if id(node) in seen:
             continue
         seen.add(id(node))
@@ -287,7 +288,7 @@ def _reachable() -> frozenset[ir.Node]:
 def _unsupported_under(relation: ir.RelationExpr) -> str | None:
     """The construct sqlassert does not support nearest to `relation`: its
     own, else the first found reading down through its inputs."""
-    unsupported = {id(node): construct for node, construct in current_arena().program.unsupported}
+    unsupported = current_arena().program.unsupported_constructs
     return next((unsupported[id(node)] for node in _tree(relation) if id(node) in unsupported), None) if unsupported else None
 
 

@@ -1055,6 +1055,11 @@ class Program:
     def _relations(self) -> tuple[RelationExpr, ...]:
         return tuple(node for node in self.nodes() if isinstance(node, RelationExpr))
 
+    @cached_property
+    def unsupported_constructs(self) -> dict[int, str]:
+        """`unsupported` by each node's id."""
+        return {id(node): construct for node, construct in self.unsupported}
+
     def relation_of(self, columns: frozenset[OutputColumn]) -> RelationExpr | None:
         """The parent relation shared by every column, or None when they span several or none."""
         if columns in self._relations_of:
