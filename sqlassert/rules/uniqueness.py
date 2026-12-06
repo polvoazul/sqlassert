@@ -1041,44 +1041,64 @@ def minimal_keys(relation: ir.RelationExpr, max_size: int = 3) -> list[tuple[ir.
 
     Every one of up to `max_size` columns, smallest first; when none is that
     small, one minimal set found by shrinking all the columns.
+
+    The search leans on closure being monotone: a subset of a set that is not
+    unique is not unique either, so every Unique Set within columns `within`
+    holds each column the others of `within` cannot do without.
     """
     columns = relation.output_columns
 
     def unique(members: tuple[ir.OutputColumn, ...]) -> bool:
         return RowIdentity(relation) in _closure(relation, frozenset(members), frozenset(members)).value.columns
 
+    def required(within: tuple[ir.OutputColumn, ...]) -> tuple[ir.OutputColumn, ...]:
+        """The columns of `within` in every Unique Set within it: a set
+        lacking one is a subset of the others, which are not unique."""
+        return tuple(column for column in within if not unique(tuple(other for other in within if other is not column)))
+
     if not columns or not unique(columns):
         return []
     keys: list[tuple[ir.OutputColumn, ...]] = [(column,) for column in columns if max_size >= 1 and unique((column,))]
-    candidates = columns
-    required: tuple[ir.OutputColumn, ...] = ()
-    if max_size > 1 and keys:
-        singletons = {key[0] for key in keys}
-        candidates = tuple(column for column in columns if column not in singletons)
-        # A larger minimal key must avoid every singleton key. If their complement
-        # cannot determine the row, neither can any subset of it.
-        if len(candidates) < 2 or not unique(candidates):
-            return keys
-    elif max_size > 1:
-        # Every Unique Set holds each column the others cannot do without: a set
-        # lacking it is a subset of those others, so not unique either. When
-        # those columns alone are unique, they are the only minimal Unique Set.
-        required = tuple(column for column in columns if not unique(tuple(other for other in columns if other is not column)))
-        if required and unique(required):
-            return [required]
-        candidates = tuple(column for column in columns if column not in required)
+    # A larger minimal key avoids every singleton key. If the other columns
+    # cannot determine the row, neither can any subset of them.
+    within = tuple(column for column in columns if (column,) not in keys)
+    if max_size <= 1 or (keys and (len(within) < 2 or not unique(within))):
+        return keys or _shrunk(columns, (), unique)
+    needed = required(within)
+    if not keys and needed and unique(needed):
+        return [needed]  # Every Unique Set holds them: the only minimal one.
+    everywhere = needed if not keys else ()
     position = {column: index for index, column in enumerate(columns)}
-    for size in range(max(2, len(required) + 1), min(max_size, len(required) + len(candidates)) + 1):
+    for size in range(2, max_size + 1):
         found = []
-        for extra in combinations(candidates, size - len(required)):
-            members = tuple(sorted((*required, *extra), key=position.__getitem__))
-            if not any(set(key) <= set(members) for key in keys) and unique(members):
-                found.append(members)
+        if len(needed) <= size:
+            optional = tuple(column for column in within if column not in needed)
+            for extra in combinations(optional, size - len(needed)):
+                members = tuple(sorted((*needed, *extra), key=position.__getitem__))
+                if not any(set(key) <= set(members) for key in keys) and unique(members):
+                    found.append(members)
         keys.extend(sorted(found, key=lambda members: [position[column] for column in members]))
-    if keys:
-        return keys
+        # A larger key holding every needed column avoids each column that
+        # completes them to a key found here.
+        excluded = {column for key in found if len(key) == len(needed) + 1 for column in key if column not in needed}
+        if excluded and size < max_size:
+            within = tuple(column for column in within if column not in excluded)
+            if not unique(within):
+                break
+            needed = required(within)
+    return keys or _shrunk(columns, everywhere, unique)
+
+
+def _shrunk(
+    columns: tuple[ir.OutputColumn, ...], required: tuple[ir.OutputColumn, ...], unique: Callable[[tuple[ir.OutputColumn, ...]], bool]
+) -> list[tuple[ir.OutputColumn, ...]]:
+    """One minimal Unique Set: `columns`, each dropped in turn while the rest
+    stay unique. A `required` column stays without asking: dropping it leaves
+    a subset of the others, which are not unique."""
     members = columns
     for column in columns:
+        if column in required:
+            continue
         rest = tuple(other for other in members if other is not column)
         if rest and unique(rest):
             members = rest
