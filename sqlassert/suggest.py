@@ -17,7 +17,7 @@ callers that judge candidates by other means.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -181,16 +181,23 @@ class Suggester:
         self.reachable = set(self.program.nodes())
         self._session: AbstractContextManager[Arena] | None = None
         self._arena: Arena | None = None
-        self._rewrites: list[Rewrite] = []
-        self._hazards: list[Hazard] = []
+        self._relations = dict(self.program.attachment_sites)
+        # The Rewrites and Hazards, numbered in the order found, and by site.
+        self._found: list[tuple[int, Rewrite | Hazard]] = []
+        self._found_at: dict[AttachmentSite, list[tuple[int, Rewrite | Hazard]]] = {}
 
     def __enter__(self) -> Suggester:
         self._session = Engine().session(self.program, self.conversion.knowledge, search_budget=self.search_budget)
         self._arena = self._session.__enter__()
         try:
             if not self.blocked:
-                self._rewrites = rewrites(self.ast, self.conversion, self._arena, self.dialect, wanted=self.sites)
-                self._hazards = hazards(self.conversion, self._arena, wanted=self.sites)
+                found = (
+                    *rewrites(self.ast, self.conversion, self._arena, self.dialect, wanted=self.sites),
+                    *hazards(self.conversion, self._arena, wanted=self.sites),
+                )
+                self._found = list(enumerate(found))
+                for numbered in self._found:
+                    self._found_at.setdefault(numbered[1].site, []).append(numbered)
         except BaseException as error:
             self.__exit__(type(error), error, error.__traceback__)
             raise
@@ -201,18 +208,20 @@ class Suggester:
         self._session.__exit__(*exc)  # ty: ignore[invalid-argument-type]
         self._arena = None
 
-    def suggest(self, sites: Callable[[AttachmentSite], bool] | None = None, *, markers: bool = True) -> SuggestionReport:
-        """What is found at the sites both `sites` and the Suggester's accept;
-        without `markers`, its Rewrites and Hazards only."""
+    def suggest(self, sites: Collection[AttachmentSite] | None = None, *, markers: bool = True) -> SuggestionReport:
+        """What is found at `sites` (all by default) that the Suggester's
+        `sites` accepts; without `markers`, its Rewrites and Hazards only.
+        A caller asking about one part at a time passes that part's sites:
+        each call costs what its sites do, not what the Program's do."""
         arena = self._arena
         assert arena is not None, "use the Suggester as a context manager"
-        wanted = sites or (lambda site: True)
         if self.blocked:
             return SuggestionReport(self.sql, (), self.diagnostics, warnings=self.conversion.warnings)
+        asked = self.program.attachment_sites if sites is None else [(site, self._relations[site]) for site in sites]
         suggestions: list[Suggestion] = []
         dialect, reachable = self.dialect, self.reachable
-        for site, relation in self.program.attachment_sites:
-            if not (markers and self.sites(site) and wanted(site)):
+        for site, relation in asked if markers else ():
+            if not self.sites(site):
                 continue
             match relation:
                 case ir.Join() if not site.trailing and relation not in self.marked_joins and relation in reachable:
@@ -239,9 +248,12 @@ class Suggester:
                 key=lambda suggestion: suggestion.site.offset,
             )
         )
+        found = self._found if sites is None else sorted(
+            (found for site in sites for found in self._found_at.get(site, ())), key=lambda found: found[0],
+        )
         return SuggestionReport(
-            self.sql, kept, self.diagnostics, tuple(item for item in self._rewrites if wanted(item.site)),
-            (*self.conversion.warnings, *_budget_warnings(arena)), tuple(item for item in self._hazards if wanted(item.site)),
+            self.sql, kept, self.diagnostics, tuple(item for _, item in found if isinstance(item, Rewrite)),
+            (*self.conversion.warnings, *_budget_warnings(arena)), tuple(item for _, item in found if isinstance(item, Hazard)),
         )
 
 

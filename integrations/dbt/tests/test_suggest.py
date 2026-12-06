@@ -147,6 +147,64 @@ def test_a_key_of_an_incremental_model_is_a_schema_test_only_under_a_merge_on_it
     assert bool(schema_tests(report, "active_customers")) is as_tests
 
 
+def test_a_select_aliased_as_its_model_is_not_the_models_output(compiled, tmp_path):
+    project = tmp_path / "project"
+    shutil.copytree(compiled, project)
+    path = project / "target" / "manifest.json"
+    manifest = json.loads(path.read_text())
+    node = next(node for node in manifest["nodes"].values() if node["name"] == "active_customers")
+    node["raw_code"] = node["compiled_code"] = "select null as actual from (select 1 as internal_only) as active_customers"
+    path.write_text(json.dumps(manifest))
+    report = suggest_models(project, ["models/active_customers.sql"], trust_upstream_tests=True)
+    # internal_only is no column of the model: no schema test names it.
+    assert schema_tests(report, "active_customers") == [("actual", "unique")]
+    assert ("subquery active_customers", "/**ASSERT NOT NULL UNIQUE(internal_only)**/") in [
+        row[1:] for row in rows(report, "active_customers")
+    ]
+
+
+def test_a_schema_fragment_reads_back_as_the_tests_it_lists():
+    import yaml
+
+    from sqlassert import ir
+    from sqlassert.ir.convert import IrParser
+    from sqlassert.properties import NonNullUniqueSet
+    from sqlassert.sql_parse import SqlParser
+    from sqlassert_dbt.program import _Stated
+    from sqlassert_dbt.report import SuggestReport, format_suggestion_summary
+
+    sql = 'create view m as select 1 as "a: b", 2 as "x,y", 3 as "null"'
+    (view,) = IrParser("duckdb").parse(SqlParser("duckdb").parse(sql)).program.named_relations
+    order = view.output_columns
+    ab, xy, null = order
+    stated = _Stated.of(())
+    # Two keys sharing "a: b": its not_null once.
+    items = tuple(
+        ModelSuggestion(
+            "m", Location("models/m.sql", 1), "marker", "Root Select", "Non-Null Unique Set", "/**ASSERT ...**/",
+            schema_tests=stated.tests(NonNullUniqueSet(columns=frozenset(key)), order),
+        )
+        for key in ((ab, xy), (ab, null))
+    )
+    report = SuggestReport("duckdb", ("m",), items)
+    out = format_suggestion_blocks(report, schema_yaml=True)
+    fragment = out.split("(none describes the model yet):\n", 1)[1].split("\n\n", 1)[0]
+    combination = "dbt_utils.unique_combination_of_columns"
+    assert yaml.safe_load(fragment) == {"models": [{
+        "name": "m",
+        "data_tests": [
+            {combination: {"combination_of_columns": ["a: b", "x,y"], "quote_columns": True}},
+            {combination: {"combination_of_columns": ["a: b", "null"], "quote_columns": True}},
+        ],
+        "columns": [
+            {"name": "a: b", "quote": True, "data_tests": ["not_null"]},
+            {"name": "x,y", "quote": True, "data_tests": ["not_null"]},
+            {"name": "null", "data_tests": ["not_null"]},
+        ],
+    }]}
+    assert "5 schema.yml tests" in format_suggestion_summary(report, schema_yaml=True)
+
+
 def test_a_file_that_is_no_model_is_a_project_error(compiled):
     with pytest.raises(ProjectError, match="models/schema.yml is not a model"):
         suggest_models(compiled, ["models/schema.yml"])

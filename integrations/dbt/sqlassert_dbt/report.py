@@ -7,9 +7,13 @@ severity.
 
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal
+
+import yaml
 
 from sqlassert.check import EXIT_FINDINGS, EXIT_OK
 from sqlassert.reporting import Outcome
@@ -98,7 +102,8 @@ class DbtReport:
 class SchemaTest:
     """A schema.yml data test: `entry` under its column, or under the model
     for a test of several columns. `kind` is the Property it states, as
-    Expectations name them ("unique", "key", "not_null", "enum")."""
+    Expectations name them ("unique", "key", "not_null", "enum"); `entry` is
+    YAML (`schema_entry`)."""
 
     kind: str
     columns: tuple[str, ...]
@@ -107,6 +112,25 @@ class SchemaTest:
     @property
     def column(self) -> str | None:
         return self.columns[0] if len(self.columns) == 1 else None
+
+
+def schema_entry(test: str | dict[str, object]) -> str:
+    """A data test as one schema.yml list item's YAML: its name, or its name
+    and arguments, each written so it reads back as given (`a: b`, `null`)."""
+    if isinstance(test, str):
+        return _yaml(test)
+    ((name, arguments),) = test.items()
+    return f"{_yaml(name)}: {_yaml(arguments)}"
+
+
+def needs_quoting(name: str) -> bool:
+    """Whether dbt must quote column `name` in a test's SQL: it is no plain identifier."""
+    return re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None
+
+
+def _yaml(value: object) -> str:
+    """`value` as flow YAML on one line."""
+    return yaml.safe_dump(value, default_flow_style=True, sort_keys=False, width=math.inf).removesuffix("\n...\n").strip()
 
 
 @dataclass(frozen=True)
@@ -230,12 +254,11 @@ def _schema_fragment(model: str, items: list[ModelSuggestion], explain: bool) ->
     where = next((item.schema_file for item in items if item.schema_file), None)
     model_tests: list[tuple[SchemaTest, str]] = []
     column_tests: dict[str, list[tuple[SchemaTest, str]]] = {}
-    for item in items:
-        for test in item.schema_tests:
-            if test.column is None:
-                model_tests.append((test, item.explanation))
-            else:
-                column_tests.setdefault(test.column, []).append((test, item.explanation))
+    for test, explanation in _distinct_tests(items).items():
+        if test.column is None:
+            model_tests.append((test, explanation))
+        else:
+            column_tests.setdefault(test.column, []).append((test, explanation))
 
     def entries(tests: list[tuple[SchemaTest, str]], indent: str) -> list[str]:
         found = []
@@ -246,20 +269,37 @@ def _schema_fragment(model: str, items: list[ModelSuggestion], explain: bool) ->
         return found
 
     header = f"  add to {where}:" if where else "  add to a schema.yml (none describes the model yet):"
-    lines = [header, "    models:", f"      - name: {model}"]
+    lines = [header, "    models:", f"      - name: {_yaml(model)}"]
     if model_tests:
         lines += ["        data_tests:", *entries(model_tests, "          ")]
     if column_tests:
         lines.append("        columns:")
         for column, tests in column_tests.items():
-            lines += [f"          - name: {column}", "            data_tests:", *entries(tests, "              ")]
+            lines.append(f"          - name: {_yaml(column)}")
+            if needs_quoting(column):
+                lines.append("            quote: true")
+            lines += ["            data_tests:", *entries(tests, "              ")]
     return lines
+
+
+def _distinct_tests(items: list[ModelSuggestion]) -> dict[SchemaTest, str]:
+    """The tests of `items`, each once (two keys sharing a column each need
+    its not_null; dbt rejects a test declared twice), with the explanation
+    of the first item stating it."""
+    found: dict[SchemaTest, str] = {}
+    for item in items:
+        for test in item.schema_tests:
+            found.setdefault(test, item.explanation)
+    return found
 
 
 def format_suggestion_summary(report: SuggestReport, limit: WarningLimit | None = None, *, schema_yaml: bool = False) -> str:
     listed = [item for item in report.suggestions if not _as_yaml(item, schema_yaml)]
     counts = {kind: sum(item.suggest_type == kind.value for item in listed) for kind in SuggestType}
-    tests = sum(len(item.schema_tests) for item in report.suggestions if _as_yaml(item, schema_yaml))
+    tests = sum(
+        len(_distinct_tests([item for item in report.suggestions if item.model == model and _as_yaml(item, schema_yaml)]))
+        for model in report.models
+    )
     return (
         f"{counts[SuggestType.REWRITE]} rewrites, {counts[SuggestType.REWRITE_WITH_CAVEAT]} rewrites with caveat, "
         f"{counts[SuggestType.MARKER]} markers, {f'{tests} schema.yml tests, ' if schema_yaml else ''}"

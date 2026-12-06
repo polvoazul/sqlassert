@@ -88,4 +88,4 @@ missing (often one a connection would supply) and is treated as unknown.
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `search-budget-exceeded` (warning) | A Select has so many columns that its Unique Sets of some size have more combinations than the search budget (default 20,000), so `suggest` did not search them: a key that wide is neither suggested nor used to rule out a hazard. A smaller key, or one found by shrinking all the columns, still is. | Nothing, or pass `--search-budget 0` (or a larger budget) to search them all. |
+| `search-budget-exceeded` (warning) | A Select has so many columns that its Unique Sets of some size have more combinations than the search budget (default 20,000), so `suggest` did not search them all: a key that wide may be missing from the suggestions and from the keys that rule out a hazard. A smaller key, or one found by shrinking all the columns, is still found. | Nothing, or pass `--search-budget 0` (or a larger budget) to search them all. |
