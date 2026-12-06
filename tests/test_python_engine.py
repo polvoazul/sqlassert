@@ -258,3 +258,37 @@ def test_default_entry_point_returns_python_proof_evidence():
     assert evidence.value
     assert "Accepted UniqueSet" in evidence.explain()
 
+
+
+def test_a_report_copies_as_a_dataclass():
+    import dataclasses
+
+    copied = dataclasses.asdict(analyze("SELECT 1 AS a /**ASSERT NOT NULL(a)**/"))
+
+    assert copied["assertions"][0]["outcome"].name == "PROVED"
+
+
+def test_a_kept_report_does_not_keep_its_parser_alive():
+    import gc
+    import weakref
+
+    parser = IrParser("duckdb")
+    conversion = parser.parse(SqlParser("duckdb").parse("SELECT u.id FROM users AS u /**ASSERT UNIQUE(id)**/"))
+    report = Engine().run(conversion.program, conversion.knowledge, (), conversion.warnings)
+    kept = weakref.ref(parser)
+    del parser, conversion
+    gc.collect()
+
+    assert report.warnings and kept() is None
+    assert all(warning.origin is None or warning.origin.detail for warning in report.warnings)
+
+
+def test_an_analysis_leaves_the_hosts_frozen_heap_alone():
+    import gc
+
+    gc.freeze()
+    try:
+        analyze("SELECT 1 AS a /**ASSERT NOT NULL(a)**/")
+        assert gc.get_freeze_count() > 0  # an object frozen can be freed, but none unfrozen
+    finally:
+        gc.unfreeze()

@@ -257,9 +257,14 @@ class IrParser(_Schema, _Scopes, _Queries, _Sources, _ValueTypes, _Joins, _Selec
         return _placed(self._origin(node), node)
 
     def _written(self, node: Expr) -> Callable[[], str]:
-        """What writes out `node`'s SQL, for an IR node's description: only a report reads one."""
-        return lambda: node.sql(dialect=self.dialect)
+        """What writes out `node`'s SQL, for an IR node's description: only a report reads one.
+
+        Every renderer captures the dialect, never the parser: a kept report
+        must not keep the parser's symbols and indexes alive."""
+        dialect = self.dialect
+        return lambda: node.sql(dialect=dialect)
 
     def _origin(self, node: Expr, line: int | None = None) -> Origin:
         # A star's expansion names a merged USING column by a qualifier no SQL can write (`_merge_using`).
-        return Origin(SQL, lambda: written_sql(node, self.dialect).replace(_USING_QUALIFIER, "using"), line)
+        dialect = self.dialect
+        return Origin(SQL, lambda: written_sql(node, dialect).replace(_USING_QUALIFIER, "using"), line)

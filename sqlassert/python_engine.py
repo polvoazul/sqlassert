@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gc
 import sys
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -11,14 +10,22 @@ from dataclasses import dataclass, fields
 from enum import IntEnum
 from functools import wraps
 from inspect import Parameter, signature
-from types import MappingProxyType
 
 from sqlassert import ir
 from sqlassert.diagnostics import ALWAYS_NULL_COLUMN, DUPLICATE_DECLARATION, UNSUPPORTED_CONSTRUCT, Diagnostic, quoted
 from sqlassert.properties import Property
 from sqlassert.reporting import ASSERTED_KINDS, AssertionReport, Outcome, Report, Step
 
-_NO_MEMBERS: Mapping = MappingProxyType({})
+class _NoMembers(dict):
+    """The empty `members` every Result without members shares. Typed
+    `Mapping`, so nothing adds to it; a dict, so `dataclasses.asdict` copies a
+    Report as it copies any dict (a mappingproxy cannot be copied)."""
+
+    __slots__ = ()
+    __hash__ = object.__hash__  # a dataclass field default must be hashable
+
+
+_NO_MEMBERS: Mapping = _NoMembers()
 
 
 @dataclass(eq=False, slots=True)
@@ -386,15 +393,9 @@ class Engine:
         # and guards the C recursion separately, so a high limit is safe.
         limit = sys.getrecursionlimit()
         sys.setrecursionlimit(max(limit, _RECURSION_LIMIT))
-        # The Program and what the Arena already holds live as long as the
-        # session: the cycle collector need not scan them again on every full
-        # collection (a large dbt project's Arena holds tens of millions of
-        # objects, and those scans took a third of its analysis).
-        gc.freeze()
         try:
             yield arena
         finally:
-            gc.unfreeze()
             sys.setrecursionlimit(limit)
             _active.reset(token)
 
