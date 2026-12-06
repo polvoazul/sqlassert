@@ -24,7 +24,7 @@ from typing import assert_never
 from sqlassert.diagnostics import quoted, quoted_all
 from sqlassert import ir
 from sqlassert.properties import ForeignKey, ReferentialCoverage
-from sqlassert.python_engine import Result, Stratum, analysis, any_of, current_arena, unknown
+from sqlassert.python_engine import Result, Stratum, analysis, any_of, cache, current_arena, unknown
 from sqlassert.rules.equality import _equal_columns
 from sqlassert.rules.uniqueness import unique_set
 from sqlassert.rules.value_typing import exact_comparison
@@ -49,10 +49,7 @@ def referential_coverage(columns: _Columns, referenced_columns: _Columns) -> Res
     for target, widened in targets:
         # Pairs, not lists, are the relationship: (a, b) → (x, y) is (b, a) → (y, x).
         pairs = set(zip(columns, target))
-        known = [
-            any_of(current_arena().accepted_evidence(coverage)) for coverage in _known()
-            if set(zip(coverage.columns, coverage.referenced_columns)) == pairs
-        ]
+        known = [any_of(current_arena().accepted_evidence(coverage)) for coverage in _known_by_pairs().get(frozenset(pairs), ())]
         if known:
             return Result(True, f"Known coverage onto {_describe(target)}", columns, [*widened, *known])
         if all(column is referenced for column, referenced in pairs):
@@ -301,8 +298,18 @@ def _pairing(columns: _Columns, referenced_columns: _Columns) -> Result[bool]:
     return Result(True, "Columns pair by position", (*columns, *referenced_columns))
 
 
-def _known() -> list[ReferentialCoverage]:
-    return [coverage for coverage in current_arena().knowledge if isinstance(coverage, ReferentialCoverage)]
+@cache
+def _known() -> tuple[ReferentialCoverage, ...]:
+    return tuple(coverage for coverage in current_arena().knowledge if isinstance(coverage, ReferentialCoverage))
+
+
+@cache
+def _known_by_pairs() -> dict[frozenset[tuple[ir.OutputColumn, ir.OutputColumn]], list[ReferentialCoverage]]:
+    """The Knowledge of coverage, by the column pairs it covers."""
+    found: dict[frozenset[tuple[ir.OutputColumn, ir.OutputColumn]], list[ReferentialCoverage]] = {}
+    for coverage in _known():
+        found.setdefault(frozenset(zip(coverage.columns, coverage.referenced_columns)), []).append(coverage)
+    return found
 
 
 def _names(columns: _Columns) -> str:
