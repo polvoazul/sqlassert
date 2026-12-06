@@ -33,7 +33,13 @@ def may_be_renamed(repeated: Iterable[str], name: str) -> bool:
     """Whether `name` is of the form `<repeated>_<digits>...`: one an engine may
     give a repeat of `repeated` (`k_1`, `k_2`, or `k_1_1` when `k_1` was taken;
     SQLite's is `k:1`)."""
-    return _RENAMED_SUFFIX.search(name) is not None and any(re.fullmatch(re.escape(base) + r"([_:][0-9]+)+", name.lower()) for base in repeated)
+    return has_rename_suffix(name) and any(re.fullmatch(re.escape(base) + r"([_:][0-9]+)+", name.lower()) for base in repeated)
+
+
+def has_rename_suffix(name: str) -> bool:
+    """Whether `name` ends as an engine's rename of a repeat does (`_1`, `:1`):
+    a name that does not is no rename, whatever is repeated."""
+    return _RENAMED_SUFFIX.search(name) is not None
 
 
 def nameable(columns: Sequence[OutputColumn]) -> tuple[OutputColumn, ...]:

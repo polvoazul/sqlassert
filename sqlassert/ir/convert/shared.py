@@ -10,7 +10,7 @@ from sqlglot import Expr, exp
 
 from sqlassert import ir
 from sqlassert.declared_types import TEXT_TYPES as _TEXT_TYPES
-from sqlassert.ir.names import may_be_renamed
+from sqlassert.ir.names import has_rename_suffix, may_be_renamed
 from sqlassert.provenance import Origin
 from sqlassert.sql_parse import ColumnMarker, marker_position, written_at
 
@@ -351,6 +351,8 @@ def _renamed(bindings: Iterable[_Binding], qualifier: str, schema: str, name: st
     qualifier: of any source) is of the form `<repeated>_<digits>`, in a
     derived table that repeats the name: which column it reads is then the
     engine's (`ir/names.py`)."""
+    if not has_rename_suffix(name):
+        return None
     for binding in bindings:
         if not binding.repeated or (qualifier and (binding.qualifier != qualifier or (schema and binding.schema != schema))):
             continue

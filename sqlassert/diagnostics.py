@@ -70,6 +70,9 @@ class Diagnostic:
     code: str
     message: str
     origin: Origin | None = None
+    # The relation it is about, by name, when it is about one: for a caller
+    # that reports it with that relation rather than where it was found.
+    relation: str | None = None
 
 
 # Warnings about the SQL itself, which no connection answers: `analyze_database` keeps them.

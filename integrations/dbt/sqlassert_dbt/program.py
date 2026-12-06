@@ -52,7 +52,7 @@ from sqlassert.reporting import AssertionReport, Outcome, Report
 from sqlassert.rules.value_typing import _binary_text, _comparison_type, _identity_comparison
 from sqlassert.hazards import Hazard
 from sqlassert.sql_parse import ParsedProgram, SqlParser, _marker_shapes
-from sqlassert.suggest import Suggester, Suggestion
+from sqlassert.suggest import Suggester, Suggestion, SuggestionReport
 
 # Materializations whose relation holds exactly the rows of the model's query
 # when its children are built. An incremental model's table keeps rows of
@@ -515,6 +515,12 @@ class Builder:
     # Each Attachment Site's relation, once converted.
     _site_relations: dict[AttachmentSite, ir.RelationExpr | ir.SimpleCase] = field(default_factory=dict)
     _report: Report | None = None
+    # The statements' first lines (less one, for the `create view` line), in
+    # order, and the statements; then the checked report's Assertions and
+    # Diagnostics, and the Program's own Diagnostics, by statement.
+    _starts: tuple[list[int], list[Statement]] | None = None
+    _checked: tuple[dict[int, list[AssertionReport]], dict[int, list[tuple[Diagnostic, bool]]]] | None = None
+    _lowered: dict[int, list[tuple[Diagnostic, bool]]] | None = None
     # Each Assertion's report, once checked: the tests' are found by their Assertion.
     _outcomes: dict[ir.Assertion, AssertionReport] = field(default_factory=dict)
     _name_set: frozenset[str] | None = None
@@ -861,13 +867,37 @@ class Builder:
             return self._left_out[model.unique_id]
         report = self._report
         assert report is not None and self._conversion is not None
+        if self._checked is None:
+            self._checked = (
+                self._by_statement(report.assertions, _span_line),
+                self._by_statement(_flagged(report.diagnostics, report.warnings), lambda flagged: _line(flagged[0])),
+            )
+        assertions, diagnostics = self._checked
         found = []
         for statement in self._statements.get(model.unique_id, []):
             found.append((statement.body, BranchResult(
                 tests={**statement.unplaced, **self._tests(statement)},
-                markers=_markers(report, statement),
-                problems=_problems(report.diagnostics, report.warnings, statement, self._names()),
+                markers=_markers(assertions.get(statement.first_line, ()), statement),
+                problems=_problems(diagnostics.get(statement.first_line, ()), statement, self._names()),
             )))
+        return found
+
+    def _by_statement[T](self, items: Iterable[T], line_of: Callable[[T], int | None]) -> dict[int, list[T]]:
+        """`items` by the first line of the statement holding each one's
+        Program line (`line_of`), in order: found once for every statement,
+        not by each statement looking at all of them."""
+        if self._starts is None:
+            ordered = sorted(self._all(), key=lambda statement: statement.first_line)
+            self._starts = ([statement.first_line - 1 for statement in ordered], ordered)
+        starts, ordered = self._starts
+        found: dict[int, list[T]] = {}
+        for item in items:
+            line = line_of(item)
+            if line is None:
+                continue
+            at = bisect_right(starts, line) - 1
+            if at >= 0 and ordered[at].holds(line):
+                found.setdefault(ordered[at].first_line, []).append(item)
         return found
 
     def _tests(self, statement: Statement) -> dict[str, TestResult]:
@@ -940,11 +970,21 @@ class Builder:
                     "Root Select" if site == root else site.label, kind, text, item.evidence.explain(), site.trailing,
                     diff, tests,
                 ))
-            results.append(SuggestResult(
-                tuple(found),
-                _problems(self._ast.diagnostics + self._conversion.diagnostics, report.warnings, statement, self._names()),
-            ))
+            results.append(SuggestResult(tuple(found), _problems(self._suggest_problems(report, statement), statement, self._names())))
         return results
+
+    def _suggest_problems(self, report: SuggestionReport, statement: Statement) -> list[tuple[Diagnostic, bool]]:
+        """The Diagnostics (with whether each is a warning) on `statement`'s
+        lines: the Program's, found once, then those `report` adds (its search
+        budget's, which grow as the Suggester goes)."""
+        assert self._ast is not None and self._conversion is not None
+        lowered = self._conversion.warnings
+        assert report.warnings[:len(lowered)] == lowered, "a SuggestionReport's warnings start with the Program's"
+        if self._lowered is None:
+            flagged = _flagged(self._ast.diagnostics + self._conversion.diagnostics, lowered)
+            self._lowered = self._by_statement(flagged, lambda flagged: _line(flagged[0]))
+        added = [(warning, True) for warning in report.warnings[len(lowered):] if (line := _line(warning)) is not None and statement.holds(line)]
+        return [*self._lowered.get(statement.first_line, ()), *added]
 
     def _complete_columns(self, relation: Relation) -> list[str] | None:
         """Column definitions known to be all of a table's columns: an enforced
@@ -1043,6 +1083,11 @@ def _synthetic(model: Relation, index: int, dialect: str) -> str:
 _TEST_ORIGIN = "dbt-test"
 
 
+def _span_line(assertion: AssertionReport) -> int | None:
+    span = assertion.origin.span
+    return span.line if span is not None else None
+
+
 def _line(diagnostic: Diagnostic) -> int | None:
     return diagnostic.origin.line if diagnostic.origin is not None else None
 
@@ -1056,18 +1101,14 @@ def _of_test(diagnostic: Diagnostic) -> bool:
 def _about(diagnostic: Diagnostic, names: frozenset[str]) -> bool:
     """Whether `diagnostic` is a table with unknown columns among `names`,
     reported once for the project instead (or unknown by nature)."""
-    if diagnostic.code != diag.UNDECLARED_TABLE:
-        return False
-    # The message names the table first: "table <name> has no CREATE TABLE ...".
-    message = diagnostic.message.lower()
-    end = message.find(" has no create table")
-    return message.startswith("table ") and end >= 0 and message[len("table "):end] in names
+    return diagnostic.code == diag.UNDECLARED_TABLE and diagnostic.relation is not None and diagnostic.relation.lower() in names
 
 
-def _markers(report: Report, statement: Statement) -> tuple[MarkerResult, ...]:
+def _markers(assertions: Iterable[AssertionReport], statement: Statement) -> tuple[MarkerResult, ...]:
+    """The results of the markers among `assertions` (those on the statement's lines)."""
     body = statement.body
     found = []
-    for assertion in report.assertions:
+    for assertion in assertions:
         span = assertion.origin.span
         line = statement.local(span.line) if span is not None else None
         if span is None or line is None:
@@ -1103,14 +1144,18 @@ def _explained(assertion: AssertionReport, statement: Statement | None) -> str:
     return "\n".join((*causes_lines(explanation.causes(), place), *step_lines(explanation, place)))
 
 
-def _problems(
-    diagnostics: Iterable[Diagnostic], warnings: Iterable[Diagnostic], statement: Statement, names: frozenset[str],
-) -> tuple[Problem, ...]:
-    """The Diagnostics of a body's own SQL: those of another relation are
-    reported with it, a table with unknown columns once for the project."""
+def _flagged(diagnostics: Iterable[Diagnostic], warnings: Iterable[Diagnostic]) -> list[tuple[Diagnostic, bool]]:
+    """Each Diagnostic with whether it is a warning."""
+    return [*((d, False) for d in diagnostics), *((d, True) for d in warnings)]
+
+
+def _problems(flagged: Iterable[tuple[Diagnostic, bool]], statement: Statement, names: frozenset[str]) -> tuple[Problem, ...]:
+    """The Diagnostics of a body's own SQL among `flagged` (each with whether
+    it is a warning): those of another relation are reported with it, a
+    table with unknown columns once for the project."""
     body = statement.body
     found = []
-    for diagnostic, warning in [*((d, False) for d in diagnostics), *((d, True) for d in warnings)]:
+    for diagnostic, warning in flagged:
         line = _line(diagnostic)
         if line is None or not statement.holds(line) or _about(diagnostic, names):
             continue

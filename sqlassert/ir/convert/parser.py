@@ -246,6 +246,7 @@ class IrParser(_Schema, _Scopes, _Queries, _Sources, _ValueTypes, _Joins, _Selec
                 f"table {symbol.name} has no CREATE TABLE in the program, so its keys, nullability and column types are unknown: "
                 "declare it with CREATE TABLE, or analyze with a database connection (analyze_database)",
                 replace(symbol.origin, line=symbol.first_line or symbol.origin.line),
+                relation=symbol.name,
             )
             for symbol in self._symbols
             if symbol.role is ir.RelationRole.TABLE and symbol.statement is None
