@@ -70,7 +70,9 @@ process per depth, with peak RSS and the proof:
 
 Lowering now handles 1000 views without a `RecursionError`. On a large
 public dbt project (about 2,900 models), a full analysis went from 505 s and
-18.6 GB to about 130 s and 5.5 GB.
+18.6 GB to about 130 s and 5.5 GB. `sqlassert-dbt suggest` over every model
+of that project did not finish at c0a2fed: stopped after 38 min, each model
+having scanned every Attachment Site and Diagnostic of the project.
 
 Time still grows faster than linearly. A profile at 300 views (15 s):
 
