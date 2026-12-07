@@ -35,6 +35,7 @@ One line per issue; how to work on them is in [README.md](README.md). Issues 11 
 - [73. Pending lowering and classification decisions](0073-pending-lowering-and-classification-decisions.md) — open (P3, needs decisions: QUALIFY and windows, VALUES, computed types, table functions, set operations, join keys, Unproved Join Reason)
 - [46. Certify dialect facts against real engines](0046-certify-dialect-facts.md) — open (probes, runner and provenance done; DuckDB, SQLite, Postgres, MySQL, ClickHouse, Trino certified; Spark 4.3 partly: CAST and zoned-timestamp probes left)
 - [82. dbt: read what a custom generic test checks from its SQL](0082-dbt-custom-tests-read-from-their-sql.md) — open (P3: project wrappers of built-in tests map to no Property; recognize exact failing-row shapes)
+- [85. Rename the Fan Trap and Chasm Trap hazards: they fire on one join, the textbook traps need two](0085-rename-fan-trap-and-chasm-trap-hazards.md) — open (P3, needs decision: naming; candidate "Inflated Aggregate")
 
 ## Order
 
@@ -53,6 +54,8 @@ Priorities:
   Property from its compiled SQL).
 - **P3, needs decisions:** #73 (pending lowering and classification
   decisions, each with alternatives).
+- **P3, needs decision:** #85 (rename the Fan Trap and Chasm Trap hazards;
+  they fire on one join, the textbook traps need two).
 - **P3, provisional (not prioritized yet):** #60-67.
 - **Integrations:** #44 (v1: `check` CLI, dialects, dbt) is done; the rest of
   #43 is backlog.
