@@ -113,6 +113,27 @@ def test_the_search_budget_is_a_count():
         main(["suggest", "--search-budget", "-1", "x.sql"])
 
 
+def test_the_cli_excludes_suggestion_types(tmp_path, capsys):
+    path = tmp_path / "query.sql"
+    path.write_text(SCHEMA + "SELECT * FROM sessions\nJOIN users ON sessions.user_id = users.id")
+
+    assert main(["suggest", str(path)]) == 0
+    assert "marker" in capsys.readouterr().out
+    assert main(["suggest", "--exclude", "marker", str(path)]) == 0
+    assert capsys.readouterr().out == ""
+    assert main(["suggest", "--exclude=hazard,rewrite", "--exclude", "rewrite with caveat", str(path)]) == 0
+    assert "marker" in capsys.readouterr().out
+
+
+def test_the_cli_rejects_an_unknown_excluded_type_or_annotating_without_markers(tmp_path, capsys):
+    path = tmp_path / "query.sql"
+    path.write_text("SELECT 1")
+
+    assert main(["suggest", "--exclude", "nope", str(path)]) == 2
+    assert "unknown --exclude type nope" in capsys.readouterr().err
+    assert main(["suggest", "--annotate", "--exclude", "marker", str(path)]) == 2
+
+
 def test_every_select_expression_is_an_attachment_site():
     sql = SCHEMA + """
     CREATE VIEW active_users AS SELECT id FROM users WHERE id > 0;

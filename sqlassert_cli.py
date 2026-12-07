@@ -30,6 +30,11 @@ def main(argv: list[str] | None = None) -> int:
         "--annotate", action="store_true",
         help="paste every suggested marker into FILE (for -, print the annotated SQL instead of the list)",
     )
+    suggest_command.add_argument(
+        "--exclude", action="append", metavar="TYPE", default=[],
+        help="do not list suggestions of this type: rewrite, rewrite with caveat, marker or hazard; "
+        "repeatable or comma-separated",
+    )
     check_command = commands.add_parser(
         "check",
         help="analyze SQL Programs and fail when an assertion is UNKNOWN or a Diagnostic is reported",
@@ -74,7 +79,15 @@ def _suggest(arguments: argparse.Namespace) -> int:
     from sqlassert import check
     from sqlassert.suggest import Rewrite, SuggestType, suggest
 
+    excluded = _codes(arguments.exclude)
     try:
+        unknown = sorted(excluded - {t.value for t in SuggestType})
+        if unknown:
+            raise check.UsageError(
+                f"unknown --exclude type {', '.join(unknown)} (one of: {', '.join(t.value for t in SuggestType)})"
+            )
+        if arguments.annotate and SuggestType.MARKER.value in excluded:
+            raise check.UsageError("--annotate pastes markers: it cannot be combined with --exclude marker")
         sql = check.read_sql(Path(arguments.file))
     except check.UsageError as error:
         print(f"sqlassert suggest: {error}", file=sys.stderr)
@@ -101,6 +114,9 @@ def _suggest(arguments: argparse.Namespace) -> int:
     ] + [
         (s.suggest_type.value, f"line {s.site.line}", s.site.label, s.concern.value, s.message) for s in report.hazards
     ]
+    kept = [(row, item) for row, item in zip(rows, items) if row[0] not in excluded]
+    rows = [row for row, _ in kept]
+    items = tuple(item for _, item in kept)
     widths = [max((len(row[i]) for row in rows), default=0) for i in range(4)]
     name = "stdin" if arguments.file == "-" else arguments.file
     for row, item in zip(rows, items):
