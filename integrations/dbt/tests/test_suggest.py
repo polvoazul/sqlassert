@@ -96,6 +96,115 @@ def test_a_rewrite_or_marker_needs_every_incremental_branch(compiled, tmp_path):
     assert "dbt-unanalyzed-branch" in {problem.code for problem in report.problems}
 
 
+def schema_tests(report: SuggestReport, model: str) -> list[tuple[str | None, str]]:
+    return [(test.column, test.entry) for item in report.suggestions if item.model == model for test in item.schema_tests]
+
+
+def test_a_marker_of_a_models_output_comes_with_the_schema_tests_stating_it(compiled):
+    report = suggest_models(compiled, ["."], trust_upstream_tests=True)
+    # NOT NULL UNIQUE(customer_id): two tests, and active_customers has no schema.yml entry yet.
+    assert schema_tests(report, "active_customers") == [("customer_id", "unique"), ("customer_id", "not_null")]
+    assert {item.schema_file for item in report.suggestions if item.model == "active_customers"} == {None}
+    # A merge on order_id keeps the incremental table's rows of every batch: Not Null holds of it.
+    assert schema_tests(report, "orders_incremental") == [("status", "not_null")]
+    # A CTE has no table, nor does an ephemeral model.
+    assert not any(item.schema_tests for item in report.suggestions if item.label != "Root Select")
+    assert schema_tests(report, "customer_orders") == []
+
+    out = format_suggestion_blocks(report, schema_yaml=True)
+    assert "\n".join([
+        "stg_orders:",
+        "  add to models/schema.yml:",
+        "    models:",
+        "      - name: stg_orders",
+        "        columns:",
+        "          - name: order_id",
+        "            data_tests:",
+        "              - not_null",
+    ]) in out
+    # Without a table, the marker is listed.
+    assert "/**ASSERT NOT NULL(n_orders)**/" in out
+
+
+@pytest.mark.parametrize(("config", "as_tests"), [
+    ({"incremental_strategy": "append"}, False),
+    ({"incremental_strategy": "merge", "unique_key": "customer_id"}, True),
+])
+def test_a_key_of_an_incremental_model_is_a_schema_test_only_under_a_merge_on_it(compiled, tmp_path, config, as_tests):
+    project = tmp_path / "project"
+    shutil.copytree(compiled, project)
+    path = project / "target" / "manifest.json"
+    manifest = json.loads(path.read_text())
+    node = next(node for node in manifest["nodes"].values() if node["name"] == "active_customers")
+    node["config"].update(materialized="incremental", **config)
+    path.write_text(json.dumps(manifest))
+    report = suggest_models(project, ["models/active_customers.sql"], trust_upstream_tests=True)
+    # An appended table keeps rows of earlier runs: a key of each batch is none of
+    # the table, so the marker alone states it (its Not Null with it).
+    assert rows(report, "active_customers") == [
+        ("models/active_customers.sql:3", "Root Select", "/**ASSERT NOT NULL UNIQUE(customer_id)**/"),
+    ]
+    assert bool(schema_tests(report, "active_customers")) is as_tests
+
+
+def test_a_select_aliased_as_its_model_is_not_the_models_output(compiled, tmp_path):
+    project = tmp_path / "project"
+    shutil.copytree(compiled, project)
+    path = project / "target" / "manifest.json"
+    manifest = json.loads(path.read_text())
+    node = next(node for node in manifest["nodes"].values() if node["name"] == "active_customers")
+    node["raw_code"] = node["compiled_code"] = "select null as actual from (select 1 as internal_only) as active_customers"
+    path.write_text(json.dumps(manifest))
+    report = suggest_models(project, ["models/active_customers.sql"], trust_upstream_tests=True)
+    # internal_only is no column of the model: no schema test names it.
+    assert schema_tests(report, "active_customers") == [("actual", "unique")]
+    assert ("subquery active_customers", "/**ASSERT NOT NULL UNIQUE(internal_only)**/") in [
+        row[1:] for row in rows(report, "active_customers")
+    ]
+
+
+def test_a_schema_fragment_reads_back_as_the_tests_it_lists():
+    import yaml
+
+    from sqlassert import ir
+    from sqlassert.ir.convert import IrParser
+    from sqlassert.properties import NonNullUniqueSet
+    from sqlassert.sql_parse import SqlParser
+    from sqlassert_dbt.program import _Stated
+    from sqlassert_dbt.report import SuggestReport, format_suggestion_summary
+
+    sql = 'create view m as select 1 as "a: b", 2 as "x,y", 3 as "null"'
+    (view,) = IrParser("duckdb").parse(SqlParser("duckdb").parse(sql)).program.named_relations
+    order = view.output_columns
+    ab, xy, null = order
+    stated = _Stated.of(())
+    # Two keys sharing "a: b": its not_null once.
+    items = tuple(
+        ModelSuggestion(
+            "m", Location("models/m.sql", 1), "marker", "Root Select", "Non-Null Unique Set", "/**ASSERT ...**/",
+            schema_tests=stated.tests(NonNullUniqueSet(columns=frozenset(key)), order),
+        )
+        for key in ((ab, xy), (ab, null))
+    )
+    report = SuggestReport("duckdb", ("m",), items)
+    out = format_suggestion_blocks(report, schema_yaml=True)
+    fragment = out.split("(none describes the model yet):\n", 1)[1].split("\n\n", 1)[0]
+    combination = "dbt_utils.unique_combination_of_columns"
+    assert yaml.safe_load(fragment) == {"models": [{
+        "name": "m",
+        "data_tests": [
+            {combination: {"combination_of_columns": ["a: b", "x,y"], "quote_columns": True}},
+            {combination: {"combination_of_columns": ["a: b", "null"], "quote_columns": True}},
+        ],
+        "columns": [
+            {"name": "a: b", "quote": True, "data_tests": ["not_null"]},
+            {"name": "x,y", "quote": True, "data_tests": ["not_null"]},
+            {"name": "null", "data_tests": ["not_null"]},
+        ],
+    }]}
+    assert "5 schema.yml tests" in format_suggestion_summary(report, schema_yaml=True)
+
+
 def test_a_file_that_is_no_model_is_a_project_error(compiled):
     with pytest.raises(ProjectError, match="models/schema.yml is not a model"):
         suggest_models(compiled, ["models/schema.yml"])
@@ -118,6 +227,14 @@ def fake_dbt(monkeypatch) -> list[list[str]]:
 
     monkeypatch.setattr(dbt_command, "run_dbt", run)
     return calls
+
+
+def test_command_lists_schema_tests_under_schema_yaml(compiled, monkeypatch, capsys):
+    fake_dbt(monkeypatch)
+    assert main(["suggest", str(compiled / "models/stg_orders.sql"), "--trust-upstream-tests", "--schema-yaml"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[:3] == ["stg_orders:", "  add to models/schema.yml:", "    models:"]
+    assert out[-1].startswith("0 rewrites, 0 rewrites with caveat, 0 markers, 2 schema.yml tests, 0 hazards in 1 models")
 
 
 def test_command_compiles_what_the_models_read_and_lists_by_model(compiled, monkeypatch, capsys):

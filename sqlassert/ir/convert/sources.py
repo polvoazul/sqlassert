@@ -91,9 +91,9 @@ class _Sources:
         assert name is not None
         names = _column_aliases(source) or ((source.alias,) if name in self.semantics.alias_named_table_functions and source.alias else ())
         relation = ir.OpaqueRelation(
-            origin=origin, is_schema_complete=True, description=source.sql(dialect=self.dialect),
+            origin=origin, is_schema_complete=True, written=self._written(source),
             output_columns=tuple(
-                ir.OutputColumn(origin=origin, name=column, scalar_expr=ir.OpaqueExpression(origin=origin, description=f"{name}() column {column}"))
+                ir.OutputColumn(origin=origin, name=column, scalar_expr=ir.OpaqueExpression(origin=origin, written=f"{name}() column {column}"))
                 for column in columns
             ),
         )
@@ -130,7 +130,7 @@ class _Sources:
         relation = join
         if not join.is_schema_complete:
             outputs = tuple(
-                ir.OutputColumn(origin=origin, name=column.name, scalar_expr=ir.OpaqueExpression(origin=origin, description=f"{source.alias}.{column.name}"))
+                ir.OutputColumn(origin=origin, name=column.name, scalar_expr=ir.OpaqueExpression(origin=origin, written=f"{source.alias}.{column.name}"))
                 for column in join.output_columns
             )
             relation = ir.Project(origin=origin, output_columns=outputs, is_schema_complete=False, input=join)
@@ -167,7 +167,7 @@ class _Sources:
         ]
         columns = tuple(
             self._values_column(
-                ir.OutputColumn(origin=origin, name=name, scalar_expr=ir.OpaqueExpression(origin=origin, description=f"VALUES column {name}")),
+                ir.OutputColumn(origin=origin, name=name, scalar_expr=ir.OpaqueExpression(origin=origin, written=f"VALUES column {name}")),
                 [row[index] for row in literal_rows] if literal_columns[index] else None,
             )
             for index, name in enumerate(names)
@@ -196,7 +196,7 @@ class _Sources:
             for position, first in enumerate(literal_rows) for second in literal_rows[position + 1:]
         ):
             self._knowledge.append(UniqueSet(columns=frozenset(columns)))
-        return ir.ValuesList(origin=origin, output_columns=columns, is_schema_complete=True, description=values.sql(dialect=self.dialect))
+        return ir.ValuesList(origin=origin, output_columns=columns, is_schema_complete=True, written=self._written(values))
 
     def _values_column(self: IrParser, column: ir.OutputColumn, literals: list[ir.LiteralValue | None] | None) -> ir.OutputColumn:
         """`column` of a VALUES list, typed as a column declared with the type
@@ -297,7 +297,7 @@ class _Sources:
             ir.OutputColumn(
                 origin=origin,
                 name=name,
-                scalar_expr=ir.OpaqueExpression(origin=origin, description=f"source column {name}"),
+                scalar_expr=ir.OpaqueExpression(origin=origin, written=f"source column {name}"),
             )
             for name in names
         )
@@ -313,7 +313,7 @@ class _Sources:
             origin=origin,
             output_columns=output_columns,
             is_schema_complete=False,
-            description=source.sql(dialect=self.dialect),
+            written=self._written(source),
             relation_name=symbol.name,
             typed_by=self._recursion_types(symbol, source, output_columns),
         )
@@ -376,7 +376,7 @@ class _Sources:
             origin=origin,
             output_columns=self._opaque_output_columns(names, origin),
             is_schema_complete=False,
-            description=source.sql(dialect=self.dialect),
+            written=self._written(source),
         )
 
 

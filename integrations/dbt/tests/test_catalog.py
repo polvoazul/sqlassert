@@ -64,10 +64,12 @@ def test_the_catalog_completes_the_columns_of_sources(built, copy_built):
 
 
 def test_the_catalog_types_a_column_so_a_test_declares_its_domain(built):
-    report = analyze_project(built, trust_upstream_tests=True, catalog_path=built / "target" / "catalog.json")
+    report = suggest_models(
+        built, ["models/orders_incremental.sql"], trust_upstream_tests=True, catalog_path=built / "target" / "catalog.json",
+    )
     # stg_orders' accepted_values on status is a fact once status is known to be text.
-    assert {(item.model, item.test) for item in report.untested} >= {
-        ("orders_incremental", "accepted_values: {values: ['placed', 'returned', 'shipped']}"),
+    assert "/**ASSERT ENUM(status IN ('placed', 'returned', 'shipped'))**/" in {
+        item.text for item in report.suggestions if item.model == "orders_incremental"
     }
 
 

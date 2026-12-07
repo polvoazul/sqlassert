@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields
 from functools import cached_property
 from enum import Enum
-from typing import TYPE_CHECKING, Literal, assert_never, cast, dataclass_transform
+from typing import TYPE_CHECKING, Literal, Protocol, assert_never, cast, dataclass_transform
 
 from sqlassert.provenance import AttachmentSite, Origin
 
@@ -66,7 +66,24 @@ class ScalarExpr(Node, abstract=True):
         return cast(AnyScalar, self)
 
 
-class OpaqueExpression(ScalarExpr):
+class _HasWritten(Protocol):
+    @property
+    def written(self) -> str | Callable[[], str]: ...
+
+
+class Written:
+    """A node whose `description` is the SQL it stands for. `written` is that
+    text, or what renders it: lowering writes it out only when it is read."""
+
+    @property
+    def description(self: _HasWritten) -> str:
+        if not isinstance(self.written, str):
+            object.__setattr__(self, "written", self.written())
+        assert isinstance(self.written, str)
+        return self.written
+
+
+class OpaqueExpression(ScalarExpr, Written):
     """An expression nothing is known about: not even which columns its value
     depends on. A user-defined or volatile function, an aggregate or window,
     a subquery, or a column that does not resolve.
@@ -74,7 +91,7 @@ class OpaqueExpression(ScalarExpr):
     `typing` is how its values compare, where the type is known though the
     value is not: a `row_number()` window is an integer."""
 
-    description: str
+    written: str | Callable[[], str]
     typing: ValueTyping | None = None
 
 
@@ -443,7 +460,7 @@ class CastTable:
         return "lossy", f"no common type of {left.comparison_type} and {right.comparison_type} is modelled"
 
 
-class Call(ScalarExpr):
+class Call(ScalarExpr, Written):
     """A Builtin applied to arguments: `n + 1`, `n > 0`, `CAST(n AS BIGINT)`, `NOT p`.
 
     How its values compare is its Builtin's `typing`, asked with the
@@ -451,7 +468,7 @@ class Call(ScalarExpr):
 
     function: Builtin
     arguments: tuple[ScalarExpr, ...]
-    description: str
+    written: str | Callable[[], str]
 
     def __post_init__(self) -> None:
         assert self.function.accepts(len(self.arguments)), f"{self.function.name} takes no {len(self.arguments)} arguments"
@@ -487,11 +504,11 @@ class Call(ScalarExpr):
         return None if flags is None else tuple(argument for argument, total in zip(self.arguments, flags) if total)
 
 
-class Count(ScalarExpr):
+class Count(ScalarExpr, Written):
     """`count(*)` or `count(...)`: never NULL, even over no rows; its value is
     otherwise opaque."""
 
-    description: str
+    written: str | Callable[[], str]
 
 
 @dataclass(frozen=True)
@@ -864,13 +881,13 @@ class Limit(RelationExpr):
     count: int | None = None
 
 
-class AggregateCall(Node):
+class AggregateCall(Node, Written):
     """One aggregate function call in a grouped Select's list or its HAVING:
     its SQL, and its arguments lowered against the Aggregate's input (none
     for `count(*)`). Only hazards and rewrites read it; an aggregate's value
     is opaque to every proof."""
 
-    description: str
+    written: str | Callable[[], str]
     arguments: tuple[ScalarExpr, ...]
 
 
@@ -923,8 +940,8 @@ class QualifyByPartition(RelationExpr):
     ordering: tuple[ScalarExpr, ...] = ()
 
 
-class OpaqueRelation(RelationExpr):
-    description: str
+class OpaqueRelation(RelationExpr, Written):
+    written: str | Callable[[], str]
 
 
 class RecursiveRelation(OpaqueRelation):
@@ -975,7 +992,8 @@ class Program:
     def __post_init__(self) -> None:
         # Every stage mints its own output columns, so each column has exactly one parent relation.
         index: dict[OutputColumn, RelationExpr] = {}
-        for relation in self.relations():
+        relations = self.relations()
+        for relation in relations:
             for column in relation.output_columns:
                 parent = index.setdefault(column, relation)
                 if parent is not relation:
@@ -983,16 +1001,16 @@ class Program:
                         f"output column {column.name} belongs to both {type(parent).__name__} and {type(relation).__name__}"
                     )
         object.__setattr__(self, "column_to_parent_relation_index", index)
-        self._check_relations_read_once()
+        self._check_relations_read_once(relations)
 
-    def _check_relations_read_once(self) -> None:
+    def _check_relations_read_once(self, relations: tuple[RelationExpr, ...]) -> None:
         """Apart from Named Relations, the relations form a tree: a subquery
         or other relation is the input of one relation, read once, and a
         Named Relation is read only through an Alias, one per occurrence.
         Analyses rely on it: two columns reaching one column through the
         same Aliases reach it on the same row (`nullability._row_lineage`)."""
         readers: dict[RelationExpr, RelationExpr] = {}
-        for relation in self.relations():
+        for relation in relations:
             for child in children(relation):
                 match child:
                     case NamedRelation() if not isinstance(relation, Alias):
@@ -1010,6 +1028,10 @@ class Program:
 
     def nodes(self) -> tuple[Node, ...]:
         """Every node reachable from the program, each once."""
+        return self._nodes
+
+    @cached_property
+    def _nodes(self) -> tuple[Node, ...]:
         nodes: dict[Node, None] = {}
 
         def visit(node: Node) -> None:
@@ -1027,22 +1049,44 @@ class Program:
 
     def relations(self) -> tuple[RelationExpr, ...]:
         """Every relation reachable from the program, each once."""
+        return self._relations
+
+    @cached_property
+    def _relations(self) -> tuple[RelationExpr, ...]:
         return tuple(node for node in self.nodes() if isinstance(node, RelationExpr))
+
+    @cached_property
+    def unsupported_constructs(self) -> dict[int, str]:
+        """`unsupported` by each node's id."""
+        return {id(node): construct for node, construct in self.unsupported}
 
     def relation_of(self, columns: frozenset[OutputColumn]) -> RelationExpr | None:
         """The parent relation shared by every column, or None when they span several or none."""
+        if columns in self._relations_of:
+            return self._relations_of[columns]
         parents = {self.column_to_parent_relation_index.get(column) for column in columns}
-        if len(parents) != 1 or None in parents:
-            return None
-        parent, = parents
-        return parent
+        found = None if len(parents) != 1 or None in parents else next(iter(parents))
+        self._relations_of[columns] = found
+        return found
+
+    @cached_property
+    def _relations_of(self) -> dict[frozenset[OutputColumn], RelationExpr | None]:
+        """`relation_of`'s answers so far: every analysis call asks it of its arguments."""
+        return {}
+
+
+# Each Node class's field names, in order: `fields` is slow, and `children` runs on every node.
+_FIELD_NAMES: dict[type, tuple[str, ...]] = {}
 
 
 def children(node: Node) -> tuple[Node, ...]:
     """Direct semantic references held by ``node``, in dataclass field order."""
+    names = _FIELD_NAMES.get(type(node))
+    if names is None:
+        names = _FIELD_NAMES[type(node)] = tuple(each.name for each in fields(node))
     found: list[Node] = []
-    for node_field in fields(node):
-        value = getattr(node, node_field.name)
+    for name in names:
+        value = getattr(node, name)
         if isinstance(value, Node):
             found.append(value)
         elif isinstance(value, tuple):

@@ -1,5 +1,6 @@
 """Compile a vendored dbt project offline and analyze its manifest with sqlassert."""
 
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import asdict, replace
 from hashlib import sha256
@@ -22,7 +23,7 @@ from sqlassert.ir.convert.sources import _unsupported_source
 from sqlassert.properties import NonNullColumn, NonNullColumns, UniqueSet
 from sqlassert.python_engine import Engine
 from sqlassert.rules.join_cardinality import many_to_one_join, one_to_many_join, unproved_join
-from sqlassert_dbt.program import _canonical
+from sqlassert_dbt.program import _canonical, _named, _previous
 from sqlassert_dbt.project import _analysis
 
 
@@ -51,6 +52,44 @@ def _untyped_shape(column):
     return found.group(1).upper() if found else type(expression).__name__
 
 
+def _reached(roots):
+    """Every IR node `roots` reach, themselves included."""
+    found = set()
+    pending = list(roots)
+    while pending:
+        node = pending.pop()
+        if node not in found:
+            found.add(node)
+            pending.extend(ir.children(node))
+    return found
+
+
+def _upstream_names(analysis, model_ids, dialect):
+    """The canonical names of the relations `model_ids` read, at any depth
+    (their dependencies, and what their tests reference), and of each
+    incremental one's own table as its batch reads it."""
+    relations = analysis.manifest.relations
+    referenced = {}
+    for expectation in analysis.expectations:
+        if expectation.referenced is not None:
+            referenced.setdefault(expectation.node, []).append(expectation.referenced)
+    reached, pending = set(), list(model_ids)
+    while pending:
+        node = pending.pop()
+        if node in reached or node not in relations:
+            continue
+        reached.add(node)
+        pending.extend((*relations[node].depends_on, *referenced.get(node, ())))
+    names = set()
+    for node in reached:
+        relation = relations[node]
+        if relation.relation_name:
+            names.add(_canonical(relation.relation_name, dialect))
+            if node in model_ids and relation.materialized == "incremental":
+                names.add(_canonical(_previous(relation.relation_name, dialect), dialect))
+    return names
+
+
 OFFLINE_DBT = Path(__file__).with_name("dbt_offline.py")
 
 
@@ -68,20 +107,29 @@ def run_dbt(project, output, env, step, *options, offline=False):
 
 
 def join_statistics(models, dialect, analysis, ignored=frozenset(), *, intermediate_tables=frozenset()):
+    """Join and base-table statistics over the Program `analysis.run` built and checked."""
     counts = Counter()
     skipped = {}
     cardinalities = []
     base_tables = {"tables": 0, "typed": 0, "keyed": 0, "not_null": 0, "columns": 0, "typed_columns": 0, "untyped": []}
     opaque_models = {"names": []}
     model_ids = {node["unique_id"] for node in models}
-    builder = analysis._builder(dialect, []) if dialect else None
-    if builder:
-        builder.build(relation for key, relation in analysis.manifest.relations.items() if key in model_ids)
+    builder = analysis.builder
     conversion = builder._conversion if builder else None
     if conversion:
         assert builder is not None  # A conversion only comes from a builder.
         program = conversion.program
-        reachable = set(program.nodes())
+        # Tables the selected models read (the Program holds every installed package's
+        # models): those their bodies reach, and through dbt's dependencies those a body
+        # lowered opaque reaches no more. (One named outright, not through ref, in an
+        # opaque body is in neither.)
+        named = _named(program)
+        views = (
+            named.get(_canonical(statement.name, builder.dialect))
+            for model_id in model_ids for statement in builder._statements.get(model_id, [])
+        )
+        reached = _reached(view for view in views if view is not None)
+        read = _upstream_names(analysis, model_ids, dialect)
         facts = (*program.declarations, *conversion.knowledge)
         non_null = {fact.column for fact in facts if isinstance(fact, NonNullColumn)}
         non_null |= {column for fact in facts if isinstance(fact, NonNullColumns) for column in fact.columns}
@@ -92,7 +140,10 @@ def join_statistics(models, dialect, analysis, ignored=frozenset(), *, intermedi
             _canonical(relation.relation_name, dialect): relation
             for relation in analysis.manifest.relations.values() if relation.relation_name
         }
-        tables = {node for node in reachable if isinstance(node, ir.NamedRelation) and node.role is ir.RelationRole.TABLE}
+        tables = {
+            node for node in program.named_relations
+            if node.role is ir.RelationRole.TABLE and (node in reached or node.name.lower() in read)
+        }
         for table in {table for table in tables if table.name.split(".")[-1].strip('"').lower() not in ignored}:
             relation = by_name.get(table.name.lower())
             if table.name.lower() in intermediate_tables:
@@ -116,12 +167,18 @@ def join_statistics(models, dialect, analysis, ignored=frozenset(), *, intermedi
                 base_tables["untyped"].append(table.name)
             base_tables["keyed"] += any(key <= columns for key in unique_sets)
             base_tables["not_null"] += bool(columns & non_null)
-        with Engine().session(program, conversion.knowledge):
+        assert builder._arena is not None  # `run` checked the Program.
+        # Join sites by offset: a statement holds those within its text.
+        sites = sorted(((site, join) for site, join in program.attachment_sites if isinstance(join, ir.Join) and not site.trailing),
+                       key=lambda pair: pair[0].offset)
+        offsets = [site.offset for site, _ in sites]
+        with Engine().entered(builder._arena):
             for model_id in sorted(model_ids):
                 for branch, statement in enumerate(builder._statements.get(model_id, [])):
                     seen = set()
-                    for site, join in program.attachment_sites:
-                        if not isinstance(join, ir.Join) or site.trailing or join in seen or not statement.has_site(site):
+                    within = sites[bisect_left(offsets, statement.first_offset):bisect_right(offsets, statement.first_offset + len(statement.body.text))]
+                    for site, join in within:
+                        if join in seen or not statement.has_site(site):
                             continue
                         offset = site.offset - statement.first_offset
                         if statement.body.in_injected(offset):
@@ -262,7 +319,22 @@ def compile_project(project, output, settings):
         "target": "audit", "outputs": {"audit": profile},
     }}))
     env = {name: str(value) for name, value in settings.get("env", {}).items()}
-    if (project / "packages.yml").exists() or (project / "dependencies.yml").exists():
+    if packages := settings.get("packages"):
+        # A packages file in place of the project's (one without a private package, or a
+        # package that pins an older dbt): dbt reads only packages.yml, so it stands in while deps runs.
+        # deps rewrites package-lock.yml for the stand-in: it is restored too, or removed if there was none.
+        lock = project / "package-lock.yml"
+        original, original_lock = (project / "packages.yml").read_bytes(), lock.read_bytes() if lock.exists() else None
+        try:
+            (project / "packages.yml").write_bytes(Path(packages).read_bytes())
+            run_dbt(project, output, env, "deps")
+        finally:
+            (project / "packages.yml").write_bytes(original)
+            if original_lock is None:
+                lock.unlink(missing_ok=True)
+            else:
+                lock.write_bytes(original_lock)
+    elif (project / "packages.yml").exists() or (project / "dependencies.yml").exists():
         run_dbt(project, output, env, "deps")
     offline = [] if profile["type"] == "duckdb" else ["--no-introspect", "--no-populate-cache"]
     named = [] if config.get("profile") else ["--profile", profile_name]

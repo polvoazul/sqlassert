@@ -17,7 +17,7 @@ callers that judge candidates by other means.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -39,9 +39,10 @@ from sqlassert.properties import (
     EnumeratedDomain, ExactlyOneJoin, ExhaustiveCase, ManyToOneJoin, NonNullColumn, NonNullColumns, NonNullUniqueSet,
     OneToManyJoin, OneToOneJoin, Property, UniqueJoin, UniqueSet,
 )
-from sqlassert.python_engine import Arena, Engine, Result
+from sqlassert.python_engine import DEFAULT_SEARCH_BUDGET, Arena, Engine, Result
 from sqlassert.provenance import AttachmentSite
 from sqlassert.rules.domain import _domain
+from sqlassert.rules.uniqueness import minimal_keys
 from sqlassert.sql_parse import ParsedProgram, SqlParser
 
 DEFAULT_MAX_SIZE = 3
@@ -114,7 +115,7 @@ def annotate(sql: str, items: Iterable[Candidate | Suggestion]) -> str:
 
 
 def suggest(
-    sql: str, *, dialect: str = DEFAULT_DIALECT, max_size: int = DEFAULT_MAX_SIZE,
+    sql: str, *, dialect: str = DEFAULT_DIALECT, max_size: int = DEFAULT_MAX_SIZE, search_budget: int = DEFAULT_SEARCH_BUDGET,
 ) -> SuggestionReport:
     """Every Property sqlassert can prove about `sql`, as markers to paste,
     and every Rewrite a proof justifies.
@@ -127,18 +128,24 @@ def suggest(
     Per JOIN: Exactly One Join, else Unique Join, unless the join already
     carries a marker. Per simple CASE a marker can precede: Exhaustive Case.
     Properties the SQL already asserts or declares are left out.
+
+    A search over sets of columns tries a size only when it has at most
+    `search_budget` combinations (0: any number); a warning names each
+    Select whose search, or a Hazard's, skipped some.
     """
     ast = SqlParser(dialect).parse(sql)
-    return suggest_parsed(sql, ast, IrParser(dialect).parse(ast), dialect=dialect, max_size=max_size)
+    return suggest_parsed(
+        sql, ast, IrParser(dialect).parse(ast), dialect=dialect, max_size=max_size, search_budget=search_budget,
+    )
 
 
 def suggest_parsed(
     sql: str, ast: ParsedProgram, conversion: IrConversionResult, *, dialect: str = DEFAULT_DIALECT,
-    max_size: int = DEFAULT_MAX_SIZE,
+    max_size: int = DEFAULT_MAX_SIZE, search_budget: int = DEFAULT_SEARCH_BUDGET,
 ) -> SuggestionReport:
     """`suggest` of a Program already parsed and lowered: for a caller that
     adds Property Declarations to `conversion.program` before proving."""
-    with Suggester(sql, ast, conversion, dialect=dialect, max_size=max_size) as suggester:
+    with Suggester(sql, ast, conversion, dialect=dialect, max_size=max_size, search_budget=search_budget) as suggester:
         return suggester.suggest()
 
 
@@ -152,8 +159,10 @@ class Suggester:
     def __init__(
         self, sql: str, ast: ParsedProgram, conversion: IrConversionResult, *, dialect: str = DEFAULT_DIALECT,
         max_size: int = DEFAULT_MAX_SIZE, sites: Callable[[AttachmentSite], bool] | None = None,
+        search_budget: int = DEFAULT_SEARCH_BUDGET,
     ):
         self.sql, self.ast, self.conversion, self.dialect, self.max_size = sql, ast, conversion, dialect, max_size
+        self.search_budget = search_budget
         self.sites = sites or (lambda site: True)
         self.program = conversion.program
         self.diagnostics = ast.diagnostics + conversion.diagnostics
@@ -172,16 +181,23 @@ class Suggester:
         self.reachable = set(self.program.nodes())
         self._session: AbstractContextManager[Arena] | None = None
         self._arena: Arena | None = None
-        self._rewrites: list[Rewrite] = []
-        self._hazards: list[Hazard] = []
+        self._relations = dict(self.program.attachment_sites)
+        # The Rewrites and Hazards, numbered in the order found, and by site.
+        self._found: list[tuple[int, Rewrite | Hazard]] = []
+        self._found_at: dict[AttachmentSite, list[tuple[int, Rewrite | Hazard]]] = {}
 
     def __enter__(self) -> Suggester:
-        self._session = Engine().session(self.program, self.conversion.knowledge)
+        self._session = Engine().session(self.program, self.conversion.knowledge, search_budget=self.search_budget)
         self._arena = self._session.__enter__()
         try:
             if not self.blocked:
-                self._rewrites = rewrites(self.ast, self.conversion, self._arena, self.dialect, wanted=self.sites)
-                self._hazards = hazards(self.conversion, self._arena, wanted=self.sites)
+                found = (
+                    *rewrites(self.ast, self.conversion, self._arena, self.dialect, wanted=self.sites),
+                    *hazards(self.conversion, self._arena, wanted=self.sites),
+                )
+                self._found = list(enumerate(found))
+                for numbered in self._found:
+                    self._found_at.setdefault(numbered[1].site, []).append(numbered)
         except BaseException as error:
             self.__exit__(type(error), error, error.__traceback__)
             raise
@@ -192,17 +208,20 @@ class Suggester:
         self._session.__exit__(*exc)  # ty: ignore[invalid-argument-type]
         self._arena = None
 
-    def suggest(self, sites: Callable[[AttachmentSite], bool] | None = None) -> SuggestionReport:
-        """What is found at the sites both `sites` and the Suggester's accept."""
+    def suggest(self, sites: Collection[AttachmentSite] | None = None, *, markers: bool = True) -> SuggestionReport:
+        """What is found at `sites` (all by default) that the Suggester's
+        `sites` accepts; without `markers`, its Rewrites and Hazards only.
+        A caller asking about one part at a time passes that part's sites:
+        each call costs what its sites do, not what the Program's do."""
         arena = self._arena
         assert arena is not None, "use the Suggester as a context manager"
-        wanted = sites or (lambda site: True)
         if self.blocked:
             return SuggestionReport(self.sql, (), self.diagnostics, warnings=self.conversion.warnings)
+        asked = self.program.attachment_sites if sites is None else [(site, self._relations[site]) for site in sites]
         suggestions: list[Suggestion] = []
         dialect, reachable = self.dialect, self.reachable
-        for site, relation in self.program.attachment_sites:
-            if not (self.sites(site) and wanted(site)):
+        for site, relation in asked if markers else ():
+            if not self.sites(site):
                 continue
             match relation:
                 case ir.Join() if not site.trailing and relation not in self.marked_joins and relation in reachable:
@@ -229,10 +248,30 @@ class Suggester:
                 key=lambda suggestion: suggestion.site.offset,
             )
         )
-        return SuggestionReport(
-            self.sql, kept, self.diagnostics, tuple(item for item in self._rewrites if wanted(item.site)),
-            self.conversion.warnings, tuple(item for item in self._hazards if wanted(item.site)),
+        found = self._found if sites is None else sorted(
+            (found for site in sites for found in self._found_at.get(site, ())), key=lambda found: found[0],
         )
+        return SuggestionReport(
+            self.sql, kept, self.diagnostics, tuple(item for _, item in found if isinstance(item, Rewrite)),
+            (*self.conversion.warnings, *_budget_warnings(arena)), tuple(item for _, item in found if isinstance(item, Hazard)),
+        )
+
+
+def _budget_warnings(arena: Arena) -> tuple[Diagnostic, ...]:
+    """One warning for each relation whose search over sets of its columns
+    went over the Arena's budget: every one found so far."""
+    found = []
+    for relation, (size, count) in arena.over_budget.items():
+        line = relation.origin.line
+        where = f"the Select at line {line}" if line is not None else "a Select"
+        found.append(Diagnostic(
+            diag.SEARCH_BUDGET_EXCEEDED,
+            f"Unique Sets of {size} or more columns of {where} were not all searched: {count:,} combinations of {size} "
+            f"are over the search budget of {arena.search_budget:,}, so a key that wide may be missing from the "
+            "suggestions and from the keys that rule out a hazard; a search budget of 0 (--search-budget 0) searches them all",
+            relation.origin,
+        ))
+    return tuple(found)
 
 
 # How each suggested Property reads in a listing.
@@ -298,16 +337,7 @@ def _select_suggestions(
 ) -> list[Suggestion]:
     columns = _nameable_columns(relation)
     suggestions = []
-    # Proof is monotone in the column set: when the whole set is not unique,
-    # no subset is, and enumerating them would be wasted work.
-    minimal: list[tuple[ir.OutputColumn, ...]] = []
-    if columns and arena.prove(UniqueSet(columns=frozenset(columns))).value:
-        for members in _column_sets(columns, max_size):
-            if any(set(found) <= set(members) for found in minimal):
-                continue
-            if arena.prove(UniqueSet(columns=frozenset(members))).value:
-                minimal.append(_shrink(arena, members))
-    for members in minimal:
+    for members in minimal_keys(relation, max_size, columns):
         strong = _proved(arena, site, NonNullUniqueSet(columns=frozenset(members)), columns, dialect)
         suggestions.extend(strong or _proved(arena, site, UniqueSet(columns=frozenset(members)), columns, dialect))
 
@@ -348,18 +378,9 @@ def _proved(
     return [Suggestion(site, property, candidate.marker, evidence)]
 
 
-def _shrink(arena: Arena, members: tuple[ir.OutputColumn, ...]) -> tuple[ir.OutputColumn, ...]:
-    """Drop columns while the rest stays unique. Every set up to `max_size` was
-    tried smallest first, so only a set wider than that can shrink."""
-    for column in members:
-        rest = tuple(other for other in members if other is not column)
-        if rest and arena.prove(UniqueSet(columns=frozenset(rest))).value:
-            return _shrink(arena, rest)
-    return members
-
-
 def _column_sets(columns: tuple[ir.OutputColumn, ...], max_size: int) -> Iterator[tuple[ir.OutputColumn, ...]]:
-    """Column sets smallest first, ending with all columns when wider than `max_size`."""
+    """Column sets smallest first, up to `max_size` columns, ending with all
+    columns when wider."""
     for size in range(1, min(max_size, len(columns)) + 1):
         yield from combinations(columns, size)
     if len(columns) > max_size:

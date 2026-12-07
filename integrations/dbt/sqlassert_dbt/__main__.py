@@ -32,6 +32,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from sqlassert.check import EXIT_FINDINGS, EXIT_OK, EXIT_USAGE
+from sqlassert.python_engine import DEFAULT_SEARCH_BUDGET
 from sqlassert_dbt.connect import ConnectError, dbt_fetcher
 from sqlassert_dbt.project import ProjectError, analyze_project, suggest_models
 from sqlassert_dbt.report import (
@@ -106,6 +107,15 @@ def main(argv: list[str] | None = None) -> int:
         "instead of a temporary directory",
     )
     suggest.add_argument("--explain", action="store_true", help="print each suggestion's evidence")
+    suggest.add_argument(
+        "--search-budget", type=_count, default=DEFAULT_SEARCH_BUDGET, metavar="N",
+        help=f"search a size of Unique Set only when a Select has at most N combinations of its columns "
+        f"(default {DEFAULT_SEARCH_BUDGET}; 0: always)",
+    )
+    suggest.add_argument(
+        "--schema-yaml", action="store_true",
+        help="list a marker of a model's output as the schema.yml tests that state it of the model's table, where they do",
+    )
     suggest.add_argument(
         "--trust-upstream-tests", action="store_true",
         help="take the passing tests of what each model reads as facts about it: true when they run first, as in `dbt build`",
@@ -237,7 +247,7 @@ def _report_suggestions(
 
     def shown(part: SuggestReport) -> None:
         part = shortcut.report(part) if shortcut is not None else part
-        print(format_suggestion_blocks(part, explain=arguments.explain, limit=limit), end="", flush=True)
+        print(format_suggestion_blocks(part, explain=arguments.explain, limit=limit, schema_yaml=arguments.schema_yaml), end="", flush=True)
 
     try:
         with _fetcher(arguments, project, dbt_arguments or []) as fetcher:
@@ -245,12 +255,12 @@ def _report_suggestions(
                 project, relative, manifest_path=manifest, dialect=arguments.dialect,
                 trust_upstream_tests=arguments.trust_upstream_tests,
                 catalog_path=_path(arguments.catalog), read_catalog=not arguments.no_catalog,
-                on_model=shown, fetcher=fetcher,
+                on_model=shown, fetcher=fetcher, search_budget=arguments.search_budget,
             )
     except (ProjectError, ConnectError) as error:
         print(f"sqlassert-dbt: {error}", file=sys.stderr)
         return EXIT_USAGE
-    sys.stdout.write(format_suggestion_summary(report, limit))
+    sys.stdout.write(format_suggestion_summary(report, limit, schema_yaml=arguments.schema_yaml))
     return EXIT_FINDINGS if report.failed else EXIT_OK
 
 
@@ -280,6 +290,14 @@ def _connect(command: argparse.ArgumentParser) -> None:
 def _fetcher(arguments: argparse.Namespace, project: Path, dbt_arguments: list[str]):
     """dbt's connection under --connect, closed before dbt runs again; else none."""
     return dbt_fetcher(project, dbt_arguments) if getattr(arguments, "connect", False) else nullcontext(None)
+
+
+def _count(text: str) -> int:
+    """A count option's value: a whole number, 0 or more."""
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"{text} is not a count (0 or more)")
+    return value
 
 
 def _warning_limit(command: argparse.ArgumentParser) -> None:

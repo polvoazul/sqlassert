@@ -24,7 +24,7 @@ from typing import assert_never
 from sqlassert.diagnostics import quoted, quoted_all
 from sqlassert import ir
 from sqlassert.properties import ForeignKey, ReferentialCoverage
-from sqlassert.python_engine import Result, Stratum, analysis, any_of, current_arena, unknown
+from sqlassert.python_engine import Result, Stratum, analysis, any_of, cache, current_arena, unknown
 from sqlassert.rules.equality import _equal_columns
 from sqlassert.rules.uniqueness import unique_set
 from sqlassert.rules.value_typing import exact_comparison
@@ -49,10 +49,7 @@ def referential_coverage(columns: _Columns, referenced_columns: _Columns) -> Res
     for target, widened in targets:
         # Pairs, not lists, are the relationship: (a, b) → (x, y) is (b, a) → (y, x).
         pairs = set(zip(columns, target))
-        known = [
-            any_of(current_arena().accepted_evidence(coverage)) for coverage in _known()
-            if set(zip(coverage.columns, coverage.referenced_columns)) == pairs
-        ]
+        known = [any_of(current_arena().accepted_evidence(coverage)) for coverage in _known_by_pairs().get(frozenset(pairs), ())]
         if known:
             return Result(True, f"Known coverage onto {_describe(target)}", columns, [*widened, *known])
         if all(column is referenced for column, referenced in pairs):
@@ -60,6 +57,7 @@ def referential_coverage(columns: _Columns, referenced_columns: _Columns) -> Res
     return any_of(_referencing_side(columns, referenced_columns, targets))
 
 
+@cache
 def _targets(referenced_columns: _Columns) -> list[tuple[_Columns, list[Result[bool]]]]:
     """The referenced columns, and each upstream column list whose coverage carries over to them.
 
@@ -70,27 +68,76 @@ def _targets(referenced_columns: _Columns) -> list[tuple[_Columns, list[Result[b
     Each entry lists the steps that carry coverage from it to the referenced
     columns.
     """
+    widening = _widening(referenced_columns)
+    if widening is None:
+        return [(referenced_columns, [])]
+    upstream, step = widening
+    return [(referenced_columns, []), *(
+        (columns, [step, *steps]) for branch in upstream for columns, steps in _targets(branch)
+    )]
+
+
+def _widening(referenced_columns: _Columns) -> tuple[list[_Columns], Result[bool]] | None:
+    """The input column lists whose coverage carries over to `referenced_columns`
+    in one step, and that step; None when none does."""
     target = current_arena().program.relation_of(frozenset(referenced_columns))
     assert target is not None
     match target:
         case ir.SetOperation(operator="union"):
             arms = [target.arms(column) for column in referenced_columns]
             if any(pair is None for pair in arms):
-                return [(referenced_columns, [])]
+                return None
             upstream = list(zip(*(pair for pair in arms if pair is not None)))
             reason = "A UNION keeps every row of each branch"
         case _:
             kept = [_kept(target, column) for column in referenced_columns]
             sources = {source for source, _ in filter(None, kept)}
             if None in kept or len(sources) != 1:
-                return [(referenced_columns, [])]
+                return None
             upstream = [tuple(column for _, column in filter(None, kept))]
             reason = f"{_describe(referenced_columns)} keeps the values of every row of its input"
     matched = [_exactly_one(target)] if isinstance(target, ir.Join) and target.kind == "inner" else []
-    step = Result(True, reason, (target,), matched)
-    return [(referenced_columns, []), *(
-        (columns, [step, *steps]) for branch in upstream for columns, steps in _targets(branch)
-    )]
+    return upstream, Result(True, reason, (target,), matched)
+
+
+@cache
+def _in_query(referenced_columns: _Columns) -> frozenset[_Columns]:
+    """The targets of `referenced_columns` (`_targets`) in its own query:
+    reached without entering a view, CTE or table, and none of them."""
+    if isinstance(current_arena().program.relation_of(frozenset(referenced_columns)), ir.NamedRelation):
+        return frozenset()
+    widening = _widening(referenced_columns)
+    below = widening[0] if widening is not None else []
+    return frozenset({referenced_columns}).union(*(_in_query(branch) for branch in below))
+
+
+def _onto(
+    relation: ir.RelationExpr, source: ir.RelationExpr, referenced_columns: _Columns,
+    targets: list[tuple[_Columns, list[Result[bool]]]],
+) -> tuple[_Columns, list[Result[bool]]]:
+    """What coverage of columns `relation` passes from `source` is asked onto,
+    with the steps that carry it to `referenced_columns`.
+
+    Entering a view, CTE or table, the referencing columns leave the query
+    the referenced columns are in: only named relations are shared, and none
+    reads itself, so no column within reaches the targets in that query
+    (`_in_query`). When the targets left are those of one of them, coverage
+    is asked onto it: the same question for every query reading the named
+    relation, answered once (a chain of views joining one table under its
+    own Alias each asked its own, through the whole chain). Otherwise onto
+    the referenced columns, as before entering.
+    """
+    keep = referenced_columns, []
+    if not isinstance(relation, ir.NamedRelation) and not isinstance(source, ir.NamedRelation):
+        return keep
+    in_query = _in_query(referenced_columns)
+    rest = [(target, widened) for target, widened in targets if target not in in_query]
+    if not in_query or not rest:
+        return keep
+    onto, carried = rest[0]
+    if {target for target, _ in _targets(onto)} != {target for target, _ in rest}:
+        return keep
+    return onto, carried
 
 
 def _referencing_side(
@@ -166,8 +213,9 @@ def _input_rows(
         passed = tuple(column for _, column in filter(None, upstream))
         if passed in alternatives:
             continue
+        onto, carried = _onto(relation, sources.pop(), referenced_columns, targets)
         reason = f"Each row's ({_names(chosen)}) come from one input row, or are all NULL where a join padded it"
-        alternatives[passed] = Result(True, reason, (relation, *chosen), substituted) & referential_coverage(passed, referenced_columns)
+        alternatives[passed] = Result(True, reason, (relation, *chosen), [*substituted, *carried]) & referential_coverage(passed, onto)
     if alternatives:
         return list(alternatives.values())
     match relation:
@@ -301,8 +349,18 @@ def _pairing(columns: _Columns, referenced_columns: _Columns) -> Result[bool]:
     return Result(True, "Columns pair by position", (*columns, *referenced_columns))
 
 
-def _known() -> list[ReferentialCoverage]:
-    return [coverage for coverage in current_arena().knowledge if isinstance(coverage, ReferentialCoverage)]
+@cache
+def _known() -> tuple[ReferentialCoverage, ...]:
+    return tuple(coverage for coverage in current_arena().knowledge if isinstance(coverage, ReferentialCoverage))
+
+
+@cache
+def _known_by_pairs() -> dict[frozenset[tuple[ir.OutputColumn, ir.OutputColumn]], list[ReferentialCoverage]]:
+    """The Knowledge of coverage, by the column pairs it covers."""
+    found: dict[frozenset[tuple[ir.OutputColumn, ir.OutputColumn]], list[ReferentialCoverage]] = {}
+    for coverage in _known():
+        found.setdefault(frozenset(zip(coverage.columns, coverage.referenced_columns)), []).append(coverage)
+    return found
 
 
 def _names(columns: _Columns) -> str:

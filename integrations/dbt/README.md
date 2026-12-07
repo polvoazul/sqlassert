@@ -53,18 +53,15 @@ Proved statically (a test here can be skipped):
 
 Not proved (the warehouse run still checks these):
   models/schema.yml  accepted_values_stg_orders_status__placed__shipped__returned  (test on stg_orders): its Property is not proved from the SQL
-
-Proved but untested (schema.yml additions):
-  models/schema.yml  customers.customer_id: not_null
 ```
 
-Three lists come out:
+Two lists come out:
 
 - **Proved statically:** tests the SQL already guarantees. Skip them.
 - **Not proved:** tests that still need the warehouse. Nothing is wrong; the
   SQL alone can't show the property.
-- **Proved but untested:** properties sqlassert proved that no test states.
-  Free `schema.yml` additions, which cost nothing to keep.
+
+What the SQL proves that no test states yet is `suggest`'s job (below).
 
 | Option | |
 |---|---|
@@ -131,7 +128,34 @@ it. dbt's own output goes to stderr, and its `target/` and `logs/` go to a
 temporary directory, leaving the project's alone (`--dbt-compile-inplace`
 compiles there instead, keeping dbt's partial-parse cache; a `--target-path`
 or `--log-path` after `--` is kept). Each model's suggestions print as soon as
-it is analyzed.
+it is analyzed. As in `sqlassert suggest`, a size of Unique Set is searched
+only where a Select has at most `--search-budget` combinations of its columns
+(default 20000; 0: always), and a `search-budget-exceeded` warning names
+each Select skipped.
+
+`--schema-yaml` lists a marker of a model's output as the `schema.yml` tests
+that state it of the model's table instead, ready to paste:
+
+```bash
+$ sqlassert-dbt suggest models/stg_orders.sql --trust-upstream-tests --schema-yaml
+stg_orders:
+  add to models/schema.yml:
+    models:
+      - name: stg_orders
+        columns:
+          - name: order_id
+            data_tests:
+              - not_null
+          - name: status
+            data_tests:
+              - not_null
+```
+
+A marker no standard test states stays a marker: a Unique Set of several
+nullable columns (`dbt_utils.unique_combination_of_columns` counts NULL equal
+to NULL), anything of an ephemeral model, which has no table, and a key of an
+incremental model unless it merges (or deletes and inserts) on that
+`unique_key`, since the table keeps rows of earlier runs.
 
 ## Markers in models
 

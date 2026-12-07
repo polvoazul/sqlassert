@@ -12,7 +12,9 @@ diff -- is derived from its edits.
 from __future__ import annotations
 
 import difflib
-from collections.abc import Iterable, Sequence
+from bisect import bisect_left
+from itertools import pairwise
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 from sqlglot.tokens import Token, TokenType
@@ -73,6 +75,11 @@ class Source:
             if not marker:
                 self.tokens.append(token)
         self._by_start = {token.start: index for index, token in enumerate(self.tokens)}
+        # Tokens do not overlap, so both lists are sorted: a lookup by offset
+        # bisects them rather than scanning a whole Program's tokens.
+        assert all(left.end < right.start for left, right in pairwise(self.tokens)), "tokens overlap or are out of order"
+        self._starts = [token.start for token in self.tokens]
+        self._ends = [token.end for token in self.tokens]
 
     def at(self, offset: int) -> int | None:
         """The token that starts at `offset`."""
@@ -80,11 +87,13 @@ class Source:
 
     def after(self, offset: int) -> int | None:
         """The first token that starts at or after `offset`."""
-        return next((index for index, token in enumerate(self.tokens) if token.start >= offset), None)
+        index = bisect_left(self._starts, offset)
+        return index if index < len(self.tokens) else None
 
     def before(self, offset: int) -> int | None:
         """The last token that ends at or before `offset`."""
-        return next((index for index in range(len(self.tokens) - 1, -1, -1) if self.tokens[index].end < offset), None)
+        index = bisect_left(self._ends, offset) - 1
+        return index if index >= 0 else None
 
     def is_(self, index: int | None, *types: TokenType) -> bool:
         return index is not None and 0 <= index < len(self.tokens) and self.tokens[index].token_type in types
@@ -125,7 +134,10 @@ class Source:
     def top_level(self, first: int, last: int, *types: TokenType) -> list[int]:
         """The tokens of `types` from `first` through `last` outside every
         nesting level that opens there. An AND that closes a BETWEEN is not one."""
-        found = []
+        return list(self.at_top_level(first, last, *types))
+
+    def at_top_level(self, first: int, last: int, *types: TokenType) -> Iterator[int]:
+        """`top_level`, one at a time: a caller wanting the first stops there."""
         depth = 0
         between = 0
         for index in range(first, last + 1):
@@ -139,8 +151,7 @@ class Source:
             elif depth == 0 and kind is TokenType.AND and between:
                 between -= 1
             elif depth == 0 and kind in types:
-                found.append(index)
-        return found
+                yield index
 
     def split(self, first: int, last: int, separator: TokenType) -> list[tuple[int, int]]:
         """The `(first, last)` tokens of each part of `first`..`last` between
@@ -161,9 +172,8 @@ class Source:
         spans = [(self.start(first), self.end(last)) for first, last in moved]
         pieces = []
         cursor = start
-        for token in self.tokens:
-            if token.end < start or token.start >= end:
-                continue
+        # The tokens with `token.end >= start` and `token.start < end`.
+        for token in self.tokens[bisect_left(self._ends, start):bisect_left(self._starts, end)]:
             if not any(left <= cursor and token.start <= right for left, right in spans):
                 pieces.extend(self._kept_in(cursor, token.start))
             cursor = token.end + 1

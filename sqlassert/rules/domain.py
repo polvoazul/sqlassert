@@ -38,7 +38,7 @@ from sqlassert.diagnostics import quoted
 from sqlassert import ir
 from sqlassert import properties as props
 from sqlassert.properties import EnumeratedDomain, ExhaustiveCase
-from sqlassert.python_engine import Result, Stratum, analysis, any_of, current_arena, unknown
+from sqlassert.python_engine import Result, Stratum, analysis, any_of, cache, current_arena, unknown
 from sqlassert.rules.equality import _equal_columns, _lax_equalities
 from sqlassert.rules.value_typing import _binary_text as _typed_binary_text, column_ref, exact_comparison
 from sqlassert.rules.nullability import _non_null_expression, non_null_column
@@ -167,13 +167,19 @@ def _own_domain(column: ir.OutputColumn) -> Result[Domain]:
     """`column`'s domain from Knowledge about it and from how its relation computes it."""
     arena = current_arena()
     sources: list[Result[Domain]] = [_computed_domain(column.get_relation(arena.program), column)]
-    for item in arena.knowledge:
-        match item:
-            case EnumeratedDomain(column=known, values=values) if known is column:
-                sources.append(Result(values, f"{quoted(column.name)} is known to be one of {_render(values)}", (column,), [any_of(arena.accepted_evidence(item))]))
-            case _:
-                pass  # Other Knowledge says nothing about values.
+    for item in _known_domains().get(column, ()):
+        sources.append(Result(item.values, f"{quoted(column.name)} is known to be one of {_render(item.values)}", (column,), [any_of(arena.accepted_evidence(item))]))
     return _intersection(column, sources)
+
+
+@cache
+def _known_domains() -> dict[ir.OutputColumn, list[EnumeratedDomain]]:
+    """The Knowledge of Enumerated Domains, by column: other Knowledge says nothing about values."""
+    found: dict[ir.OutputColumn, list[EnumeratedDomain]] = {}
+    for item in current_arena().knowledge:
+        if isinstance(item, EnumeratedDomain):
+            found.setdefault(item.column, []).append(item)
+    return found
 
 
 def _computed_domain(relation: ir.RelationExpr, column: ir.OutputColumn) -> Result[Domain]:

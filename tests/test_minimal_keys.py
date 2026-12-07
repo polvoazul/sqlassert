@@ -1,6 +1,6 @@
 """`minimal_keys`: the minimal Unique Sets of a relation, smallest first.
 
-The dbt plugin's added tests and the join Hazards enumerate keys through it.
+Suggestions and the join Hazards enumerate keys through it.
 """
 
 from __future__ import annotations
@@ -91,3 +91,72 @@ def test_a_wide_join_chain_finds_its_only_composite_key_without_searching_combin
 
     assert keys_of(sql, source) == [("id", "part")]
     assert probes[0] <= 3 * (payload_width + 2)
+
+
+def _exhaustive_keys(relation: ir.RelationExpr, max_size: int = 3) -> list[tuple[ir.OutputColumn, ...]]:
+    """What `minimal_keys` must find, by brute force: every minimal set of up
+    to `max_size` columns, smallest first in output order; when none, all the
+    columns, each dropped in output order while the rest stay unique."""
+    from itertools import combinations
+
+    from sqlassert.rules.column_set import RowIdentity
+
+    columns = relation.output_columns
+
+    def unique(members: tuple[ir.OutputColumn, ...]) -> bool:
+        closure = uniqueness._closure(relation, frozenset(members), frozenset(members))
+        return RowIdentity(relation) in closure.value.columns
+
+    keys = [
+        members
+        for size in range(1, max_size + 1)
+        for members in combinations(columns, size)
+        if unique(members)
+    ]
+    keys = [key for key in keys if not any(set(other) < set(key) for other in keys)]
+    if keys or not unique(columns):
+        return keys
+    members = columns
+    for column in columns:
+        rest = tuple(other for other in members if other is not column)
+        if rest and unique(rest):
+            members = rest
+    return [members]
+
+
+def test_the_pruned_search_finds_what_an_exhaustive_one_does():
+    import random
+
+    names = "abcdefg"
+    shuffled = random.Random(79)
+    schemas = [
+        ["a, b", "b, c", "c, d, e"],
+        ["a, b, c", "a, d", "e"],
+        ["a, b, c, d"],
+        ["b, c, d, e", "a, c, d, f"],
+        ["a, b", "a, c", "b, c"],
+        [],
+    ]
+    for _ in range(40):
+        schemas.append([
+            ", ".join(sorted(shuffled.sample(names, shuffled.randint(1, 5))))
+            for _ in range(shuffled.randint(1, 4))
+        ])
+    for keys in schemas:
+        declared = "".join(f", UNIQUE ({key})" for key in keys)
+        sql = f"CREATE TABLE t ({', '.join(f'{name} INTEGER' for name in names)}{declared});"
+        conversion = IrParser("duckdb").parse(SqlParser("duckdb").parse(sql))
+        (relation,) = conversion.program.named_relations
+        with Engine().session(conversion.program, conversion.knowledge, search_budget=0):
+            assert uniqueness.minimal_keys(relation) == _exhaustive_keys(relation), keys
+
+
+def test_a_singleton_search_over_the_budget_is_skipped_like_any_other():
+    sql = "CREATE TABLE t (a INTEGER UNIQUE, b INTEGER UNIQUE, c INTEGER UNIQUE, d INTEGER UNIQUE);"
+    conversion = IrParser("duckdb").parse(SqlParser("duckdb").parse(sql))
+    (relation,) = conversion.program.named_relations
+    with Engine().session(conversion.program, conversion.knowledge, search_budget=1) as arena:
+        keys = uniqueness.minimal_keys(relation)
+
+    assert [tuple(column.name for column in key) for key in keys] == [("d",)]
+    assert arena.over_budget == {relation: (1, 4)}

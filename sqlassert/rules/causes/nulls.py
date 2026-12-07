@@ -88,22 +88,28 @@ def _cause(leaf: Result, alias: ir.Alias | None, column: ir.OutputColumn, place:
     subjects = leaf.subjects
     join = next((subject for subject in subjects if isinstance(subject, ir.Join)), None)
     table = next((subject for subject in subjects if isinstance(subject, ir.NamedRelation)), None)
-    read = _Place(brief(alias.origin.detail), alias.origin) if alias is not None else place
     if join is not None and "padded" in leaf.reason:
         return Step(f"{brief(join.origin.detail)} pads {name}", False, join.origin, "sql", "padded",
                     ("on rows it does not match; an INNER JOIN, or a WHERE that rejects NULL there, removes the padding",))
     if table is not None and (source := next((subject for subject in subjects if isinstance(subject, ir.OutputColumn)), None)) is not None:
-        if (reader := reading_alias(column, source)) is not None:
-            read = _Place(brief(reader.origin.detail), reader.origin)
+        alias = reading_alias(column, source) or alias
+
+    def read() -> _Place:
+        """Where `column` is read. Only the Causes that name it render its SQL: an Alias's may be a whole query."""
+        return _Place(brief(alias.origin.detail), alias.origin) if alias is not None else place
+
     if table is not None and table.role is ir.RelationRole.TABLE and not table.is_schema_complete:
-        return Step(f"{read.subject}: no CREATE TABLE declares it, so whether {name} may be NULL is unknown", False, read.origin,
+        where = read()
+        return Step(f"{where.subject}: no CREATE TABLE declares it, so whether {name} may be NULL is unknown", False, where.origin,
                     "declare", "undeclared-table", ("declare it with CREATE TABLE, or analyze with a database connection",))
     if table is not None and "is nullable in" in leaf.reason:
         source = next((subject for subject in subjects if isinstance(subject, ir.OutputColumn)), column)
-        return Step(f"{read.subject}: {quoted(source.name)} is nullable", False, read.origin, "declare", "nullable-column",
+        where = read()
+        return Step(f"{where.subject}: {quoted(source.name)} is nullable", False, where.origin, "declare", "nullable-column",
                     (f"declare it NOT NULL in {table.name} if it holds",))
     if elements and "DECLARE NOT NULL ELEMENTS" in leaf.reason:
-        return Step(f"{read.subject}: {name} may hold a NULL element", False, read.origin, "declare", "nullable-elements",
+        where = read()
+        return Step(f"{where.subject}: {name} may hold a NULL element", False, where.origin, "declare", "nullable-elements",
                     (f"DECLARE NOT NULL ELEMENTS({column.name}) states it does not",))
     expression = next((subject for subject in subjects if isinstance(subject, ir.ScalarExpr)), None)
     written = f" ({brief(expression.origin.detail)})" if expression is not None else ""

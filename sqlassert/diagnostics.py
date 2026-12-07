@@ -47,6 +47,7 @@ INCOMPLETE_CATALOG_METADATA = "incomplete-catalog-metadata"
 INVALID_FOREIGN_KEY_CONSTRAINT = "invalid-foreign-key-constraint"
 MULTIPLE_ROOT_SELECTS = "multiple-root-selects"
 RECURSIVE_VIEW_DEFINITION = "recursive-view-definition"
+SEARCH_BUDGET_EXCEEDED = "search-budget-exceeded"
 SQL_PARSE_FAILED = "sql-parse-failed"
 UNANALYZED_ASSERTION = "unanalyzed-assertion"
 UNATTACHED_MARKER = "unattached-marker"
@@ -69,6 +70,9 @@ class Diagnostic:
     code: str
     message: str
     origin: Origin | None = None
+    # The relation it is about, by name, when it is about one: for a caller
+    # that reports it with that relation rather than where it was found.
+    relation: str | None = None
 
 
 # Warnings about the SQL itself, which no connection answers: `analyze_database` keeps them.

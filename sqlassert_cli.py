@@ -20,6 +20,11 @@ def main(argv: list[str] | None = None) -> int:
     suggest_command.add_argument(
         "--max-size", type=int, default=argparse.SUPPRESS, help="widest Unique Set searched exhaustively"
     )
+    suggest_command.add_argument(
+        "--search-budget", type=_count, default=argparse.SUPPRESS, metavar="N",
+        help="search a size of Unique Set only when a Select has at most N combinations of its columns "
+        "(default 20000; 0: always)",
+    )
     suggest_command.add_argument("--explain", action="store_true", help="print each suggestion's evidence")
     suggest_command.add_argument(
         "--annotate", action="store_true",
@@ -57,6 +62,14 @@ def main(argv: list[str] | None = None) -> int:
     return _suggest(arguments)
 
 
+def _count(text: str) -> int:
+    """A count option's value: a whole number, 0 or more."""
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"{text} is not a count (0 or more)")
+    return value
+
+
 def _suggest(arguments: argparse.Namespace) -> int:
     from sqlassert import check
     from sqlassert.suggest import Rewrite, SuggestType, suggest
@@ -66,7 +79,7 @@ def _suggest(arguments: argparse.Namespace) -> int:
     except check.UsageError as error:
         print(f"sqlassert suggest: {error}", file=sys.stderr)
         return check.EXIT_USAGE
-    options = {name: getattr(arguments, name) for name in ("dialect", "max_size") if hasattr(arguments, name)}
+    options = {name: getattr(arguments, name) for name in ("dialect", "max_size", "search_budget") if hasattr(arguments, name)}
     report = suggest(sql, **options)
     for diagnostic in report.diagnostics:
         print(f"{diagnostic.code}: {diagnostic.message}", file=sys.stderr)

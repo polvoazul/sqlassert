@@ -3,7 +3,7 @@ its symbols, lowers its queries, and returns an `IrConversionResult`."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 
 from sqlglot import Expr, exp
@@ -157,23 +157,35 @@ class IrParser(_Schema, _Scopes, _Queries, _Sources, _ValueTypes, _Joins, _Selec
         for statement in (*ast.create_statements, ast.root_select):
             if statement is None:
                 continue
-            for node in statement.find_all(exp.Identifier):
-                if self.dialect == "postgres" and node.quoted and node.name != node.name.lower() and node.find_ancestor(exp.Collate, exp.CollateColumnConstraint) is None:
-                    diagnostic = Diagnostic(diag.UNSUPPORTED_CONSTRUCT, "case-sensitive quoted PostgreSQL identifiers are not supported", self._origin(node))
-                    return IrConversionResult(ir.Program(), (), (diagnostic,))
-            for collate in statement.find_all(exp.Collate, exp.CollateColumnConstraint):
-                # Every COLLATE warns where it is written, whatever reads it.
-                written = collate.find_ancestor(exp.ColumnDef) if isinstance(collate, exp.CollateColumnConstraint) else collate
-                self._warnings.append(Diagnostic(
-                    diag.UNSUPPORTED_CONSTRUCT,
-                    "COLLATE is not supported by sqlassert yet: only the dialect's default collation is, so facts that "
-                    "compare its values are unknown",
-                    self._origin(written or collate, _source_line(written or collate)),
-                ))
-            for table in statement.find_all(exp.Table):
-                if any("." in part.name for part in table.parts if isinstance(part, exp.Identifier)):
-                    diagnostic = Diagnostic(diag.UNSUPPORTED_CONSTRUCT, "dots inside quoted relation identifiers are not supported", self._origin(table))
-                    return IrConversionResult(ir.Program(), (), (diagnostic,))
+            # One walk finds the first identifier and table sqlassert cannot
+            # read, and every COLLATE; an identifier is reported first.
+            identifier = dotted = None
+            for node in statement.walk():
+                match node:
+                    case exp.Identifier() if (
+                        identifier is None and self.dialect == "postgres" and node.quoted and node.name != node.name.lower()
+                        and node.find_ancestor(exp.Collate, exp.CollateColumnConstraint) is None
+                    ):
+                        identifier = node
+                    case exp.Collate() | exp.CollateColumnConstraint():
+                        # Every COLLATE warns where it is written, whatever reads it.
+                        written = node.find_ancestor(exp.ColumnDef) if isinstance(node, exp.CollateColumnConstraint) else node
+                        self._warnings.append(Diagnostic(
+                            diag.UNSUPPORTED_CONSTRUCT,
+                            "COLLATE is not supported by sqlassert yet: only the dialect's default collation is, so facts that "
+                            "compare its values are unknown",
+                            self._origin(written or node, _source_line(written or node)),
+                        ))
+                    case exp.Table() if dotted is None and any("." in part.name for part in node.parts if isinstance(part, exp.Identifier)):
+                        dotted = node
+                    case _:
+                        pass
+            if identifier is not None:
+                diagnostic = Diagnostic(diag.UNSUPPORTED_CONSTRUCT, "case-sensitive quoted PostgreSQL identifiers are not supported", self._origin(identifier))
+                return IrConversionResult(ir.Program(), (), (diagnostic,))
+            if dotted is not None:
+                diagnostic = Diagnostic(diag.UNSUPPORTED_CONSTRUCT, "dots inside quoted relation identifiers are not supported", self._origin(dotted))
+                return IrConversionResult(ir.Program(), (), (diagnostic,))
         for statement in ast.create_statements:
             match statement:
                 case exp.Create(kind="INDEX"):
@@ -234,6 +246,7 @@ class IrParser(_Schema, _Scopes, _Queries, _Sources, _ValueTypes, _Joins, _Selec
                 f"table {symbol.name} has no CREATE TABLE in the program, so its keys, nullability and column types are unknown: "
                 "declare it with CREATE TABLE, or analyze with a database connection (analyze_database)",
                 replace(symbol.origin, line=symbol.first_line or symbol.origin.line),
+                relation=symbol.name,
             )
             for symbol in self._symbols
             if symbol.role is ir.RelationRole.TABLE and symbol.statement is None
@@ -244,6 +257,15 @@ class IrParser(_Schema, _Scopes, _Queries, _Sources, _ValueTypes, _Joins, _Selec
         explanation points at (`rules/causes`)."""
         return _placed(self._origin(node), node)
 
+    def _written(self, node: Expr) -> Callable[[], str]:
+        """What writes out `node`'s SQL, for an IR node's description: only a report reads one.
+
+        Every renderer captures the dialect, never the parser: a kept report
+        must not keep the parser's symbols and indexes alive."""
+        dialect = self.dialect
+        return lambda: node.sql(dialect=dialect)
+
     def _origin(self, node: Expr, line: int | None = None) -> Origin:
         # A star's expansion names a merged USING column by a qualifier no SQL can write (`_merge_using`).
-        return Origin(SQL, written_sql(node, self.dialect).replace(_USING_QUALIFIER, "using"), line)
+        dialect = self.dialect
+        return Origin(SQL, lambda: written_sql(node, dialect).replace(_USING_QUALIFIER, "using"), line)

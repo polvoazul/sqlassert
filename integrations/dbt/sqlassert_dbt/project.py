@@ -22,18 +22,18 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from sqlassert_dbt.expectations import Expectation, PropertyKind, expectations
+from sqlassert_dbt.expectations import Expectation, expectations
 from sqlassert_dbt.manifest import Catalog, CatalogTable, Column, Manifest, ManifestError, Relation, load_catalog, load_manifest
 from sqlassert_dbt.program import (
     QUERY_MATERIALIZATIONS, Body, BranchResult, Builder, Suggested, SuggestResult, _canonical, raw_line_of,
 )
 from sqlassert_dbt.report import (
-    DbtReport, Location, MarkerOutcome, ModelSuggestion, Problem, Status, SuggestReport, TestOutcome, Untested,
+    DbtReport, Location, MarkerOutcome, ModelSuggestion, Problem, Status, SchemaTest, SuggestReport, TestOutcome,
 )
 from sqlassert.dialects import MODELLED_DIALECTS
 from sqlassert.discovery import DatabaseKnowledgeFetcher
+from sqlassert.python_engine import DEFAULT_SEARCH_BUDGET
 from sqlassert.rewrites import SuggestType
-from sqlassert.ir.model import LiteralValue
 from sqlassert.reporting import Outcome
 from sqlassert.sql_parse import _marker_shapes
 
@@ -89,13 +89,15 @@ def suggest_models(
     project_dir: Path, files: list[str], *, manifest_path: Path | None = None, dialect: str | None = None,
     trust_upstream_tests: bool = False, catalog_path: Path | None = None, read_catalog: bool = True,
     on_model: Callable[[SuggestReport], None] | None = None, fetcher: DatabaseKnowledgeFetcher | None = None,
+    search_budget: int = DEFAULT_SEARCH_BUDGET,
 ) -> SuggestReport:
     """What `sqlassert suggest` finds in each model whose file is one of
     `files` (paths relative to `project_dir`; a directory stands for every
     model of the project under it, "." for all), with the relations each
     reads declared as `analyze_project` declares them. `on_model` is called
     with each model's part of the report as soon as it is analyzed, and last
-    with the warnings about what they read. `fetcher` as in `analyze_project`."""
+    with the warnings about what they read. `fetcher` as in `analyze_project`;
+    `search_budget` as in `sqlassert.suggest`."""
     analysis = _analysis(project_dir, manifest_path, trust_upstream_tests, catalog_path, read_catalog, fetcher)
     manifest = analysis.manifest
     by_path = {
@@ -117,7 +119,7 @@ def suggest_models(
             )
         models.extend(model for model in found if model not in models)
     parts = []
-    for part in analysis.suggest(dialect, models):
+    for part in analysis.suggest(dialect, models, search_budget):
         if on_model is not None:
             on_model(part)
         parts.append(part)
@@ -159,6 +161,8 @@ class _Analysis:
     project_dir: Path = Path(".")
     read_catalog: bool = True
     fetcher: DatabaseKnowledgeFetcher | None = None
+    # The last `run`'s Builder, built and checked, for a caller that inspects its Program further.
+    builder: Builder | None = None
 
     def _builder(self, dialect: str, problems: list[Problem]) -> Builder:
         columns, found = _catalog_columns(self.manifest, self.catalog, self.project_dir, dialect)
@@ -172,12 +176,12 @@ class _Analysis:
         dialect = self._dialect(requested, problems)
         tests: list[TestOutcome] = []
         markers: list[MarkerOutcome] = []
-        untested: list[Untested] = []
         builder = self._builder(dialect, problems) if dialect is not None else None
         relations = sorted(self.manifest.relations.values(), key=lambda relation: relation.unique_id)
         if builder is not None:
             builder.build(relation for relation in relations if relation.resource_type == "model" and self._unanalyzed(relation) is None)
             builder.check()
+        self.builder = builder
         for relation in relations:
             own = [e for e in self.expectations if e.node == relation.unique_id]
             if builder is None:
@@ -186,15 +190,18 @@ class _Analysis:
             outcome = self._model(builder, relation, own)
             tests.extend(outcome.tests)
             markers.extend(outcome.markers)
-            untested.extend(outcome.untested)
             problems.extend(outcome.problems)
         if builder is not None:
             problems.extend(self._shared_problems(builder))
-        return DbtReport(dialect, tuple(tests), tuple(markers), tuple(untested), tuple(_unique(problems)))
+        return DbtReport(dialect, tuple(tests), tuple(markers), tuple(_unique(problems)))
 
-    def suggest(self, requested: str | None, models: list[Relation]) -> Iterator[SuggestReport]:
+    def suggest(
+        self, requested: str | None, models: list[Relation], search_budget: int = DEFAULT_SEARCH_BUDGET,
+    ) -> Iterator[SuggestReport]:
         """One report per model as it is analyzed, then one of the warnings
-        about what they read (or, for an unsupported dialect, that error alone)."""
+        about what they read (or, for an unsupported dialect, that error alone).
+        A model with a body left unrendered gets no marker searched: one
+        must hold in every run dbt may do, so none would be listed."""
         problems: list[Problem] = []
         dialect = self._dialect(requested, problems)
         if dialect is None:
@@ -203,7 +210,7 @@ class _Analysis:
         builder = self._builder(dialect, problems)
         analyzed = [relation for relation in models if self._unanalyzed(relation) is None]
         builder.build(analyzed)
-        with builder.suggester(analyzed) as suggester:
+        with builder.suggester(analyzed, search_budget) as suggester:
             for relation in models:
                 unanalyzed = self._unanalyzed(relation)
                 if unanalyzed is not None:
@@ -219,7 +226,7 @@ class _Analysis:
                         "warning", Location(relation.original_file_path), relation.name,
                     ))
                 own = [e for e in self.expectations if e.node == relation.unique_id]
-                results = builder.suggest(suggester, relation, own)
+                results = builder.suggest(suggester, relation, own, markers=bodies.unrendered is None)
                 found.extend(self._problems(relation, list(zip(bodies.bodies, results))))
                 suggested = _combined(relation, results, complete=bodies.unrendered is None)
                 yield SuggestReport(dialect, (relation.name,), tuple(suggested), tuple(_unique(found)))
@@ -323,8 +330,6 @@ class _Analysis:
             outcome.tests.append(self._test(expectation, relation, results, complete, found.unrendered))
         outcome.markers.extend(self._markers(relation, results, found.unrendered))
         outcome.problems.extend(self._problems(relation, results))
-        if complete and relation.materialized != "ephemeral":
-            outcome.untested.extend(self._untested(relation, own, results))
         return outcome
 
     def _outcome(self, e: Expectation, relation: Relation, status: Status, reason: str, explanation: str = "") -> TestOutcome:
@@ -343,35 +348,10 @@ class _Analysis:
         explanation = found[0].explanation
         if not complete:
             return self._outcome(e, relation, Status.NOT_PROVED, unrendered or "a branch was not analyzed", explanation)
-        reason = self._materialization_gap(e, relation)
+        reason = _materialization_gap(e.asserted, e.columns, relation)
         if reason is not None:
             return self._outcome(e, relation, Status.NOT_PROVED, reason, explanation)
         return self._outcome(e, relation, Status.PROVED, "", explanation)
-
-    def _materialization_gap(self, e: Expectation, relation: Relation) -> str | None:
-        """Why a Property of the model's query is not one of its relation, or None."""
-        if relation.materialized in QUERY_MATERIALIZATIONS | {"ephemeral"}:
-            return None
-        if relation.materialized != "incremental":
-            return f"a {relation.materialized} materialization's rows are not known to be its query's"
-        match e.asserted:
-            case "not_null" | "enum":
-                return None  # Every row of the table came from one batch.
-            case "unique" | "key":
-                if relation.incremental_predicates:
-                    return (
-                        "its incremental_predicates can keep an earlier row out of the match on its unique_key, "
-                        "so a key of every batch is not one of the table"
-                    )
-                key = {column.lower() for column in relation.unique_key}
-                if relation.incremental_strategy in _REPLACING_STRATEGIES and key == {column.lower() for column in e.columns}:
-                    return None
-                return (
-                    "an incremental table keeps rows of earlier runs, so a key of every batch is a key of the table only "
-                    "under a merge or delete+insert strategy on that unique_key"
-                )
-            case _:
-                return "an incremental table keeps rows of earlier runs, whose references may since have gone"
 
     def _markers(self, relation: Relation, results: list[tuple[Body, BranchResult]], unrendered: str | None) -> list[MarkerOutcome]:
         grouped: dict[tuple, list] = {}
@@ -412,37 +392,15 @@ class _Analysis:
                 found.append(Problem(diagnostic.code, message, "warning" if problem.warning else "error", location, relation.name))
         return found
 
-    def _untested(self, relation: Relation, own: list[Expectation], results: list[tuple[Body, BranchResult]]) -> list[Untested]:
-        incremental = relation.materialized == "incremental"
-        if relation.materialized not in QUERY_MATERIALIZATIONS and not incremental:
-            return []
-        additions = [
-            {(a.kind, a.columns, a.values): a for a in result.additions
-             if not incremental or a.kind in {"not_null", "enum"}}
-            for _, result in results
-        ]
-        common = [addition for key, addition in additions[0].items() if all(key in other for other in additions[1:])]
-        stated = [(e.asserted, {c.lower() for c in e.columns}) for e in own]
-        location = Location(relation.patch_path or relation.original_file_path)
-        found = []
-        for addition in common:
-            columns = {column.lower() for column in addition.columns}
-            entry = _schema_entry(addition.kind, addition.columns, addition.values, stated, columns)
-            if entry is not None:
-                column = addition.columns[0] if len(addition.columns) == 1 else None
-                found.append(Untested(relation.name, location, column, entry, addition.explanation))
-        return found
-
 
 @dataclass
 class _ModelOutcome:
     tests: list[TestOutcome]
     markers: list[MarkerOutcome]
-    untested: list[Untested]
     problems: list[Problem]
 
     def __init__(self) -> None:
-        self.tests, self.markers, self.untested, self.problems = [], [], [], []
+        self.tests, self.markers, self.problems = [], [], []
 
 
 def _catalog_columns(
@@ -548,9 +506,48 @@ def _combined(relation: Relation, results: list[SuggestResult], *, complete: boo
             Location(relation.original_file_path, raw_line) if raw_line is not None
             else Location(relation.compiled_path or relation.original_file_path, item.line),
             item.suggest_type.value, item.label, item.kind, item.text, item.explanation, item.diff,
+            *_schema_tests(relation, item.tests),
         )
         for item, raw_line in placed
     ]
+
+
+def _schema_tests(relation: Relation, tests: tuple[SchemaTest, ...]) -> tuple[tuple[SchemaTest, ...], str | None]:
+    """`tests`, and the model's schema.yml, when each holds of the table dbt
+    builds; else none: the marker alone states it."""
+    if not tests or relation.materialized == "ephemeral":
+        return (), None
+    if any(_materialization_gap(test.kind, test.columns, relation) is not None for test in tests):
+        return (), None
+    return tests, relation.patch_path
+
+
+def _materialization_gap(asserted: str | None, columns: tuple[str, ...], relation: Relation) -> str | None:
+    """Why a Property of the model's query (`asserted` of `columns`, as an
+    Expectation names it) is not one of its relation, or None."""
+    if relation.materialized in QUERY_MATERIALIZATIONS | {"ephemeral"}:
+        return None
+    if relation.materialized != "incremental":
+        return f"a {relation.materialized} materialization's rows are not known to be its query's"
+    match asserted:
+        case "not_null" | "enum":
+            return None  # Every row of the table came from one batch.
+        case "unique" | "key":
+            if relation.incremental_predicates:
+                return (
+                    "its incremental_predicates can keep an earlier row out of the match on its unique_key, "
+                    "so a key of every batch is not one of the table"
+                )
+            key = {column.lower() for column in relation.unique_key}
+            if relation.incremental_strategy in _REPLACING_STRATEGIES and key == {column.lower() for column in columns}:
+                return None
+            return (
+                "an incremental table keeps rows of earlier runs, so a key of every batch is a key of the table only "
+                "under a merge or delete+insert strategy on that unique_key"
+            )
+        case _:
+            return "an incremental table keeps rows of earlier runs, whose references may since have gone"
+
 
 
 _BLOCK_END = re.compile(r"\s*\{%-?\s*end\w*\s*-?%\}\s*")
@@ -563,34 +560,6 @@ def _past_block_ends(raw_code: str, line: int) -> int:
     while line < len(lines) and _BLOCK_END.fullmatch(lines[line]):
         line += 1
     return line
-
-
-def _schema_entry(
-    kind: PropertyKind, columns: tuple[str, ...], values: tuple[LiteralValue, ...],
-    stated: list[tuple[PropertyKind | None, set[str]]], members: set[str],
-) -> str | None:
-    """The schema.yml test stating a proved Property, None when a test already
-    states it or no standard test does (a nullable composite Unique Set)."""
-    def tested(*kinds: str) -> bool:
-        return any(asserted in kinds and found == members for asserted, found in stated)
-
-    match kind:
-        case "not_null":
-            return None if tested("not_null") or any(a == "key" and members <= found for a, found in stated) else "not_null"
-        case "enum":
-            if tested("enum"):
-                return None
-            listed = ", ".join(value.sql() if value.type == "string" else value.text for value in values)
-            quote = "" if all(value.type == "string" for value in values) else ", quote: false"
-            return f"accepted_values: {{values: [{listed}]{quote}}}"
-        case "unique" | "key" if len(columns) == 1:
-            return None if tested("unique", "key") else "unique"
-        case "key":
-            if tested("unique", "key"):
-                return None
-            return f"dbt_utils.unique_combination_of_columns: {{combination_of_columns: [{', '.join(columns)}]}}"
-        case _:
-            return None
 
 
 def _raw_lines_in(message: str, body: Body) -> str:

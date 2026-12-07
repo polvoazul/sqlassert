@@ -21,6 +21,7 @@ import re
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from functools import cache, cached_property
 
 import sqlglot
 from sqlglot import exp
@@ -29,9 +30,10 @@ from sqlglot.tokens import TokenType
 
 from sqlassert import diagnostics as diag
 from sqlassert import ir
-from sqlassert_dbt.expectations import Expectation, PropertyKind
+from sqlassert_dbt.expectations import Expectation
 from sqlassert_dbt.jinja import Rendered, Unrenderable, align, has_incremental_branch, render
 from sqlassert_dbt.manifest import Column, Relation
+from sqlassert_dbt.report import SchemaTest, needs_quoting, schema_entry
 from sqlassert.diagnostics import Diagnostic
 from sqlassert.discovery import DatabaseKnowledgeFetcher
 from sqlassert.edits import unified_diff
@@ -45,14 +47,12 @@ from sqlassert.properties import (
     EnumeratedDomain, NonNullColumn, NonNullColumns, NonNullUniqueSet, Property, ReferentialCoverage,
     UniqueSet,
 )
-from sqlassert.python_engine import Engine
+from sqlassert.python_engine import DEFAULT_SEARCH_BUDGET, Arena, Engine
 from sqlassert.reporting import AssertionReport, Outcome, Report
-from sqlassert.rules.domain import _domain
 from sqlassert.rules.value_typing import _binary_text, _comparison_type, _identity_comparison
-from sqlassert.rules.uniqueness import minimal_keys
 from sqlassert.hazards import Hazard
 from sqlassert.sql_parse import ParsedProgram, SqlParser, _marker_shapes
-from sqlassert.suggest import MAX_ENUM_VALUES, Suggester, Suggestion
+from sqlassert.suggest import Suggester, Suggestion, SuggestionReport
 
 # Materializations whose relation holds exactly the rows of the model's query
 # when its children are built. An incremental model's table keeps rows of
@@ -84,6 +84,16 @@ class Body:
 
     def in_injected(self, offset: int) -> bool:
         return any(start <= offset < end for start, end in self.injected)
+
+    @cached_property
+    def markers(self) -> tuple[re.Match[str], ...]:
+        """The marker shapes in `text`, which every Diagnostic on the body asks for again."""
+        return tuple(_marker_shapes(self.text))
+
+    @cached_property
+    def raw_markers(self) -> tuple[re.Match[str], ...]:
+        """The marker shapes in `raw_code`."""
+        return tuple(_marker_shapes(self.raw_code))
 
 
 @dataclass(frozen=True)
@@ -278,21 +288,10 @@ class Problem:
 
 
 @dataclass(frozen=True)
-class Addition:
-    """A Property proved of the model and tested by nothing: `kind` and its columns (and values)."""
-
-    kind: PropertyKind
-    columns: tuple[str, ...]
-    values: tuple[ir.LiteralValue, ...] = ()
-    explanation: str = ""
-
-
-@dataclass(frozen=True)
 class BranchResult:
     tests: dict[str, TestResult] = field(default_factory=dict)
     markers: tuple[MarkerResult, ...] = ()
     problems: tuple[Problem, ...] = ()
-    additions: tuple[Addition, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -300,7 +299,8 @@ class Suggested:
     """A Rewrite, marker or Hazard `sqlassert suggest` finds in a model's
     SQL: `line` in its body, `raw_line` in its file when known; `kind` the
     rewrite, Property or concern; `text` the marker to paste or the message;
-    `diff` a Rewrite's diff against the body, its compiled SQL."""
+    `diff` a Rewrite's diff against the body, its compiled SQL; `tests` the
+    schema.yml tests stating a marker of the Root Select (`_Stated.tests`)."""
 
     suggest_type: SuggestType
     line: int
@@ -311,6 +311,7 @@ class Suggested:
     explanation: str
     trailing: bool = False
     diff: str = ""
+    tests: tuple[SchemaTest, ...] = ()
 
 
 def _compiled_diff(rewrite: Rewrite, statement: Statement) -> str | None:
@@ -345,6 +346,10 @@ class Statement:
     tests: tuple[Expectation, ...]
     asserted: dict[ir.Assertion, Expectation] = field(default_factory=dict)
     unplaced: dict[str, TestResult] = field(default_factory=dict)
+    # Its Attachment Sites, once converted, and of them its Root Select's:
+    # the one a marker of the model's output attaches to.
+    sites: tuple[AttachmentSite, ...] = ()
+    root: AttachmentSite | None = None
 
     @property
     def body_lines(self) -> int:
@@ -363,6 +368,7 @@ class Statement:
         return 0 <= site.offset - self.first_offset <= len(self.body.text) and self.local(site.line) is not None
 
 
+@cache
 def _previous(relation_name: str, dialect: str) -> str:
     """How an incremental model's batch reads its own table (`{{ this }}`):
     a table of its own with unknown columns, never the model's table, whose
@@ -416,6 +422,47 @@ class _Stated:
             case _:
                 return marker
 
+    def tests(self, property: Property, order: Iterable[ir.OutputColumn]) -> tuple[SchemaTest, ...]:
+        """The schema.yml tests that state the part of `property` no test
+        states (as `untested` cuts its marker); () when no standard test can:
+        a Unique Set of several nullable columns, which
+        `dbt_utils.unique_combination_of_columns` does not prove (NULL equals
+        NULL there), or an Enumerated Domain of mixed types."""
+        def names(columns: frozenset[ir.OutputColumn]) -> list[str]:
+            return [column.name for column in order if column in columns]
+
+        def not_null(columns: frozenset[ir.OutputColumn]) -> list[SchemaTest]:
+            return [SchemaTest("not_null", (name,), "not_null") for name in names(columns) if name.lower() not in self.non_null]
+
+        match property:
+            case NonNullColumns(columns=columns):
+                return tuple(not_null(columns))
+            case UniqueSet(columns=columns):
+                strict = isinstance(property, NonNullUniqueSet)
+                found = not_null(columns) if strict else []
+                if _names(columns) in self.unique:
+                    return tuple(found)
+                members = names(columns)
+                if len(members) == 1:
+                    return (SchemaTest("unique", tuple(members), "unique"), *found)
+                if not strict:
+                    return ()
+                arguments: dict[str, object] = {"combination_of_columns": members}
+                if any(needs_quoting(name) for name in members):
+                    arguments["quote_columns"] = True
+                combination = schema_entry({"dbt_utils.unique_combination_of_columns": arguments})
+                return (SchemaTest("key", tuple(members), combination), *found)
+            case EnumeratedDomain(column=column, values=values):
+                if (column.name.lower(), frozenset(values)) in self.enums or len({value.type for value in values}) != 1:
+                    return ()
+                # Written as SQL literals when not strings (`quote: false`).
+                listed: dict[str, object] = {"values": sorted(value.text for value in values)}
+                if any(value.type != "string" for value in values):
+                    listed["quote"] = False
+                return (SchemaTest("enum", (column.name,), schema_entry({"accepted_values": listed})),)
+            case _:
+                return ()
+
 
 def _names(columns: Iterable[ir.OutputColumn]) -> frozenset[str]:
     return frozenset(column.name.lower() for column in columns)
@@ -465,9 +512,20 @@ class Builder:
     _sql: str = ""
     _ast: ParsedProgram | None = None
     _conversion: IrConversionResult | None = None
+    # Each Attachment Site's relation, once converted.
+    _site_relations: dict[AttachmentSite, ir.RelationExpr | ir.SimpleCase] = field(default_factory=dict)
     _report: Report | None = None
+    # The statements' first lines (less one, for the `create view` line), in
+    # order, and the statements; then the checked report's Assertions and
+    # Diagnostics, and the Program's own Diagnostics, by statement.
+    _starts: tuple[list[int], list[Statement]] | None = None
+    _checked: tuple[dict[int, list[AssertionReport]], dict[int, list[tuple[Diagnostic, bool]]]] | None = None
+    _lowered: dict[int, list[tuple[Diagnostic, bool]]] | None = None
     # Each Assertion's report, once checked: the tests' are found by their Assertion.
     _outcomes: dict[ir.Assertion, AssertionReport] = field(default_factory=dict)
+    _name_set: frozenset[str] | None = None
+    # The Arena `check` analyzed the Program in, for a caller that inspects it further.
+    _arena: Arena | None = None
     _read: set[str] = field(default_factory=set)
 
     def branches(self, model: Relation) -> Branches:
@@ -623,9 +681,46 @@ class Builder:
         program = conversion.program
         named = _named(program)
         self._statements = {node: [self._bind(statement, named) for statement in found] for node, found in self._statements.items()}
+        self._place_sites(program, named)
+        self._site_relations = dict(program.attachment_sites)
         assertions = (*program.assertions, *(assertion for statement in self._all() for assertion in statement.asserted))
         declarations = (*program.declarations, *self._declarations(program, conversion.knowledge, reached))
         self._conversion = replace(conversion, program=replace(program, assertions=assertions, declarations=declarations))
+        self._arena = None
+
+    def _place_sites(self, program: ir.Program, named: Mapping[str, ir.NamedRelation]) -> None:
+        """Give each statement its Attachment Sites, found once for all of
+        them, and its Root Select's: the site of the Select its view reads
+        as a FROM subquery. A Select within the model may be aliased as the
+        model is, so the site is told by its relation, not its label."""
+        placed = sorted(
+            ((statement.first_offset, node, index) for node, found in self._statements.items() for index, statement in enumerate(found)),
+            key=lambda start: start[0],
+        )
+        starts = [start for start, _, _ in placed]
+        sites: dict[tuple[str, int], list[AttachmentSite]] = {}
+        roots: dict[int, tuple[str, int]] = {}
+        for _, node, index in placed:
+            view = named.get(_canonical(self._statements[node][index].name, self.dialect))
+            if view is not None and isinstance(view.body, ir.Alias):
+                roots[id(view.body.source)] = (node, index)
+        root_of: dict[tuple[str, int], AttachmentSite] = {}
+        for site, relation in program.attachment_sites:
+            at = bisect_right(starts, site.offset) - 1
+            if at < 0:
+                continue
+            _, node, index = placed[at]
+            if self._statements[node][index].has_site(site):
+                sites.setdefault((node, index), []).append(site)
+                if site.trailing and roots.get(id(relation)) == (node, index):
+                    root_of[(node, index)] = site
+        self._statements = {
+            node: [
+                replace(statement, sites=tuple(sites.get((node, index), ())), root=root_of.get((node, index)))
+                for index, statement in enumerate(found)
+            ]
+            for node, found in self._statements.items()
+        }
 
     def _referenced(self, expectation: Expectation) -> Relation | None:
         return self.relations.get(expectation.referenced or "")
@@ -734,14 +829,16 @@ class Builder:
             if line is None or self._holding(line) is None:
                 self.loose.append((diagnostic, warning))
 
-    def _names(self) -> set[str]:
+    def _names(self) -> frozenset[str]:
         """How the Program names every relation of the project, and every
         incremental model's previous run."""
-        names = {_canonical(relation.relation_name, self.dialect) for relation in self.relations.values()}
-        return names | {
-            _canonical(_previous(relation.relation_name, self.dialect), self.dialect)
-            for relation in self.relations.values() if relation.relation_name and relation.materialized == "incremental"
-        }
+        if self._name_set is None:
+            names = {_canonical(relation.relation_name, self.dialect) for relation in self.relations.values()}
+            self._name_set = frozenset(names | {
+                _canonical(_previous(relation.relation_name, self.dialect), self.dialect)
+                for relation in self.relations.values() if relation.relation_name and relation.materialized == "incremental"
+            })
+        return self._name_set
 
     def _table(self, relation: Relation) -> str | None:
         """A table's CREATE, when all its columns are known. Under a fetcher
@@ -760,9 +857,8 @@ class Builder:
         """Analyze the Program: every statement's assertions, once."""
         assert self._conversion is not None and self._ast is not None
         conversion = self._conversion
-        self._report = Engine().run(
-            conversion.program, conversion.knowledge, self._ast.diagnostics + conversion.diagnostics, conversion.warnings,
-        )
+        self._arena = Arena(conversion.program, conversion.knowledge)
+        self._report = Engine().run_in(self._arena, self._ast.diagnostics + conversion.diagnostics, conversion.warnings)
         self._outcomes = dict(zip(conversion.program.assertions, self._report.assertions, strict=True))
 
     def analyze(self, model: Relation) -> list[tuple[Body, BranchResult]]:
@@ -771,14 +867,37 @@ class Builder:
             return self._left_out[model.unique_id]
         report = self._report
         assert report is not None and self._conversion is not None
+        if self._checked is None:
+            self._checked = (
+                self._by_statement(report.assertions, _span_line),
+                self._by_statement(_flagged(report.diagnostics, report.warnings), lambda flagged: _line(flagged[0])),
+            )
+        assertions, diagnostics = self._checked
         found = []
         for statement in self._statements.get(model.unique_id, []):
             found.append((statement.body, BranchResult(
                 tests={**statement.unplaced, **self._tests(statement)},
-                markers=_markers(report, statement),
-                problems=_problems(report.diagnostics, report.warnings, statement, self._names()),
-                additions=self._additions(statement),
+                markers=_markers(assertions.get(statement.first_line, ()), statement),
+                problems=_problems(diagnostics.get(statement.first_line, ()), statement, self._names()),
             )))
+        return found
+
+    def _by_statement[T](self, items: Iterable[T], line_of: Callable[[T], int | None]) -> dict[int, list[T]]:
+        """`items` by the first line of the statement holding each one's
+        Program line (`line_of`), in order: found once for every statement,
+        not by each statement looking at all of them."""
+        if self._starts is None:
+            ordered = sorted(self._all(), key=lambda statement: statement.first_line)
+            self._starts = ([statement.first_line - 1 for statement in ordered], ordered)
+        starts, ordered = self._starts
+        found: dict[int, list[T]] = {}
+        for item in items:
+            line = line_of(item)
+            if line is None:
+                continue
+            at = bisect_right(starts, line) - 1
+            if at >= 0 and ordered[at].holds(line):
+                found.setdefault(ordered[at].first_line, []).append(item)
         return found
 
     def _tests(self, statement: Statement) -> dict[str, TestResult]:
@@ -788,39 +907,41 @@ class Builder:
             results[expectation.unique_id] = TestResult(outcome.outcome is Outcome.PROVED, _explained(outcome, None))
         return results
 
-    def suggester(self, models: Iterable[Relation]) -> Suggester:
+    def suggester(self, models: Iterable[Relation], search_budget: int = DEFAULT_SEARCH_BUDGET) -> Suggester:
         """A Suggester over the Program, for the bodies of `models` only."""
         assert self._conversion is not None and self._ast is not None
-        statements = [statement for model in models for statement in self._statements.get(model.unique_id, [])]
+        sites = {site for model in models for statement in self._statements.get(model.unique_id, []) for site in statement.sites}
         return Suggester(
-            self._sql, self._ast, self._conversion, dialect=self.dialect,
-            sites=lambda site: any(statement.has_site(site) for statement in statements),
+            self._sql, self._ast, self._conversion, dialect=self.dialect, sites=sites.__contains__, search_budget=search_budget,
         )
 
-    def suggest(self, suggester: Suggester, model: Relation, own: Iterable[Expectation] = ()) -> list[SuggestResult]:
-        """What `sqlassert suggest` finds in each of `model`'s bodies. A
-        marker of its Root Select that `own` (the model's tests and
-        constraints) already states is left out, or cut to the part none states."""
+    def suggest(
+        self, suggester: Suggester, model: Relation, own: Iterable[Expectation] = (), *, markers: bool = True,
+    ) -> list[SuggestResult]:
+        """What `sqlassert suggest` finds in each of `model`'s bodies; without
+        `markers`, its Rewrites and Hazards only. A marker of its Root Select
+        that `own` (the model's tests and constraints) already states is left
+        out, or cut to the part none states."""
         if model.unique_id in self._left_out:
             return [SuggestResult((), result.problems) for _, result in self._left_out[model.unique_id]]
         assert self._conversion is not None and self._ast is not None
         stated = _Stated.of(own)
-        relations = dict(self._conversion.program.attachment_sites)
         results = []
         for statement in self._statements.get(model.unique_id, []):
             body = statement.body
-            report = suggester.suggest(statement.has_site)
-            root = f"subquery {model.name}".lower()
+            report = suggester.suggest(statement.sites, markers=markers)
+            root = statement.root
             found = []
             for item in (*report.rewrites, *report.suggestions, *report.hazards):
                 site = item.site
-                cut = False
-                if isinstance(item, Suggestion) and site.label.lower() == root:
-                    relation = relations[site]
+                cut, tests = False, ()
+                if isinstance(item, Suggestion) and site == root:
+                    relation = self._site_relations[site]
                     order = () if isinstance(relation, ir.SimpleCase) else relation.output_columns
                     marker = stated.untested(item.property, item.marker, order, self.dialect)
                     if marker is None:
                         continue
+                    tests = stated.tests(item.property, order)
                     item, cut = replace(item, marker=marker), marker != item.marker
                 offset = site.offset - statement.first_offset
                 line = statement.local(site.line)
@@ -846,14 +967,24 @@ class Builder:
                         kind, text = item.concern.value, item.message
                 found.append(Suggested(
                     item.suggest_type, line, _site_line(body, line, anchor, site.trailing),
-                    "Root Select" if site.label.lower() == root else site.label, kind, text, item.evidence.explain(), site.trailing,
-                    diff,
+                    "Root Select" if site == root else site.label, kind, text, item.evidence.explain(), site.trailing,
+                    diff, tests,
                 ))
-            results.append(SuggestResult(
-                tuple(found),
-                _problems(self._ast.diagnostics + self._conversion.diagnostics, self._conversion.warnings, statement, self._names()),
-            ))
+            results.append(SuggestResult(tuple(found), _problems(self._suggest_problems(report, statement), statement, self._names())))
         return results
+
+    def _suggest_problems(self, report: SuggestionReport, statement: Statement) -> list[tuple[Diagnostic, bool]]:
+        """The Diagnostics (with whether each is a warning) on `statement`'s
+        lines: the Program's, found once, then those `report` adds (its search
+        budget's, which grow as the Suggester goes)."""
+        assert self._ast is not None and self._conversion is not None
+        lowered = self._conversion.warnings
+        assert report.warnings[:len(lowered)] == lowered, "a SuggestionReport's warnings start with the Program's"
+        if self._lowered is None:
+            flagged = _flagged(self._ast.diagnostics + self._conversion.diagnostics, lowered)
+            self._lowered = self._by_statement(flagged, lambda flagged: _line(flagged[0]))
+        added = [(warning, True) for warning in report.warnings[len(lowered):] if (line := _line(warning)) is not None and statement.holds(line)]
+        return [*self._lowered.get(statement.first_line, ()), *added]
 
     def _complete_columns(self, relation: Relation) -> list[str] | None:
         """Column definitions known to be all of a table's columns: an enforced
@@ -941,41 +1072,6 @@ class Builder:
                             pass
         return declared
 
-    def _additions(self, statement: Statement) -> tuple[Addition, ...]:
-        """Unique Sets, Not Null columns and Enumerated Domains proved of a body."""
-        assert self._conversion is not None
-        program, knowledge = self._conversion.program, self._conversion.knowledge
-        view = _named(program).get(_canonical(statement.name, self.dialect))
-        root = view.body if view is not None else None
-        if root is None:
-            return ()
-        names = [column.name.lower() for column in root.output_columns]
-        columns = tuple(column for column in root.output_columns if names.count(column.name.lower()) == 1)
-        found: list[Addition] = []
-        with Engine().session(program, knowledge) as arena:
-            non_null = {column: arena.prove(NonNullColumns(columns=frozenset((column,)))) for column in columns}
-            for key in minimal_keys(root):
-                if not set(key) <= set(columns):
-                    continue
-                evidence = arena.prove(UniqueSet(columns=frozenset(key)))
-                if not evidence.value:
-                    continue
-                strict = all(non_null[column].value for column in key)
-                found.append(Addition("key" if strict else "unique", tuple(c.name for c in key), (), evidence.explain()))
-            for column, evidence in non_null.items():
-                if evidence.value:
-                    found.append(Addition("not_null", (column.name,), (), evidence.explain()))
-            for column in columns:
-                if isinstance(column.scalar_expr, ir.Constant):
-                    continue
-                domain = _domain(column).value
-                if domain and len(domain) <= MAX_ENUM_VALUES and len({value.type for value in domain}) == 1:
-                    evidence = arena.prove(EnumeratedDomain(column=column, values=domain))
-                    if evidence.value:
-                        values = tuple(sorted(domain, key=lambda value: value.text))
-                        found.append(Addition("enum", (column.name,), values, evidence.explain()))
-        return tuple(found)
-
 
 def _synthetic(model: Relation, index: int, dialect: str) -> str:
     """The view of one body of a model whose readers read a table instead."""
@@ -985,6 +1081,11 @@ def _synthetic(model: Relation, index: int, dialect: str) -> str:
 
 # The Origin kind of a test's Assertion: it names the test, at no line of the Program.
 _TEST_ORIGIN = "dbt-test"
+
+
+def _span_line(assertion: AssertionReport) -> int | None:
+    span = assertion.origin.span
+    return span.line if span is not None else None
 
 
 def _line(diagnostic: Diagnostic) -> int | None:
@@ -997,16 +1098,17 @@ def _of_test(diagnostic: Diagnostic) -> bool:
     return diagnostic.origin is not None and diagnostic.origin.kind == _TEST_ORIGIN
 
 
-def _about(diagnostic: Diagnostic, names: set[str]) -> bool:
+def _about(diagnostic: Diagnostic, names: frozenset[str]) -> bool:
     """Whether `diagnostic` is a table with unknown columns among `names`,
     reported once for the project instead (or unknown by nature)."""
-    return diagnostic.code == diag.UNDECLARED_TABLE and any(f"table {name} has" in diagnostic.message.lower() for name in names)
+    return diagnostic.code == diag.UNDECLARED_TABLE and diagnostic.relation is not None and diagnostic.relation.lower() in names
 
 
-def _markers(report: Report, statement: Statement) -> tuple[MarkerResult, ...]:
+def _markers(assertions: Iterable[AssertionReport], statement: Statement) -> tuple[MarkerResult, ...]:
+    """The results of the markers among `assertions` (those on the statement's lines)."""
     body = statement.body
     found = []
-    for assertion in report.assertions:
+    for assertion in assertions:
         span = assertion.origin.span
         line = statement.local(span.line) if span is not None else None
         if span is None or line is None:
@@ -1016,7 +1118,7 @@ def _markers(report: Report, statement: Statement) -> tuple[MarkerResult, ...]:
         if body.in_injected(offset):
             continue
         end = body.text.find("\n", start) % (len(body.text) + 1)  # -1: the last line runs to the end.
-        on_line = [m.start() for m in _marker_shapes(body.text) if start <= m.start() < end]
+        on_line = [m.start() for m in body.markers if start <= m.start() < end]
         found.append(MarkerResult(
             line, raw_line_of(body, line, offset), on_line.index(offset) if offset in on_line else 0,
             _marker_at(body, offset), assertion.outcome, _explained(assertion, statement),
@@ -1042,14 +1144,18 @@ def _explained(assertion: AssertionReport, statement: Statement | None) -> str:
     return "\n".join((*causes_lines(explanation.causes(), place), *step_lines(explanation, place)))
 
 
-def _problems(
-    diagnostics: Iterable[Diagnostic], warnings: Iterable[Diagnostic], statement: Statement, names: set[str],
-) -> tuple[Problem, ...]:
-    """The Diagnostics of a body's own SQL: those of another relation are
-    reported with it, a table with unknown columns once for the project."""
+def _flagged(diagnostics: Iterable[Diagnostic], warnings: Iterable[Diagnostic]) -> list[tuple[Diagnostic, bool]]:
+    """Each Diagnostic with whether it is a warning."""
+    return [*((d, False) for d in diagnostics), *((d, True) for d in warnings)]
+
+
+def _problems(flagged: Iterable[tuple[Diagnostic, bool]], statement: Statement, names: frozenset[str]) -> tuple[Problem, ...]:
+    """The Diagnostics of a body's own SQL among `flagged` (each with whether
+    it is a warning): those of another relation are reported with it, a
+    table with unknown columns once for the project."""
     body = statement.body
     found = []
-    for diagnostic, warning in [*((d, False) for d in diagnostics), *((d, True) for d in warnings)]:
+    for diagnostic, warning in flagged:
         line = _line(diagnostic)
         if line is None or not statement.holds(line) or _about(diagnostic, names):
             continue
@@ -1064,6 +1170,7 @@ def _identifier(name: str, dialect: str) -> str:
     return exp.to_identifier(name).sql(dialect=dialect)
 
 
+@cache
 def _qualified(relation_name: str, dialect: str) -> str:
     """`relation_name` as SQL's dotted name of it, unquoted."""
     try:
@@ -1160,7 +1267,7 @@ def _line_offset(body: Body, line: int) -> int:
         return start
     end = body.text.find("\n", start)
     end = len(body.text) if end < 0 else end
-    markers = [m for m in _marker_shapes(body.text) if start <= m.start() < end]
+    markers = [m for m in body.markers if start <= m.start() < end]
     if markers:
         return markers[0].start()
     stripped = len(body.text[start:end]) - len(body.text[start:end].lstrip())
@@ -1168,7 +1275,7 @@ def _line_offset(body: Body, line: int) -> int:
 
 
 def _marker_at(body: Body, offset: int) -> str:
-    match = next((m for m in _marker_shapes(body.text) if m.start() == offset), None)
+    match = next((m for m in body.markers if m.start() == offset), None)
     return re.sub(r"\s+", " ", match.group(0)) if match else ""
 
 
@@ -1183,11 +1290,11 @@ def raw_line_of(body: Body, line: int, offset: int | None = None) -> int | None:
     if body.lines is not None:
         found = body.lines[offset] if offset < len(body.lines) else 0
         return found or None
-    marker = next((m for m in _marker_shapes(body.text) if m.start() == offset), None)
+    marker = next((m for m in body.markers if m.start() == offset), None)
     if marker is not None:
         text = marker.group(0)
-        compiled = [m.start() for m in _marker_shapes(body.text) if m.group(0) == text and not body.in_injected(m.start())]
-        raw = [m.start() for m in _marker_shapes(body.raw_code) if m.group(0) == text]
+        compiled = [m.start() for m in body.markers if m.group(0) == text and not body.in_injected(m.start())]
+        raw = [m.start() for m in body.raw_markers if m.group(0) == text]
         if len(compiled) != len(raw) or offset not in compiled:
             return None
         return body.raw_code.count("\n", 0, raw[compiled.index(offset)]) + 1

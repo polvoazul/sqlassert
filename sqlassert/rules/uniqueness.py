@@ -24,12 +24,13 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from itertools import combinations, product
+from math import comb
 from typing import assert_never
 
 from sqlassert.diagnostics import quoted
 from sqlassert import ir
-from sqlassert.properties import FunctionalDependency, NonNullUniqueSet, UniqueSet
-from sqlassert.python_engine import Result, Stratum, all_of, analysis, any_of, current_arena, unknown
+from sqlassert.properties import FunctionalDependency, NonNullUniqueSet, Property, UniqueSet
+from sqlassert.python_engine import Result, Stratum, all_of, analysis, any_of, cache, current_arena, unknown
 from sqlassert.rules.column_set import Attribute, Closure, RowIdentity
 from sqlassert.rules.equality import _constant_value, _equal_columns, _predicate_constants, _predicate_equalities, _same_set_types, _typed_arms
 from sqlassert.rules.value_typing import (
@@ -145,16 +146,17 @@ def _closure(relation: ir.RelationExpr, columns: frozenset[Attribute], definite:
         reached[attribute] = evidence
         queue.append(attribute)
 
+    known: dict[Attribute, bool] = {}
+
     def is_definite(attribute: Attribute) -> bool:
-        return attribute in definite or _definite(relation, attribute) or _padded_with(relation, attribute, definite)
+        if attribute not in known:
+            known[attribute] = attribute in definite or _definite(relation, attribute) or _padded_with(relation, attribute, definite)
+        return known[attribute]
 
     dependencies = _functional_dependencies(relation)
+    constants, uses = _dependency_index(relation)
+    # Determinant attributes not yet reached, counted on first use.
     waiting: dict[Dependency, int] = {}
-    uses: dict[Attribute, list[Dependency]] = {}
-    for dependency in dependencies.value:
-        waiting[dependency] = len(dependency.determinant)
-        for attribute in dependency.determinant:
-            uses.setdefault(attribute, []).append(dependency)
 
     def fire(dependency: Dependency) -> None:
         if not dependency.strict and not all(is_definite(attribute) for attribute in dependency.determinant):
@@ -164,9 +166,8 @@ def _closure(relation: ir.RelationExpr, columns: frozenset[Attribute], definite:
 
     for column in columns:
         reach(column, Result(True, "In the requested set", (column,)))
-    for dependency, count in waiting.items():
-        if count == 0:
-            fire(dependency)
+    for dependency in constants:
+        fire(dependency)
     inputs: dict[int, Result[Closure]] = {}
     while True:
         while queue:
@@ -175,8 +176,8 @@ def _closure(relation: ir.RelationExpr, columns: frozenset[Attribute], definite:
                 for column in _row_attributes(relation):
                     reach(column, Result(True, "The row identity determines every column", (relation,), [reached[attribute]]))
             for dependency in uses.get(attribute, ()):
-                waiting[dependency] -= 1
-                if waiting[dependency] == 0:
+                count = waiting[dependency] = waiting.get(dependency, len(dependency.determinant)) - 1
+                if count == 0:
                     fire(dependency)
         for index, delegation in enumerate(_delegations(relation)):
             closure = delegation.run(reached, is_definite)
@@ -201,6 +202,20 @@ def _closure(relation: ir.RelationExpr, columns: frozenset[Attribute], definite:
             break
     value = Closure(relation, set(reached), tuple(inputs.values()))
     return Result(value, "Closure", (relation,), list(inputs.values()), members=reached)
+
+
+@cache
+def _dependency_index(relation: ir.RelationExpr) -> tuple[tuple[Dependency, ...], dict[Attribute, tuple[Dependency, ...]]]:
+    """`relation`'s dependencies with an empty determinant, and those using
+    each attribute, in `_functional_dependencies` order."""
+    constants: list[Dependency] = []
+    uses: dict[Attribute, list[Dependency]] = {}
+    for dependency in _functional_dependencies(relation).value:
+        if not dependency.determinant:
+            constants.append(dependency)
+        for attribute in dependency.determinant:
+            uses.setdefault(attribute, []).append(dependency)
+    return tuple(constants), {attribute: tuple(dependencies) for attribute, dependencies in uses.items()}
 
 
 def _union_closure(
@@ -338,6 +353,7 @@ def _row_attributes(relation: ir.RelationExpr) -> tuple[Attribute, ...]:
             return relation.output_columns
 
 
+@cache
 def _definite(relation: ir.RelationExpr, attribute: Attribute) -> bool:
     """Whether `attribute` is non-null on every row of `relation`."""
     match attribute:
@@ -361,11 +377,16 @@ def _padded_with(relation: ir.RelationExpr, attribute: Attribute, definite: froz
     if not isinstance(attribute, ir.OutputColumn) or not definite:
         return False
     sources = _null_sources(attribute).value
-    covered = {
+    return bool(sources) and sources <= _covered_paddings(definite)
+
+
+@cache
+def _covered_paddings(definite: frozenset[Attribute]) -> frozenset[Padding]:
+    """The paddings that make one of the `definite` columns NULL."""
+    return frozenset(
         source for column in definite if isinstance(column, ir.OutputColumn)
         for source in _null_sources(column).value if isinstance(source, Padding)
-    }
-    return bool(sources) and sources <= covered
+    )
 
 
 @dataclass(frozen=True)
@@ -397,7 +418,10 @@ class _Delegation:
         return _closure(self.input, columns, definite)
 
 
+@cache
 def _delegations(relation: ir.RelationExpr) -> list[_Delegation]:
+    """How `relation`'s rows map onto each input's: fixed per relation, so
+    every closure about it walks the same maps."""
     relation = relation.closed
     match relation:
         case ir.Alias(source=source) | ir.NamedRelation(body=ir.RelationExpr() as source) | ir.Filter(input=source) | ir.Project(input=source) | ir.Limit(input=source) | ir.QualifyByPartition(input=source):
@@ -431,27 +455,33 @@ def _delegations(relation: ir.RelationExpr) -> list[_Delegation]:
             assert_never(relation)
 
 
+@cache
 def _pass_through(relation: ir.RelationExpr, source: ir.RelationExpr) -> dict[ir.OutputColumn, ir.OutputColumn]:
     """Each output column that passes an input column through, with that column."""
     mapping: dict[ir.OutputColumn, ir.OutputColumn] = {}
+    inputs = frozenset(source.output_columns)
     for column in relation.output_columns:
         match column.scalar_expr:
-            case ir.ColumnRef(column=upstream) if upstream in source.output_columns:
+            case ir.ColumnRef(column=upstream) if upstream in inputs:
                 mapping[column] = upstream
             case _:
                 pass  # A computed column passes nothing through.
     return mapping
 
 
+@cache
 def _one_to_one(relation: ir.RelationExpr, source: ir.RelationExpr) -> dict[ir.OutputColumn, ir.OutputColumn]:
     """Each output column that is an input column, or a one-to-one function
     of one (`a + 1` over integers: `reflected_column`), with that column:
     equal on one, equal on the other."""
     passed = _pass_through(relation, source)
     mapping: dict[ir.OutputColumn, ir.OutputColumn] = {}
+    inputs = frozenset(source.output_columns)
     for column in relation.output_columns:
+        if column in passed:
+            continue
         upstream = reflected_column(column.scalar_expr).value
-        if column not in passed and upstream in source.output_columns:
+        if upstream in inputs:
             mapping[column] = upstream
     return mapping | passed
 
@@ -636,6 +666,33 @@ def _join_outputs(join: ir.Join) -> dict[ir.OutputColumn, ir.OutputColumn]:
 # Functional dependencies ---------------------------------------------------------
 
 
+@cache
+def _accepted_by_relation() -> dict[ir.RelationExpr | None, list[tuple[int, Property, tuple[Result[bool], ...]]]]:
+    """Accepted Unique Sets and Functional Dependencies by the relation all
+    their columns belong to, in acceptance order (None: no column, so any relation's)."""
+    arena = current_arena()
+    found: dict[ir.RelationExpr | None, list[tuple[int, Property, tuple[Result[bool], ...]]]] = {}
+    for position, (claim, accepted) in enumerate(arena.accepted.items()):
+        match claim:
+            case UniqueSet(columns=columns):
+                pass
+            case FunctionalDependency(determinant=determinant, dependent=dependents):
+                columns = determinant | dependents
+            case _:
+                continue  # Other Knowledge is no dependency.
+        relation = arena.program.relation_of(frozenset(columns)) if columns else None
+        if columns and relation is None:
+            continue  # Columns of several relations are no relation's dependency.
+        found.setdefault(relation, []).append((position, claim, accepted))
+    return found
+
+
+def _accepted_about(relation: ir.RelationExpr) -> list[tuple[Property, tuple[Result[bool], ...]]]:
+    """The accepted claims `_functional_dependencies` may read for `relation`, in acceptance order."""
+    index = _accepted_by_relation()
+    return [(claim, accepted) for _, claim, accepted in sorted([*index.get(relation, ()), *index.get(None, ())], key=lambda item: item[0])]
+
+
 @analysis(Stratum.FUNCTIONAL_DEPENDENCY)
 def _functional_dependencies(relation: ir.RelationExpr) -> Result[Dependencies]:
     """The dependencies `relation` introduces itself, each with its evidence."""
@@ -647,7 +704,7 @@ def _functional_dependencies(relation: ir.RelationExpr) -> Result[Dependencies]:
 
     identity = RowIdentity(relation)
     columns = set(relation.output_columns)
-    for claim, accepted in current_arena().accepted.items():
+    for claim, accepted in _accepted_about(relation):
         match claim:
             case NonNullUniqueSet():
                 pass  # Also accepted as its Unique Set, which adds the dependency once.
@@ -980,50 +1037,114 @@ def _full_join_beneath(project: ir.Project) -> tuple[ir.Join, dict[ir.OutputColu
     return (source, mapping) if isinstance(source, ir.Join) and source.kind == "full" else None
 
 
-def minimal_keys(relation: ir.RelationExpr, max_size: int = 3) -> list[tuple[ir.OutputColumn, ...]]:
-    """The minimal Unique Sets of `relation`, in output order.
+def minimal_keys(
+    relation: ir.RelationExpr, max_size: int = 3, columns: tuple[ir.OutputColumn, ...] | None = None,
+) -> list[tuple[ir.OutputColumn, ...]]:
+    """The minimal Unique Sets of `relation` among `columns` (all its output
+    columns by default), in output order.
 
-    Every one of up to `max_size` columns, smallest first; when none is that
-    small, one minimal set found by shrinking all the columns.
+    Every one of up to `max_size` columns, smallest first, within the Arena's
+    search budget: a size with more combinations left to try than the budget
+    is skipped, and every larger one. When none is found, one minimal set
+    found by shrinking all the columns.
+
+    The search leans on closure being monotone: a subset of a set that is not
+    unique is not unique either, so every Unique Set within columns `within`
+    holds each column the others of `within` cannot do without.
     """
-    columns = relation.output_columns
+    if columns is None:
+        columns = relation.output_columns
 
     def unique(members: tuple[ir.OutputColumn, ...]) -> bool:
         return RowIdentity(relation) in _closure(relation, frozenset(members), frozenset(members)).value.columns
 
     if not columns or not unique(columns):
         return []
-    keys: list[tuple[ir.OutputColumn, ...]] = [(column,) for column in columns if max_size >= 1 and unique((column,))]
-    candidates = columns
-    required: tuple[ir.OutputColumn, ...] = ()
-    if max_size > 1 and keys:
-        singletons = {key[0] for key in keys}
-        candidates = tuple(column for column in columns if column not in singletons)
-        # A larger minimal key must avoid every singleton key. If their complement
-        # cannot determine the row, neither can any subset of it.
-        if len(candidates) < 2 or not unique(candidates):
-            return keys
-    elif max_size > 1:
-        # Every Unique Set holds each column the others cannot do without: a set
-        # lacking it is a subset of those others, so not unique either. When
-        # those columns alone are unique, they are the only minimal Unique Set.
-        required = tuple(column for column in columns if not unique(tuple(other for other in columns if other is not column)))
-        if required and unique(required):
-            return [required]
-        candidates = tuple(column for column in columns if column not in required)
+    singletons = max_size >= 1 and current_arena().within_budget(relation, 1, len(columns))
+    keys: list[tuple[ir.OutputColumn, ...]] = [(column,) for column in columns if singletons and unique((column,))]
+    if not singletons:
+        return _shrunk(columns, (), unique)
+    # A larger minimal key avoids every singleton key. If the other columns
+    # cannot determine the row, neither can any subset of them.
+    within = tuple(column for column in columns if (column,) not in keys)
+    if max_size <= 1 or (keys and (len(within) < 2 or not unique(within))):
+        return keys or _shrunk(columns, (), unique)
+    needed = _required(within, unique)
+    if not keys and needed and unique(needed):
+        return [needed]  # Every Unique Set holds them: the only minimal one.
+    everywhere = needed if not keys else ()
     position = {column: index for index, column in enumerate(columns)}
-    for size in range(max(2, len(required) + 1), min(max_size, len(required) + len(candidates)) + 1):
+    for size in range(2, max_size + 1):
         found = []
-        for extra in combinations(candidates, size - len(required)):
-            members = tuple(sorted((*required, *extra), key=position.__getitem__))
-            if not any(set(key) <= set(members) for key in keys) and unique(members):
-                found.append(members)
+        if len(needed) <= size:
+            optional = tuple(column for column in within if column not in needed)
+            if not current_arena().within_budget(relation, size, comb(len(optional), size - len(needed))):
+                break
+            for extra in combinations(optional, size - len(needed)):
+                members = tuple(sorted((*needed, *extra), key=position.__getitem__))
+                if not any(set(key) <= set(members) for key in keys) and unique(members):
+                    found.append(members)
         keys.extend(sorted(found, key=lambda members: [position[column] for column in members]))
-    if keys:
-        return keys
+        # A larger key holding every needed column avoids each column that
+        # completes them to a key found here.
+        excluded = {column for key in found if len(key) == len(needed) + 1 for column in key if column not in needed}
+        if excluded and size < max_size:
+            within = tuple(column for column in within if column not in excluded)
+            if not unique(within):
+                break
+            needed = _required(within, unique)
+    return keys or _shrunk(columns, everywhere, unique)
+
+
+type _Unique = Callable[[tuple[ir.OutputColumn, ...]], bool]
+
+
+def _required(within: tuple[ir.OutputColumn, ...], unique: _Unique) -> tuple[ir.OutputColumn, ...]:
+    """The columns of `within` in every Unique Set within it: a set lacking
+    one is a subset of the others, which are not unique.
+
+    Asked of halves first: when `within` without a block of columns is
+    unique, so is `within` without any one of them, and none is required."""
+    found: set[ir.OutputColumn] = set()
+
+    def search(block: tuple[ir.OutputColumn, ...]) -> None:
+        if unique(tuple(column for column in within if column not in block)):
+            return
+        if len(block) == 1:
+            found.add(block[0])
+            return
+        half = len(block) // 2
+        search(block[:half])
+        search(block[half:])
+
+    half = len(within) // 2
+    for block in (within[:half], within[half:]):
+        if block:
+            search(block)
+    return tuple(column for column in within if column in found)
+
+
+def _shrunk(columns: tuple[ir.OutputColumn, ...], required: tuple[ir.OutputColumn, ...], unique: _Unique) -> list[tuple[ir.OutputColumn, ...]]:
+    """One minimal Unique Set: `columns`, each dropped in turn while the rest
+    stay unique. A `required` column stays without asking: dropping it leaves
+    a subset of the others, which are not unique.
+
+    Dropped a block at a time: when the rest without the whole block is
+    unique, so is the rest after dropping each prefix of it, so one by one
+    would drop them all; otherwise each half is tried in turn."""
     members = columns
-    for column in columns:
-        rest = tuple(other for other in members if other is not column)
+
+    def drop(block: tuple[ir.OutputColumn, ...]) -> None:
+        nonlocal members
+        rest = tuple(column for column in members if column not in block)
         if rest and unique(rest):
             members = rest
+        elif len(block) > 1:
+            half = len(block) // 2
+            drop(block[:half])
+            drop(block[half:])
+
+    optional = tuple(column for column in columns if column not in required)
+    if optional:
+        drop(optional)
     return [members]

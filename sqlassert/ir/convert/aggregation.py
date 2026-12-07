@@ -97,7 +97,7 @@ class _Aggregation:
                     written_calls.append(call)
         calls = tuple(
             ir.AggregateCall(
-                origin=self._origin(call), description=call.sql(dialect=self.dialect),
+                origin=self._origin(call), written=self._written(call),
                 arguments=tuple(
                     self._lower_expression(argument, lowered.bindings, schema_complete=lowered.relation.is_schema_complete)
                     for argument in _aggregate_arguments(call)
@@ -162,7 +162,7 @@ class _Aggregation:
                 column.table != qualifier for column in rewritten.find_all(exp.Column)
             ) or rewritten.find(exp.AggFunc, exp.Subquery, exp.Window) is not None
             if unknown:
-                parts.append(ir.OpaqueExpression(origin=self._origin(conjunct), description=conjunct.sql(dialect=self.dialect)))
+                parts.append(ir.OpaqueExpression(origin=self._origin(conjunct), written=self._written(conjunct)))
             else:
                 parts.append(self._lower_expression(rewritten, bindings, schema_complete=True, line=_source_line(conjunct)))
         return ir.Filter(
@@ -223,7 +223,7 @@ class _Aggregation:
             expression = item.this if isinstance(item, exp.Alias) else item
             lowered = grouped[id(item)] if id(item) in grouped else self._lower_grouped(expression, source, determined, empty=empty)
             if id(item) not in grouped_items and _reads_ungrouped_column(lowered, determined):
-                lowered = ir.OpaqueExpression(origin=self._origin(expression), description=expression.sql(dialect=self.dialect))
+                lowered = ir.OpaqueExpression(origin=self._origin(expression), written=self._written(expression))
                 self._unsupported.append((lowered, "a column neither grouped nor inside an aggregate"))
             if id(item) in grouped_items:
                 # A grouping key is typed like a projected item: `_output_column`.
@@ -279,7 +279,7 @@ class _Aggregation:
             return self._lower_expression(argument, source.bindings, schema_complete=source.relation.is_schema_complete)
 
         if isinstance(call, exp.Count):
-            return ir.Count(origin=origin, description=call.sql(dialect=self.dialect))
+            return ir.Count(origin=origin, written=self._written(call))
         if (argument := _picked_argument(call)) is not None:
             # One of its argument's values on some row of the group.
             return ir.AnyAggregate(origin=origin, input=lower(argument), empty=empty)

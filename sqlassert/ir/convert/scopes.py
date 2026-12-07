@@ -55,7 +55,7 @@ class _Scopes:
                 symbol = _Symbol(
                     name=cte.alias,
                     role=ir.RelationRole.CTE,
-                    origin=_placed(Origin(SQL, cte.sql(dialect=self.dialect)), cte.args.get("alias")),
+                    origin=_placed(Origin(SQL, lambda cte=cte, dialect=self.dialect: cte.sql(dialect=dialect)), cte.args.get("alias")),
                     body=cte.this if body is not None else None,
                     column_aliases=_column_aliases(cte),
                 )
@@ -137,7 +137,7 @@ class _Scopes:
                     self._discover_query(subquery.this, scope)
 
     def _symbol_for_table(self: IrParser, table: exp.Table, scope: dict[str, _Symbol]) -> _Symbol:
-        symbol = self._symbol_for_name(_qualified_name(table), scope, Origin(SQL, table.sql(dialect=self.dialect)))
+        symbol = self._symbol_for_name(_qualified_name(table), scope, Origin(SQL, lambda dialect=self.dialect: table.sql(dialect=dialect)))
         if symbol.first_line is None:
             symbol.first_line = _source_line(table)
         return symbol

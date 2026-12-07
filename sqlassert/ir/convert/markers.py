@@ -186,7 +186,8 @@ class _Markers:
         )
 
     def _report_unanalyzed(self: IrParser, ast: ParsedProgram) -> None:
-        for join in _asserted_joins(ast):
+        joins, cases, selects = _marked(ast)
+        for join in joins:
             origin, kind = join_origin(join, self.dialect), join_marker_kind(join)
             if id(join) in self._handled_joins:
                 continue
@@ -199,7 +200,7 @@ class _Markers:
                     origin,
                 )
             )
-        for case in _asserted_cases(ast):
+        for case in cases:
             if id(case) in self._handled_cases:
                 continue
             span = exhaustive_span(case)
@@ -211,7 +212,7 @@ class _Markers:
                     Origin.marked(case.sql(dialect=self.dialect), span),
                 )
             )
-        for select in _asserted_selects(ast):
+        for select in selects:
             for marker in column_markers(select):
                 if id(marker) in self._handled_column_markers:
                     continue
@@ -224,26 +225,21 @@ class _Markers:
                 )
 
 
-def _asserted_joins(ast: ParsedProgram) -> list[exp.Join]:
-    statements = (*ast.create_statements, ast.root_select)
-    return [
-        join for statement in statements if statement is not None
-        for join in statement.find_all(exp.Join) if assertion_span(join) is not None
-    ]
-
-
-def _asserted_selects(ast: ParsedProgram) -> list[exp.Query]:
-    statements = (*ast.create_statements, ast.root_select)
-    return [
-        select for statement in statements if statement is not None
-        for select in statement.find_all(exp.Select, exp.SetOperation) if column_markers(select)
-    ]
-
-
-
-def _asserted_cases(ast: ParsedProgram) -> list[exp.Case]:
-    statements = (*ast.create_statements, ast.root_select)
-    return [
-        case for statement in statements if statement is not None
-        for case in statement.find_all(exp.Case) if exhaustive_span(case) is not None
-    ]
+def _marked(ast: ParsedProgram) -> tuple[list[exp.Join], list[exp.Case], list[exp.Query]]:
+    """The joins, simple CASEs and Selects or set operations of `ast` that
+    carry a marker, in one walk of each statement."""
+    joins: list[exp.Join] = []
+    cases: list[exp.Case] = []
+    selects: list[exp.Query] = []
+    for statement in (*ast.create_statements, ast.root_select):
+        for node in statement.walk() if statement is not None else ():
+            match node:
+                case exp.Join() if assertion_span(node) is not None:
+                    joins.append(node)
+                case exp.Case() if exhaustive_span(node) is not None:
+                    cases.append(node)
+                case exp.Select() | exp.SetOperation() if column_markers(node):
+                    selects.append(node)
+                case _:
+                    pass
+    return joins, cases, selects

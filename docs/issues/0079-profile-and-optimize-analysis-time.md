@@ -1,13 +1,18 @@
 # 79. Profile and optimize analysis time
 
-- **State:** open
-- **Priority:** P2 (ready): Analysis time grows about quadratically with the depth of a chain of views or CTEs, and lowering still recurses past Python's limit on very deep chains; real dbt projects stack models and CTEs deeply.
+- **State:** open (epic)
+- **Priority:** P2 (ready): A large dbt project (about 2,900 models) checks in about 130 s, but a whole-project suggest takes 454 s and about 19 GB, and memory grows linearly with the models one session analyzes.
 - **Theme:** performance
-- **Labels:** P2, performance, engine
+- **Labels:** epic, P2, performance, engine
 - **Created:** 2026-11-28
 - **Source:** the recursion-limit regression fix (28568be), measured on a synthetic chain of views
 
-## The case
+An epic: what was measured and done, and the ideas not yet taken. Benchmark
+with `scripts/benchmark_view_chain_analysis.py` (the chain below, one
+process per depth, time, peak RSS and the proof) and the audit
+(`scripts/audit.py`) for real projects.
+
+## The case (when opened)
 
 One analysis recurses through every relation below the one it is about,
 about 25 Python frames per view or CTE. 28568be made each analysis call one
@@ -36,30 +41,84 @@ few CTEs each is a realistic dbt project.
 The raised limit covers analysis only. At 400 views, `IrParser` lowering fails
 with `RecursionError` before an analysis starts.
 
-## Leads
+## Where it stands (2026-12-06)
 
-- The Stratum check walks the whole `arena.active` stack on every analysis
-  call (`python_engine.analysis`). That is O(depth) per call, so O(depth²) per
-  chain. A per-relation stratum map, or checking only on a cache miss
-  (`25e2c6e` moved it before the lookup on purpose: keep that guarantee), may
-  remove most of the quadratic term.
-- `inspect.Signature.bind` runs on every analysis call. An earlier profile of a
-  large project had `inspect._bind` as the top leaf. 28568be halves it (one
-  bind per call, not two); binding positional arguments directly would drop it.
-- In that same profile, the other hot paths were:
-  - `nullability._null_sources` and `_padded_sides`;
-  - `foreign_key._known`;
-  - `copy.deepcopy` of SQLGlot trees during lowering.
+The view chain below, then and now:
+
+| Views | 28568be | Now | Peak RSS now |
+|---|---|---|---|
+| 50 | 0.5 s | 0.08 s | 51 MiB |
+| 100 | 1.2 s | 0.2 s | 61 MiB |
+| 200 | 5.7 s | 0.65 s | 95 MiB |
+| 400 | 34 s | 3.7 s | 239 MiB |
+| 1000 | about 6.5 min | 47 s | 1.9 GiB |
+
+A large public dbt project (about 2,900 models), every proof the same:
+
+| Command | Before the branch `optimizing` | Now |
+|---|---|---|
+| check (`analyze_project`) | 505 s, 18.6 GB (profiled) | about 130 s, 5.5 GB |
+| suggest, every model | did not finish in 38 min | 454 s, 19 GB |
+
+## Done
+
+- `Engine.session`: one frame per analysis call and a raised recursion limit
+  (28568be); positional binding and column maps instead of
+  `inspect.Signature.bind`; the Stratum check reads the innermost active
+  Stratum of a relation, not the whole active stack.
+- Nullability: `_row_lineage` cached per outer request (cached per step it
+  kept overlapping sets, quadratic in chain depth: 8.3 GiB at 400 views);
+  a relation's input columns cached.
+- Foreign keys: entering a named relation, coverage is asked onto the one
+  upstream target left, so every reader of a view shares the answer (each
+  view of the chain joined `t0` under its own Alias and asked its own
+  question through the whole chain: the quadratic term).
+- Keys: `minimal_keys` prunes by required columns and shrinks by blocks; it
+  is the one key search, for suggestions too (`SELECT *` of a 40-column
+  table with one key: 19,844 closures to 87); a search budget
+  (`--search-budget`, default 20,000 combinations) bounds it, with a
+  warning. The join hazard asks one closure, not every key.
+- Lowering and rendering: SQL descriptions and Origins rendered only when a
+  report reads them; line lookups by bisection; consolidated walks; one
+  unsupported-node index.
+- Indexes in place of scans: accepted domains by column, coverage by column
+  pairs, dependency uses per relation, `relation_of` answers.
+- `Result` has slots and shares empty premises and members.
+- dbt plugin: check no longer searches suggestions it discards (268 s of
+  505 s on one wide model); suggest skips the marker search of a model it
+  cannot render whole; Attachment Sites, Assertions and Diagnostics are
+  placed by statement once, not scanned by every statement; marker spans
+  live on the Body.
+- Rewrites: an unused CTE's tokens are found only for unused CTEs; tokens by
+  position by bisection (whole-project suggest 834 s to 454 s).
+- Dropped: freezing the cycle collector for a session (6 s of 130 s on the
+  large project, but it unfroze the host process's frozen heap).
+
+## Open ideas
+
+- **Memory of a long session.** At 500 models a suggest session holds
+  4.2 GB: 33.5M objects, 10.3M of them Results; the Arena cache has 1.6M
+  entries, the largest 248k key closures, mostly a model's own key search
+  trying column sets once. It grows about 6.5 MB a model. Idea: run a
+  model's marker key search in a scratch layer over the Arena (reads go to
+  the Arena; what it adds is discarded when the model is done), writing
+  through what is about relations outside the model's body. Not worth it
+  yet: only a whole-project suggest of a very large project needs it.
+- **`Program.nodes()`** walks the whole Program once per Program object:
+  about 7.5 s each on the large project, three times, because `replace` on a
+  Program drops the cached node set. Carry it over when the replacement only
+  adds assertions and declarations, or ask for it once.
+- **Past 400 views** time still grows faster than linearly (400 to 1000
+  views: 12.8 times the time for 2.5 times the depth). Profile at 1000.
+- **Whole-project suggest, the rest:** at 500 models, Program building 32%
+  (lowering 16 s, sqlglot parsing 11 s), Rewrites and Hazards found up front
+  30%, marker key search 38% (half of it finding the columns every key
+  holds).
+- **`relation_of`'s cache** keeps every column set asked; its keys are the
+  analysis cache's own, so it should cost one slot each: measure.
+- **A wide-project benchmark in CI**, so a regression on a real project
+  shows, not only on the chain.
+- Earlier leads still worth a look: `copy.deepcopy` of SQLGlot trees during
+  lowering; `inspect._bind` if anything still binds by signature.
 - Precedent: 82a98cc took one project's analysis from 33 minutes to 30 s by
   pruning `minimal_keys`' search over column combinations.
-- Lowering: find the recursion (CTE and view resolution in `ir/convert`) and
-  make it iterative, or raise the limit there as `Engine.session` does.
-
-## To do
-
-- [ ] A benchmark: the view chain above at several depths, and one wide
-      project, timed in CI or a script, so regressions show.
-- [ ] Profile at 200 and 1000 views (an in-process sampler; py-spy needs root
-      on macOS) and record the top inclusive and leaf functions.
-- [ ] Remove the quadratic term, then re-time.
-- [ ] Lowering handles a chain of 1000 views.

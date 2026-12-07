@@ -17,7 +17,7 @@ from typing import assert_never
 from sqlassert.diagnostics import quoted
 from sqlassert import ir
 from sqlassert.properties import NonNullColumn, NonNullColumns, NonNullElements
-from sqlassert.python_engine import Result, Stratum, all_of, analysis, any_of, current_arena, unknown
+from sqlassert.python_engine import Result, Stratum, all_of, analysis, any_of, cache, current_arena, unknown
 
 
 @dataclass(frozen=True)
@@ -401,7 +401,8 @@ def _rejected(
 type _RowColumn = tuple[ir.OutputColumn, tuple[ir.Alias, ...]]
 
 
-def _row_lineage(column: ir.OutputColumn, *, pass_through: bool = False, aliases: tuple[ir.Alias, ...] = ()) -> frozenset[_RowColumn]:
+@cache
+def _row_lineage(column: ir.OutputColumn, *, pass_through: bool = False) -> frozenset[_RowColumn]:
     """`column` and the columns below it, on the one input row its value is
     computed from, whose NULL makes it NULL (strict inputs), or that it equals
     (`pass_through`); each with the Aliases of Named Relations it was reached
@@ -414,7 +415,16 @@ def _row_lineage(column: ir.OutputColumn, *, pass_through: bool = False, aliases
     each occurrence enters through its own Alias, the IR is a tree (`Program`
     checks it), so two columns of one relation reaching one column with the
     same Aliases reach it on the same row.
+
+    Cached here, not on each step down: a step's set is keyed by the Aliases
+    above it, so caching every step keeps overlapping sets, quadratic in the
+    depth of a chain of views.
     """
+    return _lineage_below(column, pass_through, ())
+
+
+def _lineage_below(column: ir.OutputColumn, pass_through: bool, aliases: tuple[ir.Alias, ...]) -> frozenset[_RowColumn]:
+    """`_row_lineage` of `column`, reached through `aliases`."""
     relation = column.get_relation(current_arena().program).closed
     match relation:
         case ir.Alias(source=ir.NamedRelation()):
@@ -432,12 +442,18 @@ def _row_lineage(column: ir.OutputColumn, *, pass_through: bool = False, aliases
             below = ir.strict_inputs(expression)
         case _:
             return frozenset({(column, aliases)})
-    inputs = {each for child in ir.children(relation) if isinstance(child, ir.RelationExpr) for each in child.output_columns}
+    inputs = _input_columns(relation)
     if not all(each in inputs for each in below):
         return frozenset({(column, aliases)})
     return frozenset({(column, aliases)}).union(
-        *(_row_lineage(each, pass_through=pass_through, aliases=below_aliases) for each in below)
+        *(_lineage_below(each, pass_through, below_aliases) for each in below)
     )
+
+
+@cache
+def _input_columns(relation: ir.RelationExpr) -> frozenset[ir.OutputColumn]:
+    """The output columns of `relation`'s direct inputs."""
+    return frozenset(each for child in ir.children(relation) if isinstance(child, ir.RelationExpr) for each in child.output_columns)
 
 
 def _rejected_paddings(conjuncts: tuple[ir.ScalarExpr, ...]) -> dict[Padding, ir.ScalarExpr]:
