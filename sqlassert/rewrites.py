@@ -1550,10 +1550,12 @@ def _unused_ctes(ast: ParsedProgram, source: Source) -> list[Rewrite]:
                     live.add(name)
                     pending.append(name)
         for name, cte in ctes.items():
+            if name in live:
+                continue
             body = cte.this.find(exp.Select)
             position = marker_position(body) if body is not None else None
-            tokens = _cte_tokens(source, with_, cte)
-            if name in live or position is None or tokens is None:
+            tokens = _cte_tokens(source, with_, cte) if position is not None else None
+            if position is None or tokens is None:
                 continue
             offset, line = position
             site = AttachmentSite(f"CTE {cte.alias_or_name}", line, offset, True)
@@ -1571,7 +1573,7 @@ def _cte_tokens(source: Source, with_: exp.With, cte: exp.CTE) -> tuple[int, int
     name = source.at(identifier.meta["start"]) if isinstance(identifier, exp.Identifier) and "start" in identifier.meta else None
     if name is None:
         return None
-    keyword = next(iter(source.top_level(name, len(source.tokens) - 1, TokenType.ALIAS)), None)
+    keyword = next(source.at_top_level(name, len(source.tokens) - 1, TokenType.ALIAS), None)
     opening = None if keyword is None else next(
         (index for index in range(keyword + 1, len(source.tokens)) if source.is_(index, TokenType.L_PAREN)), None
     )
