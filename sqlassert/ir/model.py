@@ -7,6 +7,7 @@ nodes and carry no identifiers.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from copy import copy
 from dataclasses import dataclass, field, fields
 from functools import cached_property
 from enum import Enum
@@ -1032,20 +1033,24 @@ class Program:
 
     @cached_property
     def _nodes(self) -> tuple[Node, ...]:
-        nodes: dict[Node, None] = {}
+        return _reach((*self.named_relations, *self.assertions, *(() if self.root is None else (self.root,))), {})
 
-        def visit(node: Node) -> None:
-            if node in nodes:
-                return
-            nodes[node] = None
-            for child in children(node):
-                visit(child)
-
-        for node in (*self.named_relations, *self.assertions):
-            visit(node)
-        if self.root is not None:
-            visit(self.root)
-        return tuple(nodes)
+    def extended(
+        self, *, assertions: tuple[Assertion, ...] = (), declarations: tuple[Property, ...] = (),
+        unsupported: tuple[tuple[Node, str], ...] = (),
+    ) -> Program:
+        """This Program with more assertions, declarations and unsupported
+        nodes. Its relations are the same (an assertion reaches no node but
+        itself: its Property is no Node), so what is worked out from them
+        carries over: only the new assertions are walked, not the whole
+        Program again (seconds on a large dbt project), and the relation
+        checks are not run again."""
+        extended = copy(self)
+        for name, more in (("assertions", assertions), ("declarations", declarations), ("unsupported", unsupported)):
+            object.__setattr__(extended, name, (*getattr(self, name), *more))
+        extended.__dict__.pop("unsupported_constructs", None)
+        extended.__dict__["_nodes"] = _reach(assertions, dict.fromkeys(self._nodes))
+        return extended
 
     def relations(self) -> tuple[RelationExpr, ...]:
         """Every relation reachable from the program, each once."""
@@ -1062,17 +1067,23 @@ class Program:
 
     def relation_of(self, columns: frozenset[OutputColumn]) -> RelationExpr | None:
         """The parent relation shared by every column, or None when they span several or none."""
-        if columns in self._relations_of:
-            return self._relations_of[columns]
         parents = {self.column_to_parent_relation_index.get(column) for column in columns}
-        found = None if len(parents) != 1 or None in parents else next(iter(parents))
-        self._relations_of[columns] = found
-        return found
+        return None if len(parents) != 1 or None in parents else next(iter(parents))
 
-    @cached_property
-    def _relations_of(self) -> dict[frozenset[OutputColumn], RelationExpr | None]:
-        """`relation_of`'s answers so far: every analysis call asks it of its arguments."""
-        return {}
+
+def _reach(starts: Sequence[Node], nodes: dict[Node, None]) -> tuple[Node, ...]:
+    """`nodes` and every node reachable from `starts`, in the order first reached, each once."""
+
+    def visit(node: Node) -> None:
+        if node in nodes:
+            return
+        nodes[node] = None
+        for child in children(node):
+            visit(child)
+
+    for start in starts:
+        visit(start)
+    return tuple(nodes)
 
 
 # Each Node class's field names, in order: `fields` is slow, and `children` runs on every node.

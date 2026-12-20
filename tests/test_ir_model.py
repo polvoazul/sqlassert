@@ -171,3 +171,26 @@ def test_program_accepts_a_named_relation_read_through_one_alias_per_occurrence(
     join = ir.Join(origin=_origin("JOIN"), output_columns=(), kind="inner", left=first, right=second)
 
     assert ir.Program(named_relations=(users,), root=join).root is join
+
+
+def test_an_extended_program_has_the_nodes_a_new_program_would_have():
+    users_id = _opaque_column("users.id")
+    users = ir.NamedRelation(
+        origin=_origin("users"), output_columns=(users_id,), name="users", role=ir.RelationRole.TABLE
+    )
+    first = ir.Assertion(origin=_origin("first"), property=UniqueSet(columns=frozenset({users_id})))
+    added = ir.Assertion(origin=_origin("added"), property=UniqueSet(columns=frozenset({users_id})))
+    declared = NonNullUniqueSet(columns=frozenset({users_id}))
+    program = ir.Program(named_relations=(users,), assertions=(first,), unsupported=((users, "first"),))
+
+    extended = program.extended(assertions=(added,), declarations=(declared,), unsupported=((users_id, "added"),))
+
+    assert extended == ir.Program(
+        named_relations=(users,), assertions=(first, added), declarations=(declared,),
+        unsupported=((users, "first"), (users_id, "added")),
+    )
+    assert set(extended.nodes()) == {users, users_id, users_id.scalar_expr, first, added}
+    assert extended.relations() == program.relations()
+    assert extended.unsupported_constructs == {id(users): "first", id(users_id): "added"}
+    assert program.assertions == (first,)
+

@@ -232,7 +232,7 @@ class IrParser(_Schema, _Scopes, _Queries, _Sources, _ValueTypes, _Joins, _Selec
             # A join inside a Named Relation first lowered under an opaque SELECT is still in the program.
             reachable = frozenset(program.nodes())
             orphans = tuple((join, construct) for join, construct in self._orphan_joins if join not in reachable)
-            program = replace(program, unsupported=(*program.unsupported, *orphans))
+            program = program.extended(unsupported=orphans)
         return IrConversionResult(
             program, tuple(self._knowledge), tuple(self._diagnostics), tuple(dict.fromkeys(warnings)),
             syntax=self._syntax, scalar_subqueries=tuple(self._scalar_subqueries), sort_keys=self._site_sort_keys,
