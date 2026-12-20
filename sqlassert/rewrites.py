@@ -188,7 +188,6 @@ def rewrites(
         if site.trailing and isinstance(node, exp.Select):
             found.extend(_redundant_subquery_filters(arena, site, relation, node, source, dialect))
             found.extend(_implied_where(arena, site, relation, program, node, source, dialect))
-        if site.trailing and isinstance(node, exp.Select):
             one_row = _one_row_tail(site, relation, limit, node, source)
             found.extend(one_row or _redundant_sort_keys(site, relation, node, conversion.sort_keys.get(site), dialect, source))
         match relation:
@@ -258,14 +257,12 @@ def _redundant_subquery_filters(
 
 def _semi_join_edits(join: ir.Join, node: exp.Select, source: Source, dialect: str) -> tuple[Edit, ...]:
     """Deleting the WHERE subquery or SEMI JOIN of `node` that `join` lowers."""
-    where = node.args.get("where")
-    conjuncts = _where_conjuncts(where, source) if where is not None else None
-    for index, (conjunct, _, _) in enumerate(conjuncts or ()):
-        if written_sql(conjunct, dialect) == join.origin.detail:
-            assert conjuncts is not None and where is not None
-            return _deleted_conjunct(source, conjuncts, index, source.tokens_of(span(where)))
+    conjuncts, clause = _where_conjuncts(node.args.get("where"), source)
+    index = _conjunct_index(conjuncts, join.origin.detail, dialect)
+    if conjuncts is not None and index is not None:
+        return _deleted_conjunct(source, conjuncts, index, clause)
     for other in node.args.get("joins") or ():
-        tokens = source.tokens_of(span(other))
+        tokens = source.tokens_of(other)
         if tokens is not None and written_sql(other, dialect) == join.origin.detail:
             return source.deletions([tokens])
     return ()
@@ -274,26 +271,38 @@ def _semi_join_edits(join: ir.Join, node: exp.Select, source: Source, dialect: s
 # Conjuncts of a WHERE or ON, as written ----------------------------------------------
 
 
-def _where_conjuncts(where: exp.Where, source: Source) -> list[tuple[Expr, int, int]] | None:
-    clause = source.tokens_of(span(where))
-    return None if clause is None else _conjunct_tokens(where.this, clause[0] + 1, clause[1], source)
+# Each conjunct as written, with its first and last token (`_conjunct_tokens`).
+_Conjuncts = list[tuple[Expr, int, int]]
 
 
-def _on_conjuncts(node: exp.Join, source: Source) -> tuple[list[tuple[Expr, int, int]] | None, tuple[int, int] | None]:
+def _where_conjuncts(where: exp.Where | None, source: Source) -> tuple[_Conjuncts | None, tuple[int, int] | None]:
+    """The conjuncts of a WHERE, and the tokens of the whole clause."""
+    clause = source.tokens_of(where)
+    if where is None or clause is None:
+        return None, None
+    return _conjunct_tokens(where.this, clause[0] + 1, clause[1], source), clause
+
+
+def _conjunct_index(conjuncts: _Conjuncts | None, detail: str, dialect: str) -> int | None:
+    """The position of the conjunct written as `detail`, an IR node's origin."""
+    return next((index for index, (conjunct, _, _) in enumerate(conjuncts or ()) if written_sql(conjunct, dialect) == detail), None)
+
+
+def _on_conjuncts(node: exp.Join, source: Source) -> tuple[_Conjuncts | None, tuple[int, int] | None]:
     """The ON conjuncts of a join, and the tokens of its condition."""
-    tokens, on = source.tokens_of(span(node)), node.args.get("on")
-    keyword = next(iter(source.top_level(tokens[0], tokens[1], TokenType.ON)), None) if tokens is not None else None
+    tokens, on = source.tokens_of(node), node.args.get("on")
+    keyword = next(source.at_top_level(*tokens, TokenType.ON), None) if tokens is not None else None
     if on is None or keyword is None or tokens is None:
         return None, None
     return _conjunct_tokens(on, keyword + 1, tokens[1], source), (keyword + 1, tokens[1])
 
 
-def _conjunct_tokens(condition: Expr, first: int, last: int, source: Source) -> list[tuple[Expr, int, int]] | None:
+def _conjunct_tokens(condition: Expr, first: int, last: int, source: Source) -> _Conjuncts | None:
     """Each conjunct of `condition`, written from token `first` to `last`,
     as the IR reads them (`ir.convert.shared._conjuncts`: top-level ANDs, parentheses
     removed), with its first and last token, parentheses around it included.
     None when the tokens do not line up with the AST."""
-    found: list[tuple[Expr, int, int]] = []
+    found: _Conjuncts = []
 
     def walk(node: Expr, first: int, last: int) -> bool:
         inner, start, end = node, first, last
@@ -312,7 +321,7 @@ def _conjunct_tokens(condition: Expr, first: int, last: int, source: Source) -> 
 
 
 def _deleted_conjunct(
-    source: Source, conjuncts: list[tuple[Expr, int, int]], index: int, clause: tuple[int, int] | None,
+    source: Source, conjuncts: _Conjuncts, index: int, clause: tuple[int, int] | None,
 ) -> tuple[Edit, ...]:
     """Conjunct `index` deleted with the AND joining it to the others; the
     whole `clause` (a WHERE) when it is the only one, or, with no clause (an
@@ -450,7 +459,7 @@ def _redundant_sort_keys(
     if not keys or select.args.get("order") is None:
         return []  # A set operation's site maps to its last operand, whose ORDER BY is the whole's.
     items = select.args["order"].expressions
-    clause = source.tokens_of(span(select.args["order"]))
+    clause = source.tokens_of(select.args["order"])
     parts = source.split(clause[0] + 1, clause[1], TokenType.COMMA) if clause is not None else []
     if len(parts) != len(items):
         return []
@@ -479,22 +488,17 @@ def _redundant_join(arena: Arena, site: AttachmentSite, join: ir.Join, node: exp
     WHERE EXISTS."""
     if join.kind not in {"inner", "left"} or _right_side_used(join, node):
         return None
-    tokens = source.tokens_of(span(node))
+    tokens = source.tokens_of(node)
     if tokens is None:
         return None
-    right = written_sql(node.this, dialect)
-    unused = f"no column of {right} is used outside its ON"
-    if join.kind == "left":
-        unique = arena.prove(ManyToOneJoin(join=join))
-        if unique.value:
-            message = f"at most one match per row and {unused}: delete the join"
-            return Rewrite(site, RewriteKind.REDUNDANT_JOIN, message, source.deletions([tokens]), unique)
-        return None
-    exactly_one = arena.prove(ExactlyOneJoin(join=join))
-    if exactly_one.value:
+    unused = f"no column of {written_sql(node.this, dialect)} is used outside its ON"
+    if join.kind == "inner" and (exactly_one := arena.prove(ExactlyOneJoin(join=join))).value:
         message = f"exactly one match per row and {unused}: delete the join"
         return Rewrite(site, RewriteKind.REDUNDANT_JOIN, message, source.deletions([tokens]), exactly_one)
     unique = arena.prove(ManyToOneJoin(join=join))
+    if unique.value and join.kind == "left":
+        message = f"at most one match per row and {unused}: delete the join"
+        return Rewrite(site, RewriteKind.REDUNDANT_JOIN, message, source.deletions([tokens]), unique)
     if not unique.value or _right_or_full_join_follows(node):
         # A filter moved to WHERE would act after a later RIGHT or FULL JOIN,
         # which then no longer pads the rows this join used to drop first.
@@ -510,10 +514,10 @@ def _filter_join_edits(node: exp.Join, source: Source) -> tuple[Edit, ...] | Non
     """The join deleted and `EXISTS (SELECT 1 FROM <its relation> WHERE <its
     ON>)`, both as written, ANDed into its Select's WHERE (`_anded_into_where`)."""
     select = node.parent
-    tokens = source.tokens_of(span(node))
+    tokens = source.tokens_of(node)
     if not isinstance(select, exp.Select) or tokens is None:
         return None
-    keyword = next(iter(source.top_level(tokens[0], tokens[1], TokenType.JOIN)), None)
+    keyword = next(source.at_top_level(*tokens, TokenType.JOIN), None)
     _, condition = _on_conjuncts(node, source)
     if keyword is None or condition is None and node.args.get("on") is not None:
         return None
@@ -545,7 +549,7 @@ def _anded_into_where(
 def _anded_to_where(where: exp.Where, source: Source, condition: str) -> tuple[Edit, ...] | None:
     """`condition` ANDed to the end of `where`, whose own condition is
     parenthesized when it is an OR."""
-    tokens = source.tokens_of(span(where))
+    tokens = source.tokens_of(where)
     if tokens is None:
         return None
     if isinstance(where.this, exp.Or | exp.Xor):
@@ -565,14 +569,21 @@ def _from_end(select: exp.Select, source: Source) -> int | None:
     ]
     # A WINDOW clause is a list, which records no span: its keyword is found.
     if select.args.get("windows"):
-        position = span(select)
-        first = source.at(position[0]) if position is not None else None
-        last = source.before(end[0]) if end is not None else None
-        if first is None or last is None:
+        tokens = _select_tokens(select, source)
+        if tokens is None:
             return None
-        clauses.extend(source.start(index) for index in source.top_level(first, last, TokenType.WINDOW))
+        clauses.extend(source.start(index) for index in source.top_level(*tokens, TokenType.WINDOW))
     boundary = min(clauses, default=end[0] if end is not None else None)
     return source.before(boundary) if boundary is not None else None
+
+
+def _select_tokens(select: exp.Select, source: Source) -> tuple[int, int] | None:
+    """The first and last tokens of `select`: from where it starts to where
+    a marker for it would be written."""
+    position, end = span(select), marker_position(select)
+    first = source.at(position[0]) if position is not None else None
+    last = source.before(end[0]) if end is not None else None
+    return None if first is None or last is None else (first, last)
 
 
 def _right_side_used(join: ir.Join, node: exp.Join) -> bool:
@@ -623,7 +634,7 @@ def _redundant_distinct(site: AttachmentSite, distinct: ir.Distinct, node: exp.S
     columns, NULL equal to NULL: a strict key of the input. Its edit deletes
     the keyword."""
     keyword = node.args.get("distinct")
-    tokens = source.tokens_of(span(keyword)) if keyword is not None else None
+    tokens = source.tokens_of(keyword)
     if tokens is None:
         return []
     selected = {
@@ -698,7 +709,7 @@ def _grouping_is_projection(
         for call in aggregate.calls
         if len(call.arguments) == 1 and isinstance(argument := call.arguments[0], ir.ColumnRef)
     }
-    clause = source.tokens_of(span(node.args["group"])) if node.args.get("group") is not None else None
+    clause = source.tokens_of(node.args.get("group"))
     if clause is None:
         return None
     caveats: list[Caveat] = []
@@ -717,11 +728,10 @@ def _grouping_is_projection(
         if rewritten is None:
             return None
         replacements, item_caveats = rewritten
-        for replacement in replacements:
-            edit = _one_row_edit(replacement, source, dialect)
-            if edit is None:
-                return None
-            edits.append(edit)
+        item_edits = _one_row_edits(replacements, source, dialect)
+        if item_edits is None:
+            return None
+        edits.extend(item_edits)
         caveats.extend(item_caveats)
         if replacements and not isinstance(item, exp.Alias):
             caveats.append(_renamed(name, position))
@@ -735,7 +745,7 @@ def _grouping_is_projection(
 
 def _written(item: Expr, source: Source, dialect: str) -> str:
     """`item` as written in the SQL, or else as SQLGlot writes it."""
-    tokens = source.tokens_of(span(item))
+    tokens = source.tokens_of(item)
     return source.text(*tokens) if tokens else written_sql(item, dialect)
 
 
@@ -766,20 +776,17 @@ def _having_into_where(
     aggregate call in it written as its one-row value as an item's is,
     ANDed into WHERE or written as a WHERE in GROUP BY's place; and what the
     replacements may change, as for an item (no column to cast)."""
-    clause = source.tokens_of(span(having))
+    clause = source.tokens_of(having)
     rewritten = _one_row(having.this, "HAVING", None, dialect, types)
     if clause is None or rewritten is None or clause[0] + 1 > clause[1]:
         return None
     replacements, caveats = rewritten
     first, last = clause[0] + 1, clause[1]
     start = source.start(first)
-    inner = []
-    for replacement in replacements:
-        edit = _one_row_edit(replacement, source, dialect)
-        if edit is None:
-            return None
-        inner.append(Edit(edit.start - start, edit.end - start, edit.replacement))
-    condition = apply_edits(source.sql[start:source.end(last)], inner)
+    edits = _one_row_edits(replacements, source, dialect)
+    if edits is None:
+        return None
+    condition = apply_edits(source.sql[start:source.end(last)], [replace(edit, start=edit.start - start, end=edit.end - start) for edit in edits])
     # In WHERE, a changed value decides which rows pass: rare, and caveated.
     caveats = [replace(caveat, text=f"{caveat.text}, so WHERE may keep other rows or fail") for caveat in caveats]
     moved = [(first, last)]
@@ -811,6 +818,13 @@ class _OneRowValue:
     argument: Expr | None
 
 
+def _one_row_edits(values: list[_OneRowValue], source: Source, dialect: str) -> list[Edit] | None:
+    """Each of `values` written as its one-row value (`_one_row_edit`); None
+    when one cannot be."""
+    edits = [_one_row_edit(value, source, dialect) for value in values]
+    return None if any(edit is None for edit in edits) else [edit for edit in edits if edit is not None]
+
+
 def _one_row_edit(value: _OneRowValue, source: Source, dialect: str) -> Edit | None:
     """The call written as its one-row value: its argument's text, verbatim,
     in parentheses inside an expression unless it is a column, literal, call
@@ -818,7 +832,7 @@ def _one_row_edit(value: _OneRowValue, source: Source, dialect: str) -> Edit | N
     name(...)}`; its argument without DISTINCT or ALL before it, nor IGNORE
     or RESPECT NULLS or BigQuery's HAVING MAX or MIN after it. None when the
     text left does not parse back to the argument."""
-    tokens = source.tokens_of(span(value.target) or span(value.call))
+    tokens = source.tokens_of(value.target if span(value.target) is not None else value.call)
     if tokens is None:
         return None
     first, last = tokens
@@ -978,7 +992,7 @@ def _redundant_grouping(
     group = node.args.get("group")
     if len(expressions) != len(aggregate.grouping_outputs) or not isinstance(group, exp.Group):
         return []
-    clause = source.tokens_of(span(group))
+    clause = source.tokens_of(group)
     written_items = source.split(clause[0] + 1, clause[1], TokenType.COMMA) if clause is not None else []
     items = _select_items(node, source)
     if len(written_items) != len(group.expressions) or items is None:
@@ -987,14 +1001,13 @@ def _redundant_grouping(
     written = {column: written_sql(expression, dialect) for column, expression in zip(aggregate.grouping_outputs, expressions)}
     kept = list(aggregate.grouping_outputs)
     found = []
-    for grouped in aggregate.grouping_outputs:
+    for grouped, expression in zip(aggregate.grouping_outputs, expressions):
         others = [other for other in kept if other is not grouped]
         if not others or not isinstance(grouped.scalar_expr, ir.ColumnRef):
             continue
         determinant = frozenset(other.scalar_expr.column for other in others if isinstance(other.scalar_expr, ir.ColumnRef))
         closure = _closure(aggregate.input, determinant, frozenset())
         source_column = grouped.scalar_expr.column
-        expression = expressions[aggregate.grouping_outputs.index(grouped)]
         if source_column not in closure.value.columns or _read_past_select_list(node, expression):
             continue
         kept.remove(grouped)
@@ -1005,15 +1018,14 @@ def _redundant_grouping(
             if column is grouped or isinstance(column.scalar_expr, ir.ColumnRef) and column.scalar_expr.column is grouped
         ), None)
         drop = f"({names}) determine {quoted(written[grouped])}, NULL equal to NULL: drop {quoted(written[grouped])} from GROUP BY"
-        index = next(index for index, expression in enumerate(group.expressions) if expression is expressions[aggregate.grouping_outputs.index(grouped)])
+        index = next(index for index, written_item in enumerate(group.expressions) if written_item is expression)
         first, last = written_items[index]
         edits = list(source.deletions([(first - 1, last) if index else (first, last + 1)]))
         if position is None:
             message = drop  # Not selected.
         else:
             item = node.expressions[position]
-            expression = item.this if isinstance(item, exp.Alias) else item
-            message = f"{drop} and select any_value({written_sql(expression, dialect)}) AS {alias}"
+            message = f"{drop} and select any_value({written_sql(item.this if isinstance(item, exp.Alias) else item, dialect)}) AS {alias}"
             start, end = items[position][1]
             edits += [
                 source.insert_before(start, "any_value("),
@@ -1044,16 +1056,13 @@ def _read_past_select_list(node: exp.Select, expression: Expr) -> bool:
 def _select_items(node: exp.Select, source: Source) -> list[tuple[tuple[int, int], tuple[int, int]]] | None:
     """The tokens of each item of `node`'s select list, whole and without
     its alias; None where they cannot be told apart."""
-    position = span(node)
-    end = marker_position(node)
-    start = source.at(position[0]) if position is not None else None
-    last = source.before(end[0]) if end is not None else None
+    tokens = _select_tokens(node, source)
     # Its SELECT keyword: after the FROM of a DuckDB FROM-first Select, and
     # none in a bare `FROM t`, whose `*` is implied.
-    keyword = next(iter(source.top_level(start, last, TokenType.SELECT)), None) if start is not None and last is not None else None
-    if keyword is None or last is None:
+    keyword = next(source.at_top_level(*tokens, TokenType.SELECT), None) if tokens is not None else None
+    if keyword is None or tokens is None:
         return None
-    first = keyword + 1
+    first, last = keyword + 1, tokens[1]
     distinct = node.args.get("distinct")
     if distinct is not None:
         if not source.is_(first, TokenType.DISTINCT):
@@ -1068,16 +1077,15 @@ def _select_items(node: exp.Select, source: Source) -> list[tuple[tuple[int, int
     elif source.is_(first, TokenType.ALL):
         first += 1
     # The list ends at FROM, or at the first clause after it.
-    ends = [index for index in source.top_level(first, last, *_AFTER_SELECT_LIST)]
-    parts = source.split(first, (ends[0] - 1) if ends else last, TokenType.COMMA)
+    end = next(source.at_top_level(first, last, *_AFTER_SELECT_LIST), None)
+    parts = source.split(first, end - 1 if end is not None else last, TokenType.COMMA)
     if len(parts) != len(node.expressions):
         return None
     items = []
     for (item_first, item_last), item in zip(parts, node.expressions):
         expression_last = item_last
         if isinstance(item, exp.Alias):
-            identifier = item.args.get("alias")
-            alias = source.at(identifier.meta["start"]) if isinstance(identifier, exp.Identifier) and "start" in identifier.meta else None
+            alias = _identifier_token(item.args.get("alias"), source)
             if alias is None or not item_first < alias <= item_last:
                 return None
             expression_last = alias - 2 if source.is_(alias - 1, TokenType.ALIAS) else alias - 1
@@ -1103,18 +1111,16 @@ def _one_row_tail(
     key of it, Kossmann's early abort) needs no ORDER BY, and no LIMIT of at
     least one row. Not with OFFSET, which may skip that row, nor a LIMIT whose
     count is unknown or zero. Its edits delete the clauses."""
-    sorted_ = select.args.get("order") is not None
-    limited = select.args.get("limit") is not None and select.args.get("offset") is None and limit is not None and (limit.count or 0) >= 1
-    if not sorted_ and not limited:
-        return []
-    clauses = [source.tokens_of(span(select.args[key])) for key, present in (("order", sorted_), ("limit", limited)) if present]
-    if any(tokens is None for tokens in clauses):
+    limited = select.args.get("offset") is None and limit is not None and (limit.count or 0) >= 1
+    dropped = {name: key for name, key, present in (("ORDER BY", "order", True), ("LIMIT", "limit", limited)) if present and select.args.get(key) is not None}
+    clauses = [source.tokens_of(select.args[key]) for key in dropped.values()]
+    if not dropped or any(tokens is None for tokens in clauses):
         return []
     evidence = _reaches_row_identity(_closure(relation, frozenset(), frozenset()))
     if not evidence.value:
         return []
-    dropped = " and ".join(clause for clause, present in (("ORDER BY", sorted_), ("LIMIT", limited)) if present)
-    message = f"this Select returns at most one row, so {dropped} {'change' if sorted_ and limited else 'changes'} nothing: drop {'them' if sorted_ and limited else 'it'}"
+    both = len(dropped) == 2
+    message = f"this Select returns at most one row, so {' and '.join(dropped)} {'change' if both else 'changes'} nothing: drop {'them' if both else 'it'}"
     return [Rewrite(site, RewriteKind.ONE_ROW, message, source.deletions(tokens for tokens in clauses if tokens is not None), evidence)]
 
 
@@ -1187,7 +1193,7 @@ def _self_join(
     mine, theirs = alias.name, node.this.alias_or_name
     names = {column.name.lower() for column in keys.values()}
     written, _ = _on_conjuncts(node, source)
-    tokens = source.tokens_of(span(node))
+    tokens = source.tokens_of(node)
     if written is None or tokens is None:
         return None
     columns = {column.name.lower(): column for column in reversed(relation.output_columns)}  # A repeated name reads its first.
@@ -1294,9 +1300,9 @@ def _same_rows(relation: ir.RelationExpr, program: ir.Program) -> bool:
         case ir.Limit() | ir.QualifyByPartition() | ir.OpaqueRelation() | ir.RecursiveRelation():
             return False
         case ir.Filter(input=source, predicate=predicate):
-            return (predicate is None or _pure_expression(predicate, program)) and _same_rows(source, program)
+            return _pure_expression(predicate, program) and _same_rows(source, program)
         case ir.Join(left=left, right=right, predicate=predicate):
-            return (predicate is None or _pure_expression(predicate, program)) and _same_rows(left, program) and _same_rows(right, program)
+            return _pure_expression(predicate, program) and _same_rows(left, program) and _same_rows(right, program)
         case ir.Distinct(input=source) | ir.Aggregate(input=source):
             deciding = relation.grouping_outputs if isinstance(relation, ir.Aggregate) else relation.output_columns
             return all(_pure(column, program) for column in deciding) and _same_rows(source, program)
@@ -1317,7 +1323,10 @@ def _pure(column: ir.OutputColumn, program: ir.Program) -> bool:
     return _pure_expression(column.scalar_expr, program)
 
 
-def _pure_expression(expression: ir.ScalarExpr, program: ir.Program) -> bool:
+def _pure_expression(expression: ir.ScalarExpr | None, program: ir.Program) -> bool:
+    """Whether `expression` (if any) is a pure function of pure columns."""
+    if expression is None:
+        return True
     inputs = ir.determinants(expression)
     return inputs is not None and all(_pure(column, program) for column in inputs)
 
@@ -1334,18 +1343,15 @@ def _implied_where(
             case ir.Project(input=input_) | ir.Aggregate(input=input_) | ir.Distinct(input=input_) | ir.QualifyByPartition(input=input_) | ir.Join(kind="semi" | "anti", left=input_):
                 relation = input_
             case ir.Filter():
-                where = node.args.get("where")
-                if where is None:
-                    return []
-                clause = source.tokens_of(span(where))
-                return _implied_conjuncts(arena, site, relation, program, "WHERE", _where_conjuncts(where, source), clause, source, dialect)
+                conjuncts, clause = _where_conjuncts(node.args.get("where"), source)
+                return _implied_conjuncts(arena, site, relation, program, "WHERE", conjuncts, clause, source, dialect) if conjuncts else []
             case _:
                 return []
 
 
 def _implied_conjuncts(
     arena: Arena, site: AttachmentSite, relation: ir.Filter | ir.Join, program: ir.Program, clause: str,
-    written_conjuncts: list[tuple[Expr, int, int]] | None, clause_tokens: tuple[int, int] | None, source: Source, dialect: str,
+    written_conjuncts: _Conjuncts | None, clause_tokens: tuple[int, int] | None, source: Source, dialect: str,
 ) -> list[Rewrite]:
     """Each conjunct TRUE on every row whose columns it reads are non-null,
     given the other conjuncts and what is known of the input: an equality
@@ -1376,9 +1382,7 @@ def _implied_conjuncts(
         rejected = {column for other in others for column in ir.strict_inputs(other)}
         open_ = [column for column in columns if column not in rejected and not arena.prove(NonNullColumn(column=column)).value]
         written = conjunct.origin.detail
-        index = next((
-            index for index, (node, _, _) in enumerate(written_conjuncts or ()) if written_sql(node, dialect) == written
-        ), None)
+        index = _conjunct_index(written_conjuncts, written, dialect)
         if index is None or written_conjuncts is None:
             continue
         if open_:
@@ -1570,7 +1574,7 @@ def _cte_tokens(source: Source, with_: exp.With, cte: exp.CTE) -> tuple[int, int
     after it (before it, for the last), or the whole WITH for its only CTE."""
     alias = cte.args.get("alias")
     identifier = alias.this if isinstance(alias, exp.TableAlias) else None
-    name = source.at(identifier.meta["start"]) if isinstance(identifier, exp.Identifier) and "start" in identifier.meta else None
+    name = _identifier_token(identifier, source)
     if name is None:
         return None
     keyword = next(source.at_top_level(name, len(source.tokens) - 1, TokenType.ALIAS), None)
