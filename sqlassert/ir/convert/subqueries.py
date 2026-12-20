@@ -1,4 +1,4 @@
-"""WHERE and subqueries: EXISTS and IN conjuncts as semi and anti joins, and
+"""WHERE and subqueries: EXISTS, IN, ANY and ALL conjuncts as semi and anti joins, and
 scalar subqueries as left joins (decorrelated where they can be)."""
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from sqlassert.diagnostics import Diagnostic, quoted
 from sqlassert.provenance import AttachmentSite
 from sqlassert.sql_parse import grouping, marker_position
 from sqlassert.ir.convert.shared import (
-    _Binding, _Lowered, _pass_output_columns, _source_line, _subquery_conjunct, _and, _filter_conjuncts, _all_joins, _from_source, _SCALAR_QUALIFIER,
+    _Binding, _Lowered, _pass_output_columns, _source_line, _subquery_conjunct, _Quantified, _and, _unsupported_grouping, _filter_conjuncts, _all_joins, _from_source, _SCALAR_QUALIFIER,
     _scalar_subqueries, _schema_path, _star_only,
 )
 
@@ -25,8 +25,9 @@ if TYPE_CHECKING:
 
 class _Subqueries:
     def _filter(self: IrParser, lowered: _Lowered, where: exp.Where) -> _Lowered:
-        """WHERE: each `EXISTS`, `NOT EXISTS`, or `IN (subquery)` conjunct as a
-        semi or anti join (Paulley §4.4.2), the other conjuncts as one Filter."""
+        """WHERE: each `EXISTS` or quantified comparison with a subquery (`IN`,
+        `ANY`, `ALL`), negated or not, as a semi or anti join (Paulley §4.4.2),
+        the other conjuncts as one Filter."""
         remaining = []
         for conjunct in _filter_conjuncts(where.this):
             joined = self._subquery_join(lowered, conjunct)
@@ -314,18 +315,16 @@ class _Subqueries:
     def _subquery_join(self: IrParser, lowered: _Lowered, conjunct: Expr) -> _Lowered | None:
         """`EXISTS (SELECT ... FROM r WHERE p)` as a semi join of r on p, and
         `NOT EXISTS` as an anti join; `p` may read the outer row (a dependent
-        join, so the IR stays a DAG). `x IN (SELECT a ...)` as a semi join on
-        `x = a`. Not `NOT IN`: a NULL among the values makes it reject every row."""
-        matched = _subquery_conjunct(conjunct)
+        join, so the IR stays a DAG). A quantified comparison with a subquery
+        (`IN`, `ANY`, `ALL`) as a semi or anti join on the comparison
+        (`_quantified_predicate`)."""
+        matched = _subquery_conjunct(conjunct, self.dialect)
         if matched is None:
             return None
-        kind, select, operand = matched
-        if operand is None:
+        kind, select, quantified = matched
+        if quantified is None:
             source = _from_source(select)
-            if source is None or grouping(select) is not None or any(
-                select.args.get(key) for key in ("having", "qualify", "distinct", "limit", "offset", "with", "windows")
-            ) or any(join.args.get("method") == "NATURAL" for join in _all_joins(select)):
-                # Grouped by nothing (`grouping` is []), it returns one row whatever its WHERE: EXISTS is always true.
+            if source is None or not _exists_as_its_rows(select) or any(join.args.get("method") == "NATURAL" for join in _all_joins(select)):
                 return None
             right = self._lower_source(source)
             for join in select.args.get("joins") or ():
@@ -338,15 +337,77 @@ class _Subqueries:
             relation = right.relation
         else:
             subquery = self._lower_query(select)
-            if subquery is None or len(subquery.output_columns) != 1:
+            if subquery is None or len(subquery.output_columns) != len(quantified.operands):
                 return None
             relation = subquery
-            predicate = ir.Equality(
-                origin=self._origin(conjunct, _source_line(conjunct)),
-                left=self._lower_expression(operand, lowered.bindings, schema_complete=lowered.relation.is_schema_complete),
-                right=ir.ColumnRef(origin=subquery.origin, column=subquery.output_columns[0]),
-            )
+            predicate = self._quantified_predicate(lowered, subquery, quantified, conjunct)
         return self._filtering_join(lowered, relation, kind, predicate, self._origin(conjunct))
+
+    def _quantified_predicate(
+        self: IrParser, lowered: _Lowered, subquery: ir.RelationExpr, quantified: _Quantified, conjunct: Expr,
+    ) -> ir.ScalarExpr | None:
+        """The ON of the join a quantified comparison lowers to, where `P` is
+        the comparison of the operand `x` with a subquery value `a`:
+
+        - `x op ANY` keeps a row when some `P` is TRUE: a semi join on `P`.
+        - `NOT x op ANY` (`NOT IN`), when every `P` is FALSE: an anti join on
+          `P OR P IS NULL`. A NULL `x` or `a` makes it reject the row, unless
+          there are no values.
+        - `x op ALL`, when every `P` is TRUE: an anti join on `NOT P OR P IS NULL`.
+        - `NOT x op ALL`, when some `P` is FALSE: a semi join on `NOT P`.
+
+        A row `(x, y) IN` compares field by field: `P` is the AND of the
+        fields' comparisons, and `P OR P IS NULL` the AND of each field's."""
+        origin = self._origin(conjunct, _source_line(conjunct))
+        complete = lowered.relation.is_schema_complete
+        # `NOT x = a` is `x <> a`, and the other way round. Not `NOT x < a` and
+        # `x >= a`: in Trino both are FALSE where x is NaN.
+        inverse = {exp.EQ: exp.NEQ, exp.NEQ: exp.EQ}.get(quantified.comparison)
+        fields: list[tuple[ir.ScalarExpr, ir.ScalarExpr]] = []  # (P, NOT P) of each field
+        for operand, column in zip(quantified.operands, subquery.output_columns):
+            value = self._lower_expression(operand, lowered.bindings, schema_complete=complete)
+
+            def compare(comparison: type[exp.Binary], negated: bool = False) -> ir.ScalarExpr:
+                """`x op a`, each side's value lowered once, written as the conjunct it stands for."""
+                left, right = operand.copy(), exp.column(column.name)
+                node = comparison(this=left, expression=right)
+                values = {id(left): value, id(right): ir.ColumnRef(origin=subquery.origin, column=column)}
+                self._grouped_values.update(values)
+                try:
+                    return replace(self._lower_expression(exp.Not(this=node) if negated else node, lowered.bindings, schema_complete=complete), origin=origin)
+                finally:
+                    for key in values:
+                        del self._grouped_values[key]
+
+            fields.append((compare(quantified.comparison), compare(inverse) if inverse else compare(quantified.comparison, negated=True)))
+        if quantified.kind == "semi":
+            return _and(tuple(negation if quantified.negated else compared for compared, negation in fields), origin)
+        return _and(tuple(
+            ir.Or(origin=origin, parts=(negation if quantified.universal else compared, ir.IsNull(origin=origin, operand=compared)))
+            for compared, negation in fields
+        ), origin)
+
+
+def _exists_as_its_rows(select: exp.Select) -> bool:
+    """Whether `select` returns a row exactly when its FROM and WHERE have one:
+    DISTINCT, a positive LIMIT and grouping by something keep at least one of
+    them. Not grouped by nothing (one row whatever its WHERE), nor HAVING,
+    QUALIFY, OFFSET or a WITH, which this lowering does not read."""
+    if grouping(select) == [] or _unsupported_grouping(select) is not None:
+        return False
+    limit = select.args.get("limit")
+    if limit is not None and not (
+        isinstance(limit, exp.Limit) and set(key for key, value in limit.args.items() if value) == {"expression"}
+        and _positive_integer(limit.expression)
+        or isinstance(limit, exp.Fetch) and _positive_integer(limit.args.get("count"))
+        and not (isinstance(options := limit.args.get("limit_options"), exp.LimitOptions) and options.args.get("percent"))
+    ):
+        return False
+    return not any(select.args.get(key) for key in ("having", "qualify", "offset", "with", "windows"))
+
+
+def _positive_integer(expression: Expr | None) -> bool:
+    return isinstance(expression, exp.Literal) and expression.is_int and int(expression.this) > 0
 
 
 def _traced_comparison_type(column: ir.OutputColumn) -> str | None:

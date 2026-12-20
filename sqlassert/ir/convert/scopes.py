@@ -128,7 +128,7 @@ class _Scopes:
 
         where = query.args.get("where")
         for conjunct in _filter_conjuncts(where.this) if where is not None else ():
-            matched = _subquery_conjunct(conjunct)
+            matched = _subquery_conjunct(conjunct, self.dialect)
             if matched is not None:
                 self._discover_query(matched[1], scope)
         for expression in (*(_filter_conjuncts(where.this) if where is not None else ()), *query.expressions):
