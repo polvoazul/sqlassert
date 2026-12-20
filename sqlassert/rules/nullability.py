@@ -386,8 +386,8 @@ def _rejected(
     sources = dict(sources)
     removal = []
     if ORGANIC in sources:
-        passed = _row_lineage(source, pass_through=True)
-        conjunct = next((c for column, c in rejected.items() if passed & _row_lineage(column)), None)
+        passed = _row_lineage(source, True)
+        conjunct = next((c for column, c in rejected.items() if _share_a_row(passed, _row_lineage(column, False))), None)
         if conjunct is not None:
             del sources[ORGANIC]
             removal.append(Result(True, reason, (conjunct, source)))
@@ -398,14 +398,24 @@ def _rejected(
     return sources, removal
 
 
-type _RowColumn = tuple[ir.OutputColumn, tuple[ir.Alias, ...]]
+@dataclass(frozen=True, eq=False)
+class _Lineage:
+    """The columns of `_row_lineage`, shared: `columns` are reached without
+    entering a Named Relation, and `entered` holds, for each Alias of a Named
+    Relation entered, the lineages of the relation's columns reached through
+    it. Below an Alias a lineage does not depend on what is above, so each
+    column's is built once and shared by every column reaching it: a chain of
+    `n` views holds `n` lineages, not `n` sets of up to `n` columns each."""
+
+    columns: frozenset[ir.OutputColumn]
+    entered: dict[ir.Alias, tuple[_Lineage, ...]]
 
 
 @cache
-def _row_lineage(column: ir.OutputColumn, *, pass_through: bool = False) -> frozenset[_RowColumn]:
+def _row_lineage(column: ir.OutputColumn, pass_through: bool) -> _Lineage:
     """`column` and the columns below it, on the one input row its value is
     computed from, whose NULL makes it NULL (strict inputs), or that it equals
-    (`pass_through`); each with the Aliases of Named Relations it was reached
+    (`pass_through`); each under the Aliases of Named Relations it was reached
     through, so two occurrences of a view or CTE never share a row.
 
     Followed down through the relations that compute a row from one row of
@@ -413,26 +423,18 @@ def _row_lineage(column: ir.OutputColumn, *, pass_through: bool = False) -> froz
     (its columns name its left input's), or an expression reading columns of
     no direct input (a correlated one). Apart from Named Relations, which
     each occurrence enters through its own Alias, the IR is a tree (`Program`
-    checks it), so two columns of one relation reaching one column with the
-    same Aliases reach it on the same row.
-
-    Cached here, not on each step down: a step's set is keyed by the Aliases
-    above it, so caching every step keeps overlapping sets, quadratic in the
-    depth of a chain of views.
+    checks it), so two columns of one relation reaching one column through
+    the same Aliases reach it on the same row (`_share_a_row`).
     """
-    return _lineage_below(column, pass_through, ())
-
-
-def _lineage_below(column: ir.OutputColumn, pass_through: bool, aliases: tuple[ir.Alias, ...]) -> frozenset[_RowColumn]:
-    """`_row_lineage` of `column`, reached through `aliases`."""
+    alone = _Lineage(frozenset({column}), {})
     relation = column.get_relation(current_arena().program).closed
     match relation:
         case ir.Alias(source=ir.NamedRelation()):
-            below_aliases = (*aliases, relation)
+            enters: ir.Alias | None = relation
         case ir.Alias() | ir.NamedRelation() | ir.Project() | ir.Filter() | ir.Limit() | ir.Distinct() | ir.QualifyByPartition() | ir.Join():
-            below_aliases = aliases
+            enters = None
         case ir.Aggregate() | ir.SetOperation() | ir.OpaqueRelation() | ir.RecursiveRelation():
-            return frozenset({(column, aliases)})
+            return alone
         case _:
             assert_never(relation)
     match column.scalar_expr:
@@ -441,12 +443,31 @@ def _lineage_below(column: ir.OutputColumn, pass_through: bool, aliases: tuple[i
         case expression if not pass_through:
             below = ir.strict_inputs(expression)
         case _:
-            return frozenset({(column, aliases)})
+            return alone
     inputs = _input_columns(relation)
     if not all(each in inputs for each in below):
-        return frozenset({(column, aliases)})
-    return frozenset({(column, aliases)}).union(
-        *(_lineage_below(each, pass_through, below_aliases) for each in below)
+        return alone
+    lineages = tuple(_row_lineage(each, pass_through) for each in below)
+    if enters is not None:
+        return _Lineage(alone.columns, {enters: lineages})
+    entered: dict[ir.Alias, tuple[_Lineage, ...]] = {}
+    for lineage in lineages:
+        for alias, inner in lineage.entered.items():
+            entered[alias] = entered.get(alias, ()) + inner
+    return _Lineage(alone.columns.union(*(lineage.columns for lineage in lineages)), entered)
+
+
+@cache
+def _share_a_row(first: _Lineage, second: _Lineage) -> bool:
+    """Whether two lineages, from columns of one relation, reach one column
+    on the same row: one column without entering a Named Relation, or one
+    through the same Alias."""
+    if not first.columns.isdisjoint(second.columns):
+        return True
+    return any(
+        _share_a_row(one, other)
+        for alias in first.entered.keys() & second.entered.keys()
+        for one in first.entered[alias] for other in second.entered[alias]
     )
 
 
