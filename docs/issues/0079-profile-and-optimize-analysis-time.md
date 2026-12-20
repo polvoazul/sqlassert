@@ -101,6 +101,16 @@ time is shown as measured:
 evenly (closure, nullability, SQLGlot parsing, lowering), sqlglot parsing
 a slightly growing share.
 
+A chain whose join is one-to-many (`LEFT JOIN t0 AS b ON b.v = a.w WHERE
+b.id IS NOT NULL`, so `UNIQUE(id)` stays unknown) walked every key gap below
+each join: `_key_gaps` is now kept per closure (CPU, same load):
+
+| Views | Before | After | Peak RSS before | after |
+|---|---|---|---|---|
+| 200 | 1.65 s | 1.09 s | 118 MiB | 122 MiB |
+| 400 | 5.1 s | 2.6 s | 194 MiB | 208 MiB |
+| 1000 | 27.2 s | 10.8 s | 542 MiB | 617 MiB |
+
 ## Done
 
 - `Engine.session`: one frame per analysis call and a raised recursion limit
@@ -138,6 +148,11 @@ a slightly growing share.
 
 ## Open ideas
 
+- **An unknown one-to-many join's evidence** lists every key gap below it
+  (`_uncovered_keys`: a new Result per gap per join), still quadratic in a
+  chain of views of that join (about 11 s at 1000 views, about 2.9 times per
+  doubling). Fixing it means sharing those Results, which changes explain's
+  premise numbering.
 - **Memory of a long session.** At 500 models a suggest session holds
   4.2 GB: 33.5M objects, 10.3M of them Results; the Arena cache has 1.6M
   entries, the largest 248k key closures, mostly a model's own key search
