@@ -73,7 +73,7 @@ def _marker_shapes(sql: str, tokens: list[Token] | None = None) -> list[re.Match
             continue
         index += 1
     text = "".join(masked)
-    return [match for match in _MARKER_SHAPED.finditer(text)]
+    return list(_MARKER_SHAPED.finditer(text))
 
 
 class SqlassertToken(enum.Enum):
@@ -713,34 +713,29 @@ class SqlParser:
         # Reported first, and on every path: a mistyped marker is invisible to
         # the grammar, so nothing later in parsing can notice it.
         dialect = self.dialect_class()
+        tokens: list[Token] = []
         try:
             tokens = dialect.tokenize(sql)
-        except SqlglotError as error:
-            return ParsedProgram(diagnostics=(*_unrecognized_markers(sql, _marker_shapes(sql)), self._unparseable(sql, error)))
-        shapes = _marker_shapes(sql, tokens)
-        diagnostics = _unrecognized_markers(sql, shapes)
-        try:
             statements = [statement for statement in dialect.parser().parse(tokens, sql) if statement]
         except UnattachedMarker as error:
-            return ParsedProgram(diagnostics=(*diagnostics, self._unattached(error)))
+            failure = Diagnostic(diag.UNATTACHED_MARKER, str(error), Origin.marked(error.text, error.span))
+            return ParsedProgram(diagnostics=(*_unrecognized_markers(sql, _marker_shapes(sql, tokens)), failure))
         except SqlglotError as error:
-            return ParsedProgram(diagnostics=(*diagnostics, self._unparseable(sql, error)))
+            return ParsedProgram(diagnostics=(*_unrecognized_markers(sql, _marker_shapes(sql, tokens)), _unparseable(sql, error, tokens)))
+        shapes = _marker_shapes(sql, tokens)
+        diagnostics = _unrecognized_markers(sql, shapes)
 
         creates: list[Expr] = []
         selects: list[exp.Query] = []
-
         for statement in statements:
             if isinstance(statement, exp.Create) or _is_alter_table(statement):
                 creates.append(statement)
             elif isinstance(statement, exp.Query):
                 selects.append(statement)
             else:
-                diagnostics.append(
-                    Diagnostic(
-                        diag.UNSUPPORTED_STATEMENT,
-                        f"statement is not a create statement or a root select: {statement.sql(dialect=self.dialect)}",
-                    )
-                )
+                diagnostics.append(Diagnostic(
+                    diag.UNSUPPORTED_STATEMENT, f"statement is not a create statement or a root select: {statement.sql(dialect=self.dialect)}",
+                ))
 
         # A marker only becomes an assertion if the dialect recognised it, so
         # reconcile what the source contains against what parsing produced.
@@ -752,46 +747,29 @@ class SqlParser:
             )
             for statement in statements for join in statement.find_all(exp.Join) if join.args.get("method") == "NATURAL"
         )
-
         if len(selects) > 1:
-            diagnostics.append(
-                Diagnostic(
-                    diag.MULTIPLE_ROOT_SELECTS,
-                    f"a SQL program allows at most one root select, found {len(selects)}",
-                )
-            )
-            return ParsedProgram(tuple(creates), None, tuple(diagnostics), sql, tuple(tokens))
+            diagnostics.append(Diagnostic(diag.MULTIPLE_ROOT_SELECTS, f"a SQL program allows at most one root select, found {len(selects)}"))
+        return ParsedProgram(tuple(creates), selects[0] if len(selects) == 1 else None, tuple(diagnostics), sql, tuple(tokens))
 
-        return ParsedProgram(tuple(creates), selects[0] if selects else None, tuple(diagnostics), sql, tuple(tokens))
 
-    def _unattached(self, error: UnattachedMarker) -> Diagnostic:
-        return Diagnostic(diag.UNATTACHED_MARKER, str(error), Origin.marked(error.text, error.span))
+def _unparseable(sql: str, error: SqlglotError, tokens: list[Token]) -> Diagnostic:
+    """A parse failure, naming a marker when the program contains one.
 
-    def _unparseable(self, sql: str, error: SqlglotError) -> Diagnostic:
-        """A parse failure, naming a marker when the program contains one.
+    A marker somewhere its rule never runs breaks the grammar outright,
+    and the reader should not have to hunt for SQL that is not broken.
+    """
+    marker = next((token for token in tokens if token.token_type in _FIXED_MARKER_TOKENS), None)
+    if marker is None:
+        return Diagnostic(diag.SQL_PARSE_FAILED, f"SQL could not be parsed: {error}")
+    span = Span.of(sql, marker.start, marker.end + 1)
+    return Diagnostic(
+        diag.SQL_PARSE_FAILED, f"SQL could not be parsed, and a marker is on line {span.line}: {error}", Origin.marked(marker.text, span),
+    )
 
-        A marker somewhere its rule never runs breaks the grammar outright,
-        and the reader should not have to hunt for SQL that is not broken.
-        """
-        marker = self._marker_token(sql)
-        if marker is None:
-            return Diagnostic(diag.SQL_PARSE_FAILED, f"SQL could not be parsed: {error}")
-        span = Span.of(sql, marker.start, marker.end + 1)
-        return Diagnostic(
-            diag.SQL_PARSE_FAILED,
-            f"SQL could not be parsed, and a marker is on line {span.line}: {error}",
-            Origin.marked(marker.text, span),
-        )
 
-    def _marker_token(self, sql: str) -> Token | None:
-        try:
-            tokens = self.dialect_class.Tokenizer().tokenize(sql)  # ty: ignore[missing-attribute]
-        except SqlglotError:
-            return None
-        return next(
-            (token for token in tokens if token.token_type in _FIXED_MARKER_TOKENS),
-            None,
-        )
+def _normalized(marker: str) -> str:
+    """`marker` as the tokenizer matches a literal: upper case, each whitespace run one space."""
+    return re.sub(r"\s+", " ", marker.upper())
 
 
 def _is_recognized_marker(text: str) -> bool:
@@ -804,7 +782,7 @@ def _is_recognized_marker(text: str) -> bool:
     Whitespace runs collapse to one space because the tokenizer matches a
     multi-word literal such as `ASSERT UNIQUE` across any whitespace run.
     """
-    upper = re.sub(r"\s+", " ", text.upper())
+    upper = _normalized(text)
     if upper in MARKERS:
         return True
     return upper.endswith("**/") and any(upper.startswith(open_) for open_ in _COLUMN_MARKER_OPENS)
@@ -823,7 +801,7 @@ def _unrecognized_markers(sql: str, shapes: list[re.Match[str]]) -> list[Diagnos
     # whole shapes: the bare join markers, and each parameterized marker's
     # full open-to-close form.
     recognized = ", ".join(
-        sorted(literal for literal, token in MARKERS.items() if token in _FIXED_MARKER_TOKENS)
+        sorted([*JOIN_MARKERS, _EXHAUSTIVE_MARKER])
         + sorted(_marker_shape(open_, kind) for open_, kind in _COLUMN_MARKER_OPENS.items())
     )
     return [
@@ -849,7 +827,7 @@ def _marker_shape(open_: str, kind: ColumnMarkerKind) -> str:
 def _marker_hint(text: str) -> str:
     """Point a marker written without `ASSERT`, or a `DECLARE` that only an
     Assertion can be, at its explicit spelling."""
-    if re.sub(r"\s+", " ", text.upper()) == "/**DECLARE EXHAUSTIVE**/":
+    if _normalized(text) == "/**DECLARE EXHAUSTIVE**/":
         return "exhaustiveness can only be asserted, as in '/**ASSERT EXHAUSTIVE**/', never declared; "
     explicit = "/**ASSERT " + text[3:]
     if _is_recognized_marker(explicit):
@@ -867,19 +845,8 @@ def _unresolved_markers(sql: str, statements: list[Expr], shapes: list[re.Match[
     """
     written = [match for match in shapes if _is_recognized_marker(match.group(0))]
     resolved = sum(
-        1
-        for statement in statements
-        for join in statement.find_all(exp.Join)
-        if assertion_span(join) is not None
-    ) + sum(
-        len(select.meta.get(_COLUMN_MARKERS_AT, ()))
-        for statement in statements
-        for select in statement.find_all(exp.Select, exp.SetOperation)
-    ) + sum(
-        1
-        for statement in statements
-        for case in statement.find_all(exp.Case)
-        if exhaustive_span(case) is not None
+        (_ASSERTED_AT in node.meta) + (_EXHAUSTIVE_AT in node.meta) + len(node.meta.get(_COLUMN_MARKERS_AT, ()))
+        for statement in statements for node in statement.walk()
     )
     if len(written) <= resolved:
         return []
@@ -953,10 +920,10 @@ def _hoist_from_first_joins(query: Expr | None) -> None:
     set operation."""
     while isinstance(query, exp.SetOperation):
         query = query.this
-    from_ = query.args.get("from_") if isinstance(query, exp.Select) else None
-    source = from_.this if isinstance(from_, exp.From) else None
-    if isinstance(source, Expr) and source.args.get("joins") and isinstance(query, exp.Select):
-        joins = source.args["joins"]
+    if not isinstance(query, exp.Select) or not isinstance(from_ := query.args.get("from_"), exp.From):
+        return
+    source = from_.this
+    if isinstance(source, Expr) and (joins := source.args.get("joins")):
         source.set("joins", None)
         query.set("joins", [*joins, *(query.args.get("joins") or ())])
 
