@@ -21,7 +21,7 @@ non-null by the caller, or proved non-null.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import combinations, product
 from math import comb
@@ -146,13 +146,7 @@ def _closure(relation: ir.RelationExpr, columns: frozenset[Attribute], definite:
         reached[attribute] = evidence
         queue.append(attribute)
 
-    known: dict[Attribute, bool] = {}
-
-    def is_definite(attribute: Attribute) -> bool:
-        if attribute not in known:
-            known[attribute] = attribute in definite or _definite(relation, attribute) or _padded_with(relation, attribute, definite)
-        return known[attribute]
-
+    is_definite = _definiteness(relation, definite)
     dependencies = _functional_dependencies(relation)
     constants, uses = _dependency_index(relation)
     # Determinant attributes not yet reached, counted on first use.
@@ -204,6 +198,29 @@ def _closure(relation: ir.RelationExpr, columns: frozenset[Attribute], definite:
     return Result(value, "Closure", (relation,), list(inputs.values()), members=reached)
 
 
+def _definiteness(relation: ir.RelationExpr, definite: frozenset[Attribute]) -> Callable[[Attribute], bool]:
+    """Whether an attribute is non-null on the pairs of rows a closure of
+    `relation` compares: requested so, non-null on every row, or NULL only
+    where a `definite` one is."""
+    known: dict[Attribute, bool] = {}
+
+    def is_definite(attribute: Attribute) -> bool:
+        if attribute not in known:
+            known[attribute] = attribute in definite or _definite(relation, attribute) or _padded_with(relation, attribute, definite)
+        return known[attribute]
+
+    return is_definite
+
+
+def _mapped_closure(
+    relation: ir.RelationExpr, mapped: Iterable[tuple[Attribute, Attribute]], is_definite: Callable[[Attribute], bool]
+) -> Result[Closure]:
+    """The closure in `relation` of the attributes each `(own, upstream)` pair
+    maps into it, `upstream` definite where `own` is."""
+    pairs = list(mapped)
+    return _closure(relation, frozenset(upstream for _, upstream in pairs), frozenset(upstream for own, upstream in pairs if is_definite(own)))
+
+
 @cache
 def _dependency_index(relation: ir.RelationExpr) -> tuple[tuple[Dependency, ...], dict[Attribute, tuple[Dependency, ...]]]:
     """`relation`'s dependencies with an empty determinant, and those using
@@ -233,24 +250,41 @@ def _separated_inputs(
     input from agreeing with rows of the other; within each input, its own
     closure decides. Both input closures start from every reached column,
     whichever tag separates, so the first such tag suffices."""
-    arms = {column: pair for column in relation.output_columns if (pair := _typed_arms(relation, column)) is not None}
-    for tag, (left_tag, right_tag) in arms.items():
-        if tag not in reached:
+    arms = _union_arms(relation)
+    for tag in arms:
+        if tag not in reached or (constants := _tag_constants(arms[tag])) is None:
             continue
-        first, second = _constant_value(left_tag), _constant_value(right_tag)
-        if first.value is None or second.value is None or not _distinct_tags((left_tag, right_tag), first.value[0], second.value[0]):
-            continue
-        determined = [column for column in arms if column in reached]
-        closures = [
-            _closure(source, frozenset(arms[column][side] for column in determined),
-                     frozenset(arms[column][side] for column in determined if is_definite(column)))
-            for side, source in enumerate((relation.left, relation.right))
-        ]
+        closures = _union_input_closures(relation, arms, reached, is_definite)
         for attribute, (a, b) in [*arms.items(), (RowIdentity(relation), (RowIdentity(relation.left), RowIdentity(relation.right)))]:
             if a in closures[0].members and b in closures[1].members:
                 yield attribute, Result(True, "The determinant separates the UNION inputs and determines the value in both",
-                                        (relation, tag), [first, second, reached[tag], closures[0].members[a], closures[1].members[b]])
+                                        (relation, tag), [*constants, reached[tag], closures[0].members[a], closures[1].members[b]])
         return
+
+
+def _union_arms(relation: ir.SetOperation) -> dict[ir.OutputColumn, tuple[ir.OutputColumn, ir.OutputColumn]]:
+    """Each UNION column whose inputs' columns compare alike, with them (`_typed_arms`)."""
+    return {column: pair for column in relation.output_columns if (pair := _typed_arms(relation, column)) is not None}
+
+
+def _union_input_closures(
+    relation: ir.SetOperation, arms: dict[ir.OutputColumn, tuple[ir.OutputColumn, ir.OutputColumn]],
+    reached: Iterable[Attribute], is_definite: Callable[[Attribute], bool],
+) -> list[Result[Closure]]:
+    """The closure in each UNION input of the reached columns' arms there."""
+    return [
+        _mapped_closure(source, ((column, arms[column][side]) for column in arms if column in reached), is_definite)
+        for side, source in enumerate((relation.left, relation.right))
+    ]
+
+
+def _tag_constants(arms: tuple[ir.OutputColumn, ir.OutputColumn]) -> tuple[Result, Result] | None:
+    """The constants of a UNION column's input columns, when they differ, so
+    the column tells the inputs' rows apart; None otherwise."""
+    first, second = (_constant_value(arm) for arm in arms)
+    if first.value is None or second.value is None or not _distinct_tags(arms, first.value[0], second.value[0]):
+        return None
+    return first, second
 
 
 # DOUBLE holds every integer of up to 15 digits exactly, so tags that short
@@ -298,10 +332,7 @@ def _shared_table_rows(
         if not determinant:
             continue
         table = determinant[0][1].get_relation(program)
-        closure = _closure(
-            table, frozenset(source for _, source in determinant),
-            frozenset(source for column, source in determinant if is_definite(column)),
-        )
+        closure = _mapped_closure(table, determinant, is_definite)
         if RowIdentity(table) not in closure.value.columns:
             continue
         proof = Result(True, "Both UNION inputs copy one row of the table, which the determinant picks", (relation, table),
@@ -413,9 +444,7 @@ class _Delegation:
     def run(self, reached: dict[Attribute, Result[bool]], is_definite: Callable[[Attribute], bool]) -> Result[Closure] | None:
         if self.valid is not None and not self.valid(reached, is_definite):
             return None
-        columns = frozenset(self.down[attribute] for attribute in reached if attribute in self.down)
-        definite = frozenset(self.down[attribute] for attribute in reached if attribute in self.down and is_definite(attribute))
-        return _closure(self.input, columns, definite)
+        return _mapped_closure(self.input, ((attribute, self.down[attribute]) for attribute in reached if attribute in self.down), is_definite)
 
 
 @cache

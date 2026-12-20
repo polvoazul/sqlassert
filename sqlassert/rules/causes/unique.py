@@ -35,10 +35,11 @@ from sqlassert.provenance import Origin
 from sqlassert.python_engine import Result, current_arena
 from sqlassert.reporting import CauseTag, Step
 from sqlassert.rules.column_set import Attribute, Closure, RowIdentity
-from sqlassert.rules.equality import _constant_value, _typed_arms
 from sqlassert.rules.join_cardinality import Side, _unsupported_under, many_to_one_join, one_to_many_join, unproved_join
 from sqlassert.rules.value_typing import respected_inputs, stopping_call, untyped_source
-from sqlassert.rules.uniqueness import _closure, _definite, _distinct_tags, _functional_dependencies, _one_to_one, _padded_with
+from sqlassert.rules.uniqueness import (
+    _closure, _definiteness, _functional_dependencies, _one_to_one, _tag_constants, _union_arms, _union_input_closures,
+)
 
 # Who can act on each Unproved Join Reason. A cascade is no Cause of its own:
 # the walk follows it to the join or relation below that is.
@@ -458,18 +459,13 @@ def side_place(side: ir.RelationExpr, join: ir.Join) -> _Place:
 
 def _union(closure: Result[Closure], union: ir.SetOperation) -> tuple[Step, ...]:
     reached = closure.value.columns
-    is_definite = _definiteness(closure)
-    arms = {column: pair for column in union.output_columns if (pair := _typed_arms(union, column)) is not None}
-    determined = [column for column in arms if column in reached]
-    separator = next((column for column in determined if _separates(arms[column])), None)
-    inputs: list[Step] = []
-    for side, source in enumerate((union.left, union.right)):
-        inner = _closure(
-            source, frozenset(arms[column][side] for column in determined),
-            frozenset(arms[column][side] for column in determined if is_definite(column)),
-        )
-        ordinal = "first" if side == 0 else "second"
-        inputs.extend(walk_unique(inner, _Place(f"its {ordinal} input", source.origin if source.origin.span else None)))
+    arms = _union_arms(union)
+    separator = next((column for column in arms if column in reached and _tag_constants(arms[column]) is not None), None)
+    closures = _union_input_closures(union, arms, reached, _is_definite(closure))
+    inputs = [
+        step for ordinal, source, inner in zip(("first", "second"), (union.left, union.right), closures)
+        for step in walk_unique(inner, _Place(f"its {ordinal} input", source.origin if source.origin.span else None))
+    ]
     name = "UNION" if union.distinct else "UNION ALL"
     origin = union.origin if union.origin.span else None
     if separator is not None:
@@ -479,13 +475,6 @@ def _union(closure: Result[Closure], union: ir.SetOperation) -> tuple[Step, ...]
         ("a column holding a different constant in each input, such as a literal tag, tells their rows apart",),
         tuple(inputs),
     ),)
-
-
-def _separates(arms: tuple[ir.OutputColumn, ir.OutputColumn]) -> bool:
-    """Whether a UNION column is a constant different in each input, as
-    `_separated_inputs` requires."""
-    first, second = (_constant_value(arm) for arm in arms)
-    return first.value is not None and second.value is not None and _distinct_tags(arms, first.value[0], second.value[0])
 
 
 def _keys(closure: Result[Closure], relation: ir.RelationExpr, place: _Place) -> Step:
@@ -506,7 +495,7 @@ def _keys(closure: Result[Closure], relation: ir.RelationExpr, place: _Place) ->
     fewest = min(len(missing) for _, missing in gaps)
     closest = [(key, missing) for key, missing in gaps if len(missing) == fewest]
     if fewest == 0:
-        is_definite = _definiteness(closure)
+        is_definite = _is_definite(closure)
         nullable = [column for key, _ in closest for column in relation.output_columns if column in key and not is_definite(column)]
         return Step(f"{place.subject}: {have} covers a key whose columns may be NULL", False, place.origin, "sql", "nullable-key",
                     (f"a key holds only where {listed(dict.fromkeys(nullable))} are non-null",))
@@ -527,11 +516,11 @@ def relation_keys(relation: ir.RelationExpr) -> list[frozenset[ir.OutputColumn]]
     return [key for key in dict.fromkeys(keys) if not any(other < key for other in keys)]
 
 
-def _definiteness(closure: Result[Closure]) -> Callable[[Attribute], bool]:
+def _is_definite(closure: Result[Closure]) -> Callable[[Attribute], bool]:
     """`_closure`'s own test of a non-null attribute, for the closure taken."""
     relation, _, definite = closure.subjects
     assert isinstance(relation, ir.RelationExpr) and isinstance(definite, frozenset)
-    return lambda attribute: attribute in definite or _definite(relation, attribute) or _padded_with(relation, attribute, definite)
+    return _definiteness(relation, definite)
 
 
 def _requested(closure: Result[Closure]) -> str:
