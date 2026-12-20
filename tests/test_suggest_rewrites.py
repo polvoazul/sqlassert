@@ -706,6 +706,8 @@ def test_a_join_that_may_read_another_row_is_not_a_self_join(query: str):
     ("SELECT id FROM (SELECT * FROM users WHERE nick = 'x') t WHERE nick IN ('x', 'y')", "delete it from WHERE"),
     ("SELECT u.id, v.nick FROM users u JOIN users v ON u.id = v.id AND u.nick = v.nick", "write u.nick IS NOT NULL in ON"),
     ("SELECT id FROM users WHERE name IS NOT NULL", "name IS NOT NULL is always TRUE here ('name' is never NULL): delete it from WHERE"),
+    # The WHERE's Filter is under the HAVING's.
+    ("SELECT name, count(*) FROM users WHERE name IS NOT NULL GROUP BY name HAVING count(*) > 1", "delete it from WHERE"),
 ])
 def test_a_condition_the_others_imply_is_redundant(query: str, message: str):
     rewrites = [i for i in suggest(SCHEMA + query).rewrites if i.kind is RewriteKind.IMPLIED_CONDITION]
@@ -720,6 +722,8 @@ def test_a_condition_the_others_imply_is_redundant(query: str, message: str):
     "SELECT id FROM users WHERE nick IS NOT NULL",
     # Both pinned to 5, but text '05' = 5 may hold while '05' = '5' does not.
     "SELECT o.id FROM orders o JOIN users u ON u.id = o.user_id WHERE o.total = 5 AND u.nick = 5 AND o.total = u.nick",
+    # The HAVING's name IS NOT NULL, written __having.c0 IS NOT NULL, is implied; the WHERE's, on nick, is not.
+    "SELECT name, count(*) FROM (SELECT name, nick AS c0 FROM users) AS __having WHERE __having.c0 IS NOT NULL GROUP BY name HAVING name IS NOT NULL",
 ])
 def test_a_condition_that_may_remove_a_row_is_kept(query: str):
     assert RewriteKind.IMPLIED_CONDITION not in rewrites(SCHEMA + query)
