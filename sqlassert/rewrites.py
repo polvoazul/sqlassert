@@ -239,20 +239,26 @@ def _redundant_subquery_filters(
     explicit SEMI JOIN) that match every row exactly once, so filter nothing.
     The edit deletes the WHERE conjunct (`_deleted_conjunct`) or the join."""
     found: list[Rewrite] = []
+    for join in _select_relations(relation):
+        if isinstance(join, ir.Join) and join.kind == "semi":
+            proof = arena.prove(ExactlyOneJoin(join=join))
+            edits = _semi_join_edits(join, node, source, dialect)
+            if proof.value and edits:
+                message = f"every row matches exactly one row, so {join.origin.detail} filters nothing: delete it"
+                found.append(Rewrite(site, RewriteKind.REDUNDANT_FILTER, message, edits, proof))
+    return found
+
+
+def _select_relations(relation: ir.RelationExpr) -> Iterator[ir.RelationExpr]:
+    """`relation`, a Select's, and those under it its Select lowers: through
+    its projection, grouping, DISTINCT, QUALIFY, filters and semi joins."""
     while True:
+        yield relation
         match relation:
-            case ir.Project(input=input_) | ir.Aggregate(input=input_) | ir.Distinct(input=input_) | ir.QualifyByPartition(input=input_) | ir.Filter(input=input_):
-                relation = input_
-            case ir.Join(kind="semi" | "anti", left=input_):
-                if relation.kind == "semi":
-                    proof = arena.prove(ExactlyOneJoin(join=relation))
-                    edits = _semi_join_edits(relation, node, source, dialect)
-                    if proof.value and edits:
-                        message = f"every row matches exactly one row, so {relation.origin.detail} filters nothing: delete it"
-                        found.append(Rewrite(site, RewriteKind.REDUNDANT_FILTER, message, edits, proof))
+            case ir.Project(input=input_) | ir.Aggregate(input=input_) | ir.Distinct(input=input_) | ir.QualifyByPartition(input=input_) | ir.Filter(input=input_) | ir.Join(kind="semi" | "anti", left=input_):
                 relation = input_
             case _:
-                return found
+                return
 
 
 def _semi_join_edits(join: ir.Join, node: exp.Select, source: Source, dialect: str) -> tuple[Edit, ...]:
@@ -336,12 +342,6 @@ def _deleted_conjunct(
     return source.deletions([(preceding, last)])
 
 
-def _join_start(node: exp.Join, source: Source) -> int | None:
-    """The join's first token."""
-    position = marker_position(node)
-    return None if position is None else source.at(position[0])
-
-
 def _nodes(ast: ParsedProgram, *types: type[Expr]) -> Iterator:
     for statement in (*ast.create_statements, ast.root_select):
         if statement is not None:
@@ -364,7 +364,8 @@ def _inner_join(
     """
     if join.kind not in {"left", "right"}:
         return None
-    side = _join_start(node, source)
+    position = marker_position(node)  # Where the join starts.
+    side = source.at(position[0]) if position is not None else None
     if not source.is_(side, TokenType.LEFT, TokenType.RIGHT):
         return None
     assert side is not None
@@ -390,6 +391,10 @@ def _inner_join(
             if isinstance(source, Padding) and (source.join, source.left) in chained
         ), None)
 
+    def removed(why: str, survives: str, padded: Result[bool], conjunct: ir.ScalarExpr, subject: ir.Node) -> Rewrite:
+        evidence = Result(True, f"{why}, so every row the {keyword} pads is removed", (conjunct, subject), [padded])
+        return Rewrite(site, RewriteKind.INNER_JOIN, f"{survives}, so no padded row survives: write JOIN", edits, evidence)
+
     relation: ir.RelationExpr = join
     while len(parents.get(relation, ())) == 1:
         parent, = parents[relation]
@@ -405,28 +410,18 @@ def _inner_join(
             case _:
                 return None
         for column, conjunct in rejected.items():
-            via = padded_by(column)
-            if via is not None:
+            if (via := padded_by(column)) is not None:
                 how = f"is padded by the {keyword}" if via[0] is join else f"is NULL on every row the {keyword} pads"
                 padded = Result(True, f"{quoted(column.name)} {how}", (join, column), chained[via])
-                evidence = Result(
-                    True, f"{clause} rejects NULL in {quoted(column.name)}, so every row the {keyword} pads is removed",
-                    (conjunct, column), [padded],
-                )
-                message = f"{clause} rejects NULL in {quoted(column.name)}, so no padded row survives: write JOIN"
-                return Rewrite(site, RewriteKind.INNER_JOIN, message, edits, evidence)
+                rejects = f"{clause} rejects NULL in {quoted(column.name)}"
+                return removed(rejects, rejects, padded, conjunct, column)
         for padding, conjunct in paddings.items():
             # Not TRUE on a row padded as a whole (`a.x > 0 OR a.y > 0`).
-            via = (padding.join, padding.left)
-            if via in chained:
+            if (via := (padding.join, padding.left)) in chained:
                 how = f"The {keyword}'s padding" if padding.join is join else f"A later join's padding, which every row the {keyword} pads gets"
                 padded = Result(True, how, (join, padding.join), chained[via])
-                evidence = Result(
-                    True, f"{clause} is never TRUE on a padded row, so every row the {keyword} pads is removed",
-                    (conjunct, padding.join), [padded],
-                )
-                message = f"{clause} is never TRUE on a row the {keyword} pads, so no padded row survives: write JOIN"
-                return Rewrite(site, RewriteKind.INNER_JOIN, message, edits, evidence)
+                never = f"{clause} is never TRUE on a"
+                return removed(f"{never} padded row", f"{never} row the {keyword} pads", padded, conjunct, padding.join)
         if isinstance(parent, ir.Join) and parent.kind in {"left", "full"}:
             for column, conjunct in _null_rejected(parent.conjuncts).items():
                 via = padded_by(column)
@@ -464,6 +459,7 @@ def _redundant_sort_keys(
     if len(parts) != len(items):
         return []
     scope = relation.input if isinstance(relation, ir.Project) else relation
+    written = [written_sql(item.this if isinstance(item, exp.Ordered) else item, dialect) for item in items]
     found = []
     for position in range(1, len(keys)):
         if not all(_ties_identical(key) for key in keys[:position]):
@@ -472,7 +468,6 @@ def _redundant_sort_keys(
         key = keys[position]
         if key not in closure.value.columns:
             continue
-        written = [written_sql(item.this if isinstance(item, exp.Ordered) else item, dialect) for item in items]
         message = f"({quoted_all(written[:position])}) determine {quoted(written[position])}, NULL equal to NULL, so it never breaks a tie: drop it from ORDER BY"
         evidence = Result(True, "The earlier ORDER BY keys determine this one", (key,), [closure.members[key]])
         found.append(Rewrite(site, RewriteKind.REDUNDANT_SORT_KEY, message, source.deletions([(parts[position][0] - 1, parts[position][1])]), evidence))
@@ -618,12 +613,9 @@ def _right_or_full_join_follows(node: exp.Join) -> bool:
 
 
 def _within(node: Expr | None, ancestor: Expr) -> bool:
-    current: Expr | None = node
-    while current is not None:
-        if current is ancestor:
-            return True
-        current = current.parent
-    return False
+    while node is not None and node is not ancestor:
+        node = node.parent
+    return node is not None
 
 
 # DISTINCT and GROUP BY ------------------------------------------------------------
@@ -712,16 +704,10 @@ def _grouping_is_projection(
     clause = source.tokens_of(node.args.get("group"))
     if clause is None:
         return None
-    caveats: list[Caveat] = []
-    if having is None:
-        edits = list(source.deletions([clause]))
-    else:
-        moved = _having_into_where(node, having, clause, source, dialect, types)
-        if moved is None:
-            return None
-        having_edits, having_caveats = moved
-        edits = list(having_edits)
-        caveats.extend(having_caveats)
+    moved = _having_into_where(node, having, clause, source, dialect, types) if having is not None else (source.deletions([clause]), [])
+    if moved is None:
+        return None
+    edits, caveats = list(moved[0]), list(moved[1])
     for position, item in enumerate(node.expressions):
         name = quoted(item.alias if isinstance(item, exp.Alias) else _written(item, source, dialect))
         rewritten = _one_row(item, name, position, dialect, types)
@@ -1338,15 +1324,11 @@ def _implied_where(
     arena: Arena, site: AttachmentSite, relation: ir.RelationExpr, program: ir.Program, node: exp.Select, source: Source, dialect: str,
 ) -> list[Rewrite]:
     """The WHERE of the Select whose relation is `relation`."""
-    while True:
-        match relation:
-            case ir.Project(input=input_) | ir.Aggregate(input=input_) | ir.Distinct(input=input_) | ir.QualifyByPartition(input=input_) | ir.Join(kind="semi" | "anti", left=input_):
-                relation = input_
-            case ir.Filter():
-                conjuncts, clause = _where_conjuncts(node.args.get("where"), source)
-                return _implied_conjuncts(arena, site, relation, program, "WHERE", conjuncts, clause, source, dialect) if conjuncts else []
-            case _:
-                return []
+    where = next((filter_ for filter_ in _select_relations(relation) if isinstance(filter_, ir.Filter)), None)
+    conjuncts, clause = _where_conjuncts(node.args.get("where"), source)
+    if where is None or not conjuncts:
+        return []
+    return _implied_conjuncts(arena, site, where, program, "WHERE", conjuncts, clause, source, dialect)
 
 
 def _implied_conjuncts(
@@ -1517,10 +1499,8 @@ def _set_operation_all(site: AttachmentSite, operation: ir.SetOperation, source:
         operator += 1
     if operator is None or not source.is_(operator, TokenType.EXCEPT, TokenType.INTERSECT):
         return None
-    if source.is_(operator + 1, TokenType.DISTINCT):
-        edits = (source.replace(operator + 1, operator + 1, "ALL"),)
-    else:
-        edits = (source.insert_after(operator, " ALL"),)
+    distinct = source.is_(operator + 1, TokenType.DISTINCT)
+    edits = (source.replace(operator + 1, operator + 1, "ALL") if distinct else source.insert_after(operator, " ALL"),)
     keyword = operation.operator.upper()
     sides = [("left", operation.left)] + ([("right", operation.right)] if operation.operator == "intersect" else [])
     for side, relation in sides:
