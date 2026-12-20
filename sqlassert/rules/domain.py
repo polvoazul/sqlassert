@@ -41,7 +41,7 @@ from sqlassert.properties import EnumeratedDomain, ExhaustiveCase
 from sqlassert.python_engine import Result, Stratum, analysis, any_of, cache, current_arena, unknown
 from sqlassert.rules.equality import _equal_columns, _lax_equalities
 from sqlassert.rules.value_typing import _binary_text as _typed_binary_text, column_ref, exact_comparison
-from sqlassert.rules.nullability import _non_null_expression, non_null_column
+from sqlassert.rules.nullability import _non_null_expression, non_null_column, passed_input
 
 # A finite set of possible non-null values, or None when any value is possible.
 type Domain = frozenset[ir.LiteralValue] | None
@@ -286,11 +286,7 @@ def _narrowings(relation: ir.Filter | ir.Join, column: ir.OutputColumn) -> list[
     `WHERE` and an inner join's ON hold on every row; an outer join's ON holds
     on the matched rows only, which pad nothing on the side it pads.
     """
-    match column.scalar_expr:
-        case ir.ColumnRef(column=source):
-            pass
-        case _:
-            raise TypeError(f"{type(relation).__name__} column {column.name} is not a pass-through")
+    source = passed_input(column)
     match relation:
         case ir.Filter(conjuncts=conjuncts):
             clause = "WHERE"

@@ -26,6 +26,7 @@ from sqlassert import ir
 from sqlassert.properties import ForeignKey, ReferentialCoverage
 from sqlassert.python_engine import Result, Stratum, analysis, any_of, cache, current_arena, unknown
 from sqlassert.rules.equality import _equal_columns
+from sqlassert.rules.nullability import passed_input
 from sqlassert.rules.uniqueness import unique_set
 from sqlassert.rules.value_typing import exact_comparison
 
@@ -155,11 +156,7 @@ def _semi_join(join: ir.Join, columns: _Columns, referenced_columns: _Columns) -
     when the equality compares without a lossy coercion (`exact_comparison`)."""
     partners: list[list[tuple[ir.OutputColumn, ir.Equality]]] = []
     for column in columns:
-        match column.scalar_expr:
-            case ir.ColumnRef(column=upstream):
-                pass
-            case _:
-                raise TypeError(f"Join column {column.name} is not a pass-through")
+        upstream = passed_input(column)
         found = [
             (other.column, conjunct)
             for conjunct in join.conjuncts if isinstance(conjunct, ir.Equality)

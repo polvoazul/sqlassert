@@ -87,8 +87,8 @@ def _output_sources(relation: ir.RelationExpr, column: ir.OutputColumn) -> tuple
             return _set_operation_sources(relation, column)
         case ir.Join():
             return _join_sources(relation, column)
-        case ir.Filter():
-            return _filter_sources(relation, column)
+        case ir.Filter(conjuncts=conjuncts):
+            return _rejected(column, _null_rejected(conjuncts), _rejected_paddings(conjuncts), "The WHERE clause rejects NULL")
         case ir.Alias():
             sources, premises = _expression_sources(column.scalar_expr)
             return {_seen_through(relation, source): evidence for source, evidence in sources.items()}, premises
@@ -161,23 +161,11 @@ def _expression_sources(expression: ir.ScalarExpr) -> tuple[_Sources, list[Resul
             # Groups are never empty, so the value comes from some input row,
             # NULL only when the rows' values are.
             return _expression_sources(value)
-        case ir.Call(total_arguments=tuple() as arguments, description=description):
+        case ir.Call(total_arguments=tuple() as arguments, function=function):
             # NULL only when an argument it is total in is, so only through
             # theirs; NULL on every padded row only through a strict one.
-            strict = {id(argument) for argument in expression.strict_arguments}
-            result: _Sources = {}
-            premises: list[Result] = []
-            for argument in arguments:
-                sources, argument_premises = _expression_sources(argument)
-                if id(argument) not in strict:
-                    sources = _may_be_null(sources, f"{expression.function.name} may be non-null where this argument is NULL", argument)
-                for source, evidence in sources.items():
-                    result[source] = result[source] | evidence if source in result else evidence
-                premises.extend(argument_premises)
-            if result:
-                return result, []
-            reason = f"{expression.function.name} is non-null when its arguments are" if arguments else f"{expression.function.name} is never NULL"
-            return {}, [Result(True, reason, (expression,), premises)]
+            reason = f"{function.name} is non-null when its arguments are" if arguments else f"{function.name} is never NULL"
+            return _null_with_any(expression, arguments, expression.strict_arguments, function.name, reason)
         case ir.OpaqueExpression(description=description) | ir.Call(description=description):
             return {ORGANIC: unknown(f"Nullability of {description} is not known", expression)}, []
         case ir.Elements(operand=operand):
@@ -189,22 +177,37 @@ def _expression_sources(expression: ir.ScalarExpr) -> tuple[_Sources, list[Resul
             return {}, [Result(True, "The IS family is never NULL", (expression,))]
         case ir.Equality(total=True, left=left, right=right):
             # NULL exactly when a side is: strict and total in both.
-            result: _Sources = {}
-            premises: list[Result] = []
-            for side in (left, right):
-                sources, side_premises = _expression_sources(side)
-                for source, evidence in sources.items():
-                    result[source] = result[source] | evidence if source in result else evidence
-                premises.extend(side_premises)
-            if result:
-                return result, []
-            return {}, [Result(True, "= is non-null when its operands are", (expression,), premises)]
+            return _null_with_any(expression, (left, right), (left, right), "=", "= is non-null when its operands are")
         case ir.Equality() | ir.InList() | ir.And() | ir.Or():
             return {ORGANIC: unknown("Nullability of a comparison is not inferred", expression)}, []
         case ir.SimpleCase():
             return _case_sources(expression)
         case _:
             assert_never(expression)
+
+
+def _null_with_any(
+    expression: ir.ScalarExpr, arguments: tuple[ir.ScalarExpr, ...], strict: tuple[ir.ScalarExpr, ...], name: str, reason: str
+) -> tuple[_Sources, list[Result]]:
+    """NULL only when one of `arguments` is: their sources, a padding only
+    "may be NULL" through an argument not in `strict`; `reason` when none remains."""
+    result: _Sources = {}
+    premises: list[Result] = []
+    for argument in arguments:
+        sources, argument_premises = _expression_sources(argument)
+        if not any(argument is each for each in strict):
+            sources = _may_be_null(sources, f"{name} may be non-null where this argument is NULL", argument)
+        _add_all(result, sources)
+        premises.extend(argument_premises)
+    if result:
+        return result, []
+    return {}, [Result(True, reason, (expression,), premises)]
+
+
+def _add_all(into: _Sources, sources: _Sources) -> None:
+    """Each of `sources` into `into`, either's evidence enough."""
+    for source, evidence in sources.items():
+        into[source] = into[source] | evidence if source in into else evidence
 
 
 @analysis(Stratum.NON_NULL, evaluates=NonNullElements)
@@ -270,9 +273,7 @@ def _case_sources(case: ir.SimpleCase) -> tuple[_Sources, list[Result]]:
         arm_sources, arm_premises = _expression_sources(arm)
         premises.extend(arm_premises)
         arm_paddings.append({source for source in arm_sources if isinstance(source, Padding)})
-        for source, evidence in arm_sources.items():
-            named = Result(False, reason, (arm,), [evidence, *why], kind="unknown")
-            sources[source] = sources[source] | named if source in sources else named
+        _add_all(sources, {source: Result(False, reason, (arm,), [evidence, *why], kind="unknown") for source, evidence in arm_sources.items()})
 
     for index, then in enumerate(case.thens, 1):
         add(f"THEN arm {index} may be NULL", then)
@@ -287,8 +288,7 @@ def _case_sources(case: ir.SimpleCase) -> tuple[_Sources, list[Result]]:
     common = set.intersection(*arm_paddings) if arm_paddings else set()
     kept = {source: evidence for source, evidence in sources.items() if not isinstance(source, Padding) or source in common}
     others = {source: evidence for source, evidence in sources.items() if source not in kept}
-    for source, evidence in _may_be_null(others, "Another arm may be non-null on padded rows", case).items():
-        kept[source] = kept[source] | evidence if source in kept else evidence
+    _add_all(kept, _may_be_null(others, "Another arm may be non-null on padded rows", case))
     return kept, premises
 
 
@@ -297,26 +297,17 @@ def _may_be_null(sources: _Sources, reason: str, expression: ir.ScalarExpr) -> _
     result: _Sources = {}
     for source, evidence in sources.items():
         if isinstance(source, Padding):
-            evidence = Result(False, reason, (expression,), [evidence], kind="unknown")
-            source = ORGANIC
-        result[source] = result[source] | evidence if source in result else evidence
+            source, evidence = ORGANIC, Result(False, reason, (expression,), [evidence], kind="unknown")
+        _add_all(result, {source: evidence})
     return result
 
 
 def _join_sources(join: ir.Join, column: ir.OutputColumn) -> tuple[_Sources, list[Result]]:
-    sources, premises = _expression_sources(column.scalar_expr)
-    match column.scalar_expr:
-        case ir.ColumnRef(column=source):
-            pass
-        case _:
-            raise TypeError(f"Join column {column.name} is not a pass-through")
-    sources, removal = _rejected(
-        _on_rejected(join), _on_rejected_paddings(join), source, sources, "The ON condition rejects NULL on matched rows"
-    )
-    left = source in join.left.output_columns
+    sources, premises = _rejected(column, _on_rejected(join), _on_rejected_paddings(join), "The ON condition rejects NULL on matched rows")
+    left = passed_input(column) in join.left.output_columns
     if left in _padded_sides(join):
         sources[Padding(join, left)] = unknown(f"{quoted(column.name)} is padded by the {join.kind.upper()} JOIN", join, column)
-    return sources, premises + removal
+    return sources, premises
 
 
 def _set_operation_sources(relation: ir.SetOperation, column: ir.OutputColumn) -> tuple[_Sources, list[Result]]:
@@ -327,7 +318,7 @@ def _set_operation_sources(relation: ir.SetOperation, column: ir.OutputColumn) -
     if arms is None:
         if relation.operator != "except":
             return {ORGANIC: unknown("The set operation's inputs are not paired by position", relation, column)}, []
-        arms = (_left_input(column), None)
+        arms = (passed_input(column), None)
     left, right = (_null_sources(arm) if arm is not None else None for arm in arms)
     assert left is not None
     match relation.operator:
@@ -350,32 +341,20 @@ def _set_operation_sources(relation: ir.SetOperation, column: ir.OutputColumn) -
             assert_never(relation.operator)
 
 
-def _left_input(column: ir.OutputColumn) -> ir.OutputColumn:
+def passed_input(column: ir.OutputColumn) -> ir.OutputColumn:
+    """The input column a pass-through `column` (of a join, filter or set
+    operation) repeats."""
     match column.scalar_expr:
         case ir.ColumnRef(column=source):
             return source
         case _:
-            raise TypeError(f"Set operation column {column.name} is not a pass-through")
-
-
-def _filter_sources(relation: ir.Filter, column: ir.OutputColumn) -> tuple[_Sources, list[Result]]:
-    sources, premises = _expression_sources(column.scalar_expr)
-    match column.scalar_expr:
-        case ir.ColumnRef(column=source):
-            pass
-        case _:
-            raise TypeError(f"Filter column {column.name} is not a pass-through")
-    sources, removal = _rejected(
-        _null_rejected(relation.conjuncts), _rejected_paddings(relation.conjuncts), source, sources, "The WHERE clause rejects NULL"
-    )
-    return sources, premises + removal
+            raise TypeError(f"Column {column.name} is not a pass-through")
 
 
 def _rejected(
-    rejected: dict[ir.OutputColumn, ir.ScalarExpr], paddings: dict[Padding, ir.ScalarExpr],
-    source: ir.OutputColumn, sources: _Sources, reason: str,
+    column: ir.OutputColumn, rejected: dict[ir.OutputColumn, ir.ScalarExpr], paddings: dict[Padding, ir.ScalarExpr], reason: str,
 ) -> tuple[_Sources, list[Result]]:
-    """`sources` once the rows a condition rejects are gone.
+    """The sources of a pass-through `column` once the rows a condition rejects are gone.
 
     A rejected column loses its organic NULLs, and so does one passing on a
     column whose NULL would make a rejected one NULL on the same row
@@ -383,19 +362,19 @@ def _rejected(
     Every rejected padding (`_rejected_paddings`) is proved matched, so it
     goes from every column.
     """
-    sources = dict(sources)
-    removal = []
+    source = passed_input(column)
+    sources, premises = _expression_sources(column.scalar_expr)
     if ORGANIC in sources:
         passed = _row_lineage(source, pass_through=True)
-        conjunct = next((c for column, c in rejected.items() if passed & _row_lineage(column)), None)
+        conjunct = next((c for other, c in rejected.items() if passed & _row_lineage(other)), None)
         if conjunct is not None:
             del sources[ORGANIC]
-            removal.append(Result(True, reason, (conjunct, source)))
+            premises.append(Result(True, reason, (conjunct, source)))
     for padding, conjunct in paddings.items():
         if padding in sources:
             del sources[padding]
-            removal.append(Result(True, f"{reason}, so the padding join matched", (conjunct, padding.join)))
-    return sources, removal
+            premises.append(Result(True, f"{reason}, so the padding join matched", (conjunct, padding.join)))
+    return sources, premises
 
 
 type _RowColumn = tuple[ir.OutputColumn, tuple[ir.Alias, ...]]
