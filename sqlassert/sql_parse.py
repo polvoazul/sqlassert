@@ -487,17 +487,10 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
                 raise self._misplaced_case_marker(marker)
             if case.this is None:
                 raise malformed("marks a searched CASE; only a simple CASE operand WHEN value ... can be exhaustive")
-            values: list[LiteralValue] = []
-            for arm in case.args.get("ifs") or ():
-                when = arm.this
-                if isinstance(when, exp.Null):
-                    raise malformed("has a WHEN NULL arm, which matches nothing; NOT NULL governs NULL")
-                value = literal_value(when)
-                if value is None:
-                    raise malformed(f"has WHEN {when.sql(dialect=self.dialect)}, which is not a string, numeric, or boolean literal")
-                if value in values:
-                    raise malformed(f"lists WHEN {value.sql()} more than once")
-                values.append(value)
+            self._distinct_literals(
+                [arm.this for arm in case.args.get("ifs") or ()], malformed,
+                "has a WHEN NULL arm, which matches nothing; NOT NULL governs NULL", "has", "WHEN ",
+            )
             case.meta[_EXHAUSTIVE_AT] = span
             return case
 
@@ -609,24 +602,21 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
             while self._curr is not None and self._curr.token_type in _COLUMN_MARKER_OPEN_TOKENS:
                 kind = _COLUMN_MARKER_OPEN_TOKENS[self._curr.token_type]
                 open_ = self._curr
-                span = self._span(open_)
                 self._advance()
 
                 dependent: tuple[str, ...] = ()
                 values: tuple[LiteralValue, ...] = ()
                 if kind in DETERMINES_KINDS:
-                    names, dependent = self._parse_marker_dependency(kind, span)
+                    names, dependent = self._parse_marker_dependency(kind, open_)
                 elif kind in ENUM_KINDS:
-                    names, values = self._parse_marker_domain(kind, span)
+                    names, values = self._parse_marker_domain(kind, open_)
                 else:
-                    names = self._parse_marker_columns(kind, span)
+                    names = self._parse_marker_columns(kind, open_)
                 referenced_relation, referenced_columns = None, ()
                 if kind in FOREIGN_KEY_KINDS:
-                    referenced_relation, referenced_columns = self._parse_marker_reference(kind, span, len(names))
+                    referenced_relation, referenced_columns = self._parse_marker_reference(kind, open_, len(names))
                 if not self._match(SqlassertToken.SQLASSERT_MARKER_CLOSE):
-                    raise UnattachedMarker(
-                        f"the {MARKER_NOUNS[kind]} on line {span.line} is not closed with **/", span, self._prev.text
-                    )
+                    raise self._malformed(kind, open_, "is not closed with **/")
 
                 whole = Span.of(self.sql, open_.start, self._prev.end + 1)
                 found.append(ColumnMarker(kind, names, whole, referenced_relation, referenced_columns, dependent, values))
@@ -678,85 +668,76 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
                 clause.meta[_SPAN] = (start.start, self._prev.end + 1)
             return key, clause
 
-        def _marker_identifier(self, identifier: exp.Identifier, span: Span) -> str:
+        def _malformed(self, kind: ColumnMarkerKind, open_: Token, problem: str) -> UnattachedMarker:
+            """A column marker, opened by `open_`, that is not written as its kind requires."""
+            span = self._span(open_)
+            return UnattachedMarker(f"the {MARKER_NOUNS[kind]} on line {span.line} {problem}", span, open_.text)
+
+        def _marker_identifier(self, identifier: exp.Identifier, open_: Token) -> str:
             if base == "postgres" and identifier.quoted and identifier.name != identifier.name.lower():
-                raise UnattachedMarker("case-sensitive quoted PostgreSQL identifiers are not supported", span, self._prev.text)
+                raise UnattachedMarker("case-sensitive quoted PostgreSQL identifiers are not supported", self._span(open_), open_.text)
             return identifier.name
 
-        def _parse_marker_columns(self, kind: ColumnMarkerKind, span: Span) -> tuple[str, ...]:
+        def _distinct_columns(self, kind: ColumnMarkerKind, open_: Token, names: tuple[str, ...]) -> tuple[str, ...]:
+            if len({name.lower() for name in names}) != len(names):
+                raise self._malformed(kind, open_, "names the same column more than once")
+            return names
+
+        def _parse_marker_columns(self, kind: ColumnMarkerKind, open_: Token) -> tuple[str, ...]:
             """A marker's column list after its opening parenthesis, through the closing one."""
             columns = self._parse_csv(self._parse_id_var)
             if not columns:
-                raise UnattachedMarker(f"the {MARKER_NOUNS[kind]} on line {span.line} names no columns", span, self._prev.text)
-            names = tuple(self._marker_identifier(column, span) for column in columns)
-            if len({name.lower() for name in names}) != len(names):
-                raise UnattachedMarker(
-                    f"the {MARKER_NOUNS[kind]} on line {span.line} names the same column more than once",
-                    span,
-                    self._prev.text,
-                )
+                raise self._malformed(kind, open_, "names no columns")
+            names = self._distinct_columns(kind, open_, tuple(self._marker_identifier(column, open_) for column in columns))
             if not self._match(TokenType.R_PAREN):
-                raise UnattachedMarker(
-                    f"the {MARKER_NOUNS[kind]} on line {span.line} is missing its closing parenthesis",
-                    span,
-                    self._prev.text,
-                )
+                raise self._malformed(kind, open_, "is missing its closing parenthesis")
             return names
 
-        def _parse_marker_dependency(self, kind: ColumnMarkerKind, span: Span) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        def _parse_marker_dependency(self, kind: ColumnMarkerKind, open_: Token) -> tuple[tuple[str, ...], tuple[str, ...]]:
             """`determinant -> dependent`, each a column list, through the closing parenthesis."""
-            determinant = tuple(self._marker_identifier(column, span) for column in self._parse_csv(self._parse_id_var))
+            determinant = tuple(self._marker_identifier(column, open_) for column in self._parse_csv(self._parse_id_var))
             if not determinant or not self._match(TokenType.ARROW):
-                raise UnattachedMarker(
-                    f"the {MARKER_NOUNS[kind]} on line {span.line} must list columns, then ->, then the columns they determine",
-                    span,
-                    self._prev.text,
-                )
-            dependent = self._parse_marker_columns(kind, span)
-            if len({name.lower() for name in determinant}) != len(determinant):
-                raise UnattachedMarker(
-                    f"the {MARKER_NOUNS[kind]} on line {span.line} names the same column more than once",
-                    span,
-                    self._prev.text,
-                )
-            return determinant, dependent
+                raise self._malformed(kind, open_, "must list columns, then ->, then the columns they determine")
+            dependent = self._parse_marker_columns(kind, open_)
+            return self._distinct_columns(kind, open_, determinant), dependent
 
-        def _parse_marker_domain(self, kind: ColumnMarkerKind, span: Span) -> tuple[tuple[str, ...], tuple[LiteralValue, ...]]:
-            """`column IN (literal, ...)`, through the marker's closing parenthesis.
-
-            Members are distinct, non-null string, numeric, and boolean literals.
-            """
-
-            def malformed(problem: str) -> UnattachedMarker:
-                return UnattachedMarker(f"the {MARKER_NOUNS[kind]} on line {span.line} {problem}", span, self._prev.text)
-
+        def _parse_marker_domain(self, kind: ColumnMarkerKind, open_: Token) -> tuple[tuple[str, ...], tuple[LiteralValue, ...]]:
+            """`column IN (literal, ...)`, through the marker's closing parenthesis."""
             column = self._parse_id_var(any_token=False)
             if column is None or not self._match(TokenType.IN) or not self._match(TokenType.L_PAREN):
-                raise malformed("must be written as ENUM(column IN ('value', ...))")
+                raise self._malformed(kind, open_, "must be written as ENUM(column IN ('value', ...))")
             expressions = tuple(self._parse_csv(self._parse_bitwise))
             if not self._match(TokenType.R_PAREN) or not self._match(TokenType.R_PAREN):
-                raise malformed("must be written as ENUM(column IN ('value', ...))")
+                raise self._malformed(kind, open_, "must be written as ENUM(column IN ('value', ...))")
             if not expressions:
-                raise malformed("lists no values")
+                raise self._malformed(kind, open_, "lists no values")
+            values = self._distinct_literals(
+                expressions, lambda problem: self._malformed(kind, open_, problem),
+                "lists NULL; NULL is never in an Enumerated Domain, and NOT NULL governs it", "lists", "",
+            )
+            return (self._marker_identifier(column, open_),), values
+
+        def _distinct_literals(
+            self, expressions, malformed, on_null: str, verb: str, item: str,
+        ) -> tuple[LiteralValue, ...]:
+            """Each of `expressions` as a distinct, non-null string, numeric, or
+            boolean literal, or `malformed` of what is wrong: `on_null`, or
+            `verb` and the expression written as `item` (`WHEN 1`)."""
             values: list[LiteralValue] = []
             for expression in expressions:
                 if isinstance(expression, exp.Null):
-                    raise malformed("lists NULL; NULL is never in an Enumerated Domain, and NOT NULL governs it")
+                    raise malformed(on_null)
                 value = literal_value(expression)
                 if value is None:
-                    raise malformed(f"lists {expression.sql(dialect=self.dialect)}, which is not a string, numeric, or boolean literal")
+                    raise malformed(f"{verb} {item}{expression.sql(dialect=self.dialect)}, which is not a string, numeric, or boolean literal")
                 if value in values:
-                    raise malformed(f"lists {value.sql()} more than once")
+                    raise malformed(f"lists {item}{value.sql()} more than once")
                 values.append(value)
-            return (self._marker_identifier(column, span),), tuple(values)
+            return tuple(values)
 
-        def _parse_marker_reference(self, kind: ColumnMarkerKind, span: Span, count: int) -> tuple[str, tuple[str, ...]]:
+        def _parse_marker_reference(self, kind: ColumnMarkerKind, open_: Token, count: int) -> tuple[str, tuple[str, ...]]:
             """`REFERENCES relation(col, ...)`, pairing `count` columns by position."""
-            missing = UnattachedMarker(
-                f"the {MARKER_NOUNS[kind]} on line {span.line} must continue with REFERENCES relation(column, ...)",
-                span,
-                self._prev.text,
-            )
+            missing = self._malformed(kind, open_, "must continue with REFERENCES relation(column, ...)")
             if not self._match(TokenType.REFERENCES):
                 raise missing
             parts = [self._parse_id_var(any_token=False)]
@@ -764,18 +745,13 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
                 parts.append(self._parse_id_var(any_token=False))
             if None in parts or not self._match(TokenType.L_PAREN):
                 raise missing
-            names = [self._marker_identifier(part, span) for part in parts if part is not None]
+            names = [self._marker_identifier(part, open_) for part in parts if part is not None]
             if any("." in name for name in names):
-                raise UnattachedMarker("dots inside quoted relation identifiers are not supported", span, self._prev.text)
+                raise UnattachedMarker("dots inside quoted relation identifiers are not supported", self._span(open_), open_.text)
             relation = ".".join(names)
-            columns = self._parse_marker_columns(kind, span)
+            columns = self._parse_marker_columns(kind, open_)
             if len(columns) != count:
-                raise UnattachedMarker(
-                    f"the {MARKER_NOUNS[kind]} on line {span.line} pairs {count} column(s) with {len(columns)} "
-                    f"referenced column(s) of {relation}",
-                    span,
-                    self._prev.text,
-                )
+                raise self._malformed(kind, open_, f"pairs {count} column(s) with {len(columns)} referenced column(s) of {relation}")
             return relation, columns
 
     return type(

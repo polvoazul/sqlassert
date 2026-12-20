@@ -340,3 +340,20 @@ def test_a_case_marker_records_its_span_and_leaves_the_case_alone(plain: str):
 def test_an_unrecognized_marker_lists_the_case_marker():
     diagnostic, = SqlParser("duckdb").parse("SELECT /**ASSERT EXHAUSTIV**/ 1").diagnostics
     assert "/**ASSERT EXHAUSTIVE**/" in diagnostic.message
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT a FROM t /**ASSERT NOT NULL()**/",
+    "SELECT a FROM t /**ASSERT UNIQUE(a, a)**/",
+    "SELECT a FROM t /**ASSERT ENUM(a IN ('x', 'x'))**/",
+    "SELECT a FROM t /**ASSERT FOREIGN KEY(a) REFERENCES s(x, y)**/",
+    "SELECT a FROM t /**ASSERT DETERMINES(a b)**/",
+])
+def test_a_malformed_column_marker_is_reported_as_written(sql: str):
+    """The Origin names the marker, not whichever token parsing stopped at."""
+    (diagnostic,) = SqlParser("duckdb").parse(sql).diagnostics
+    open_ = sql[sql.index("/**"):sql.index("(") + 1]
+
+    assert diagnostic.code == "unattached-marker"
+    assert diagnostic.origin is not None and diagnostic.origin.detail == open_
+    assert diagnostic.origin.span == at(sql, open_)
