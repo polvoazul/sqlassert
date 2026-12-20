@@ -101,19 +101,55 @@ def _source_line(node: Expr) -> int | None:
     return min(lines, default=None)
 
 
-def _subquery_conjunct(conjunct: Expr) -> tuple[ir.JoinKind, exp.Select, Expr | None] | None:
+@dataclass(frozen=True)
+class _Quantified:
+    """`x op ANY (subquery)` or `x op ALL (subquery)`, maybe negated; `x IN`
+    is `x = ANY`, and a row's `(x, y) IN` compares field by field."""
+
+    operands: tuple[Expr, ...]
+    comparison: type[exp.Binary]
+    universal: bool  # ALL
+    negated: bool
+
+    @property
+    def kind(self) -> ir.JoinKind:
+        """Semi when some value decides it TRUE (ANY, NOT ALL), else anti: all
+        values must (ALL, NOT ANY)."""
+        return "semi" if self.universal == self.negated else "anti"
+
+
+_QUANTIFIED_COMPARISONS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+
+
+def _subquery_conjunct(conjunct: Expr, dialect: str) -> tuple[ir.JoinKind, exp.Select, _Quantified | None] | None:
     """A WHERE conjunct lowered as a filtering join: its kind, the subquery,
-    and the IN operand (None for EXISTS)."""
-    match conjunct:
+    and the comparison with its values (None for EXISTS).
+
+    In ClickHouse only `IN` and `= ANY`: its NULL is not compared three-valued
+    (`transform_null_in` is off), and ALL and a negated ANY are not anti joins."""
+    negated = isinstance(conjunct, exp.Not)
+    test = _unparenthesized(conjunct.this) if negated else conjunct
+    match test:
         case exp.Exists(this=exp.Select() as select):
-            return "semi", select, None
-        case exp.Not(this=exp.Exists(this=exp.Select() as select)):
-            return "anti", select, None
-        case exp.In(this=operand, args={"query": exp.Subquery() as subquery}) if not isinstance(operand, exp.Tuple):
+            return ("anti" if negated else "semi"), select, None
+        case exp.In(this=operand, args={"query": exp.Subquery() as subquery}):
             body = _unwrap_query(subquery)
-            return ("semi", body, operand) if isinstance(body, exp.Select) else None
+            operands = tuple(operand.expressions) if isinstance(operand, exp.Tuple) else (operand,)
+            quantified = _Quantified(operands, exp.EQ, universal=False, negated=negated)
+        case exp.Binary(this=operand, expression=exp.Any() | exp.All() as values) if isinstance(test, _QUANTIFIED_COMPARISONS) and not isinstance(operand, exp.Tuple):
+            body = _unwrap_query(values.this)
+            quantified = _Quantified((operand,), type(test), universal=isinstance(values, exp.All), negated=negated)
         case _:
             return None
+    if not isinstance(body, exp.Select) or dialect == "clickhouse" and (quantified.comparison, quantified.universal, negated) != (exp.EQ, False, False):
+        return None
+    return quantified.kind, body, quantified
+
+
+def _unparenthesized(expression: Expr) -> Expr:
+    while isinstance(expression, exp.Paren):
+        expression = expression.this
+    return expression
 
 
 def _and(parts: tuple[ir.ScalarExpr, ...], origin: Origin) -> ir.ScalarExpr | None:

@@ -6,7 +6,11 @@
 -- the join is dependent, so the IR stays a DAG. Each keeps or drops whole left
 -- rows, so the left input's keys and dependencies hold; a semi join's ON holds
 -- on every row it keeps, which proves non-null columns and Foreign Keys.
--- `NOT IN` stays opaque: one NULL among the values makes it reject every row.
+-- A quantified comparison is one too: `x op ANY` a semi join on `x op a`,
+-- `x op ALL` an anti join on `x op a` not TRUE, and their negations
+-- (`NOT IN` is `NOT x = ANY`) the other way round. A NULL `x` or `a` makes
+-- `NOT IN` reject every row unless there are no values, so its anti join
+-- matches on `x = a OR (x = a) IS NULL`: it proves only what the left rows do.
 
 CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR);
 CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, kind VARCHAR);
@@ -113,3 +117,156 @@ SELECT e.id
 FROM events e
 WHERE EXISTS (SELECT 1 FROM events x /**ASSERT MANY TO ONE**/ JOIN users u ON u.id = x.user_id WHERE x.id = e.id)
 --~ PROVED
+
+-- case: a_quantified_comparison_is_a_semi_join__any_onto_a_key
+SELECT user_id
+FROM events
+WHERE user_id = ANY (SELECT id FROM users)
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ PROVED
+
+-- case: a_quantified_comparison_is_a_semi_join__some_onto_a_key
+SELECT user_id
+FROM events
+WHERE user_id = SOME (SELECT id FROM users)
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ PROVED
+
+-- case: a_quantified_comparison_is_a_semi_join__greater_than_any_is_no_foreign_key
+SELECT user_id
+FROM events
+WHERE user_id > ANY (SELECT id FROM users)
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ UNKNOWN
+/**ASSERT NOT NULL(user_id)**/  --~ PROVED
+
+-- case: a_quantified_comparison_is_a_semi_join__tuple_in_onto_a_key
+SELECT user_id, kind
+FROM events
+WHERE (user_id, kind) IN (SELECT id, name FROM users)
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ PROVED
+/**ASSERT NOT NULL(user_id, kind)**/  --~ PROVED
+
+-- case: a_quantified_comparison_is_a_semi_join__tuple_in_of_the_wrong_width_stays_opaque
+SELECT user_id
+FROM events
+WHERE (user_id, kind) IN (SELECT id FROM users)
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ UNKNOWN
+
+-- case: a_quantified_comparison_is_a_semi_join__not_all_is_some_value_false
+SELECT user_id
+FROM events
+WHERE NOT (user_id <> ALL (SELECT id FROM users))
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ PROVED
+
+-- case: a_quantified_comparison_is_a_semi_join__not_greater_than_all_rejects_null
+SELECT user_id
+FROM events
+WHERE NOT (user_id > ALL (SELECT id FROM users))
+/**ASSERT NOT NULL(user_id)**/  --~ PROVED
+
+-- case: a_quantified_comparison_is_an_anti_join__not_in_keeps_null
+-- Over no values `NOT IN` is TRUE, even for a NULL operand.
+SELECT user_id
+FROM events
+WHERE user_id NOT IN (SELECT id FROM users)
+/**ASSERT NOT NULL(user_id)**/  --~ UNKNOWN
+
+-- case: a_quantified_comparison_is_an_anti_join__not_in_keeps_the_left_key
+SELECT u.id, u.name
+FROM users u
+WHERE u.id NOT IN (SELECT user_id FROM events)
+/**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- case: a_quantified_comparison_is_an_anti_join__tuple_not_in_keeps_null
+SELECT user_id, kind
+FROM events
+WHERE (user_id, kind) NOT IN (SELECT id, name FROM users)
+/**ASSERT NOT NULL(user_id)**/  --~ UNKNOWN
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ UNKNOWN
+
+-- case: a_quantified_comparison_is_an_anti_join__all_keeps_null
+SELECT user_id
+FROM events
+WHERE user_id > ALL (SELECT id FROM users)
+/**ASSERT NOT NULL(user_id)**/  --~ UNKNOWN
+
+-- case: a_quantified_comparison_is_an_anti_join__equal_all_is_no_foreign_key
+-- Over no values `= ALL` is TRUE: the kept value need not be an id.
+SELECT user_id
+FROM events
+WHERE user_id = ALL (SELECT id FROM users)
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ UNKNOWN
+
+-- case: a_join_marker_inside_a_not_in_subquery_is_analyzed
+SELECT e.id
+FROM events e
+WHERE e.user_id NOT IN (SELECT x.user_id FROM events x /**ASSERT MANY TO ONE**/ JOIN users u ON u.id = x.user_id)
+--~ PROVED
+
+-- case: a_join_marker_inside_an_all_subquery_is_analyzed
+SELECT e.id
+FROM events e
+WHERE e.id > ALL (SELECT x.id FROM events x /**ASSERT MANY TO ONE**/ JOIN users u ON u.id = x.user_id)
+--~ PROVED
+
+-- case: clickhouse_not_in_stays_opaque
+-- dialect: clickhouse
+-- Its NULL is not compared three-valued: no anti join, and its body is not analyzed.
+SELECT e.id
+FROM events e
+WHERE e.user_id NOT IN (SELECT x.user_id FROM events x /**ASSERT MANY TO ONE**/ JOIN users u ON u.id = x.user_id)
+--~ unanalyzed-assertion
+
+-- case: an_exists_body_that_keeps_a_row_is_a_semi_join__distinct
+SELECT user_id
+FROM events e
+WHERE EXISTS (SELECT DISTINCT u.name FROM users u WHERE u.id = e.user_id)
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ PROVED
+
+-- case: an_exists_body_that_keeps_a_row_is_a_semi_join__positive_limit
+SELECT user_id
+FROM events e
+WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = e.user_id LIMIT 1)
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ PROVED
+
+-- case: an_exists_body_that_keeps_a_row_is_a_semi_join__fetch_first
+-- dialect: postgres
+SELECT user_id
+FROM events e
+WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = e.user_id FETCH FIRST 2 ROWS ONLY)
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ PROVED
+
+-- case: an_exists_body_that_keeps_a_row_is_a_semi_join__grouped
+SELECT user_id
+FROM events e
+WHERE EXISTS (SELECT u.name, count(*) FROM users u WHERE u.id = e.user_id GROUP BY u.name)
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ PROVED
+
+-- case: an_exists_body_that_keeps_a_row_is_a_semi_join__not_exists_grouped
+SELECT u.id, u.name
+FROM users u
+WHERE NOT EXISTS (SELECT e.kind FROM events e WHERE e.user_id = u.id GROUP BY e.kind)
+/**ASSERT UNIQUE(id)**/  --~ PROVED
+
+-- case: an_exists_body_that_may_return_no_row_stays_opaque__limit_zero
+SELECT user_id
+FROM events e
+WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = e.user_id LIMIT 0)
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ UNKNOWN
+
+-- case: an_exists_body_that_may_return_no_row_stays_opaque__offset
+SELECT user_id
+FROM events e
+WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = e.user_id LIMIT 1 OFFSET 1)
+/**ASSERT NOT NULL(user_id)**/  --~ UNKNOWN
+
+-- case: an_exists_body_that_may_return_no_row_stays_opaque__having
+SELECT user_id
+FROM events e
+WHERE EXISTS (SELECT u.name FROM users u WHERE u.id = e.user_id GROUP BY u.name HAVING count(*) > 1)
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ UNKNOWN
+
+-- case: an_exists_body_that_always_returns_a_row_stays_opaque__rollup
+-- ROLLUP adds the grand total's row whatever the WHERE keeps.
+SELECT user_id
+FROM events e
+WHERE EXISTS (SELECT u.name FROM users u WHERE u.id = e.user_id GROUP BY ROLLUP (u.name))
+/**ASSERT FOREIGN KEY(user_id) REFERENCES users(id)**/  --~ UNKNOWN
