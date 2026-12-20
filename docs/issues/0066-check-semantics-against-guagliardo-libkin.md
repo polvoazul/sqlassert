@@ -5,7 +5,7 @@
 - **Theme:** soundness
 - **Labels:** research, check
 - **Created:** 2026-11-11
-- **Related:** [46: certify dialect facts](0046-certify-dialect-facts.md)
+- **Related:** [46: certify dialect facts](done/0046-certify-dialect-facts.md)
 
 ## Why
 

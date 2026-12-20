@@ -3,7 +3,7 @@
 - **State:** done 2026-11-17
 - **Theme:** soundness
 - **Created:** 2026-11-16
-- **Related:** [73: pending lowering and classification decisions](../0073-pending-lowering-and-classification-decisions.md), [46: certify dialect facts](../0046-certify-dialect-facts.md)
+- **Related:** [73: pending lowering and classification decisions](../0073-pending-lowering-and-classification-decisions.md), [46: certify dialect facts](0046-certify-dialect-facts.md)
 
 **Decided:** [ADR 0007](../../adr/0007-exact-comparisons-assume-values-in-range.md)
 (values stay in range, overflow not modelled; exact numbers of any width or

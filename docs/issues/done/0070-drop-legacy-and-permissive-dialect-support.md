@@ -5,7 +5,7 @@
 - **Theme:** dialects
 - **Labels:** dialects, simplification
 - **Created:** 2026-11-12
-- **Related:** [46: certify dialect facts](../0046-certify-dialect-facts.md)
+- **Related:** [46: certify dialect facts](0046-certify-dialect-facts.md)
 
 [ADR 0006](../../adr/0006-model-only-current-strict-engines.md) models each engine at its latest release, under its default settings, with strict modes on. Remove what models anything else, in one change per item, with tests and docs:
 

@@ -51,9 +51,9 @@ Pass `dialect=` (a SQLGlot dialect name) to `analyze`, `analyze_database` and
 - **NULL.** Arithmetic and CAST are taken never to return NULL for non-null
   operands only where they raise instead (DuckDB, PostgreSQL, BigQuery,
   Redshift, Trino, and Spark and Databricks under ANSI mode, their default);
-  division likewise in PostgreSQL, Snowflake, BigQuery, Redshift, Trino and
-  Databricks. Spark and Hive may return NULL even from a comparison (a failed
-  implicit cast). Each engine is modelled at its latest release under its
+  division likewise in PostgreSQL, Snowflake, BigQuery, Redshift, Trino, Spark
+  and Databricks. Hive may return NULL even from a comparison (a failed
+  implicit cast). Spark's `CAST` raises, its `TRY_CAST` gives NULL. Each engine is modelled at its latest release under its
   default settings (ADR 0006). MySQL is modelled
   under its default strict `sql_mode`, in 8.4 and later: a comparison of
   non-null operands is non-null, arithmetic is not taken as checked. A CAST from JSON may be NULL everywhere (JSON `null`). `||` and

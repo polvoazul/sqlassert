@@ -7,7 +7,7 @@
 - **Labels:** dialects, soundness, P4
 - **Created:** 2026-11-08
 - **Parent:** [43. External integrations](0043-external-integrations.md)
-- **Related:** [46. Certify dialect facts against real engines](0046-certify-dialect-facts.md)
+- **Related:** [46. Certify dialect facts against real engines](done/0046-certify-dialect-facts.md)
 
 BigQuery's semantics, Builtin flags, catalog fetcher and `.sqltest` cases are
 implemented ([44](done/0044-v1-external-integrations.md)), but nothing has run

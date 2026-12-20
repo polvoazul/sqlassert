@@ -1582,7 +1582,7 @@
     "function(BitwiseRightShift)": {"engine": ["spark 4.3.0"], "families": ["integer"]},
     "function(BitwiseXor)": {"engine": ["spark 4.3.0"]},
     "function(Bracket)": {"engine": ["spark 4.3.0"]},
-    "function(Cast)": {"undefined": ["spark 4.3.0"]},
+    "function(Cast)": {"engine": ["spark 4.3.0"]},
     "function(Ceil)": {"engine": ["spark 4.3.0"], "families": ["decimal", "float", "integer"]},
     "function(Chr)": {"engine": ["spark 4.3.0"]},
     "function(Concat)": {"engine": ["spark 4.3.0"]},
@@ -1690,7 +1690,7 @@
     "values_type(decimal)=decimal": {"engine": ["spark 4.3.0"]},
     "values_type(integer)=int": {"engine": ["spark 4.3.0"]},
     "values_type(string)=string": {"engine": ["spark 4.3.0"]},
-    "zoned_timestamp_is_instant": {"doc": "https://spark.apache.org/docs/latest/sql-ref-datatypes.html", "read": "read 2026-11-08"}
+    "zoned_timestamp_is_instant": {"engine": ["spark 4.3.0"]}
   },
   "sqlite": {
     "empty_string_is_null=False": {"engine": ["sqlite 3.50.4"]},

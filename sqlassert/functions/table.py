@@ -146,7 +146,7 @@ class Absent:
 @dataclass(frozen=True)
 class Unreachable:
     """No SQL of the dialect lowers to the node: SQLGlot has no spelling of it
-    there, or reads the dialect's spelling as another node (Spark's `CAST` is a
+    there, or reads the dialect's spelling as another node (Hive's `CAST` is a
     `TryCast`). A test checks the example is not the node in the dialect."""
 
 
@@ -983,7 +983,7 @@ FUNCTIONS: tuple[Function, ...] = (
         bigquery=target,
         redshift=target,
         databricks=target,
-        spark=UNREACHABLE,
+        spark=target,
         hive=UNREACHABLE,
         sqlite=target,
         clickhouse=target,

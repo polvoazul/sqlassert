@@ -18,10 +18,7 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "certify_dialects.
 
 # The dialects whose engine runs locally (in process or in docker): each of
 # their facts is certified on an engine, never only documented.
-LOCAL_ENGINES = {"duckdb", "sqlite", "postgres", "mysql", "clickhouse", "trino"}
-# Spark 4.3 runs locally (its Thrift server, docs/dialects.md), but a few of its
-# probes cannot run there, so its facts are certified on the engine or documented.
-PARTLY_CERTIFIED = {"spark"}
+LOCAL_ENGINES = {"duckdb", "sqlite", "postgres", "mysql", "clickhouse", "trino", "spark"}
 
 
 def _script() -> ModuleType:
@@ -55,8 +52,7 @@ def test_every_fact_has_a_provenance(dialect: str):
             continue
         else:
             assert entry.keys() == {"doc", "read"} and entry["doc"].startswith("https://"), name
-        if dialect not in PARTLY_CERTIFIED:
-            assert probed == local, name
+        assert probed == local, name
 
 
 def test_every_type_family_has_a_fixture():

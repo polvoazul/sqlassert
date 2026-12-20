@@ -80,9 +80,9 @@ function whose properties differ by dialect (`||`, `concat`).
 | | DuckDB | Postgres | MySQL | Snowflake | BigQuery | Databricks / Spark | Redshift | Trino |
 |---|---|---|---|---|---|---|---|---|
 | `+ - * CAST` never NULL (`checked_arithmetic`) | yes | yes | no (`-x` of the least BIGINT is an exact DECIMAL, not an error) | no (overflow not documented to raise) | yes | yes (ANSI mode) | yes | yes |
-| `/ // %` never NULL (`checked_division`) | no (`n % 0` is NULL) | yes | no | yes | yes | Databricks yes; Spark no (its docs: `div` by zero is NULL) | yes | yes |
+| `/ // %` never NULL (`checked_division`) | no (`n % 0` is NULL) | yes | no | yes | yes | yes (ANSI mode) | yes | yes |
 | `sum`, `avg` of non-null values never NULL (`checked_sum`) | yes | yes | yes (an integer sum is an exact DECIMAL; no infinity or NaN) | no (not documented) | yes | Spark yes; Databricks no (NaN not documented) | no (not documented) | yes |
-| comparisons never NULL (`casts_raise`) | yes | yes | yes (strict `sql_mode`) | yes | yes | Databricks yes; Spark no (not documented) | yes | yes (no implicit casts) |
+| comparisons never NULL (`casts_raise`) | yes | yes | yes (strict `sql_mode`) | yes | yes | yes (ANSI mode) | yes | yes (no implicit casts) |
 | text without `COLLATE` compared by identity (`text_is_binary`) | yes | yes | no (`_ci`) | yes (UTF-8 by default) | yes (binary by default) | yes (`UTF8_BINARY` by default) | no (trailing spaces ignored) | yes (no collations) |
 | zoned timestamp compared by identity (`zoned_timestamp_is_instant`) | yes | yes | yes (`TIMESTAMP`) | no (`TIMESTAMP_TZ` keeps the zone) | yes (`TIMESTAMP`) | yes (`TIMESTAMP`) | yes | no (keeps the zone) |
 | casts that keep values apart (`casts`; ADR 0011): an integer, decimal or boolean as text, a boolean as an integer, a DATE as its midnight in a TIMESTAMP, and | a date, time, timestamp or UUID as text; a DATE as TIMESTAMPTZ; VARCHAR(n) ignores its length (probed) | a date, time, timestamp or uuid as text; a date as timestamptz (not varchar(n): it truncates) | a date, time or timestamp as text (a CHAR, compared ignoring case, so no key); not a DATE as TIMESTAMP (compared as local time) | a date as text (not a time or timestamp: the output formats drop digits); VARCHAR(n) raises for a longer value | a date, time or timestamp as text; STRING(n) raises for a longer value (not a DATE as TIMESTAMP) | a date, time or timestamp as text; a DATE as TIMESTAMP (an instant) | a date, time or timestamp as text; a DATE as TIMESTAMPTZ | a date, time, timestamp or UUID as text (not varchar(n): it truncates) |
@@ -323,12 +323,14 @@ DuckDB oracle. A dialect changes only the inputs the rules read, through the
 flags above, so a dialect's analysis is sound when (a) the rules are, which
 the oracle checks, and (b) each flag it sets is true of that dialect. (b) is
 established fact by fact ("Certifying facts"): on the engine where one runs locally,
-from vendor documentation otherwise (BigQuery, Redshift, Spark and Databricks
+from vendor documentation otherwise (BigQuery, Redshift and Databricks
 `checked_arithmetic`, and Snowflake, BigQuery, Redshift and Databricks
-`checked_division`: overflow and division by zero raise, in Spark and
-Databricks under ANSI mode, their default;
+`checked_division`: overflow and division by zero raise, in
+Databricks under ANSI mode, its default;
 `TRY_`, `SAFE_` and `DIV0` variants are separate functions SQLGlot parses
-apart), and not at all for a tentative fact. So (b) is established only in a
+apart), and not at all for a tentative fact. Spark's CAST is a CAST: SQLGlot
+reads it as a TRY_CAST (Spark 3's meaning, NULL for a failure), but under
+ANSI mode, Spark 4's default, a failed CAST raises (certified on Spark 4.3.0). So (b) is established only in a
 high-support dialect ("Support levels").
 
 Where a flag is *weaker* than DuckDB's (MySQL, Spark, warehouse text,
@@ -812,9 +814,8 @@ type families probed (`families`) and those the engine rejected at bind time
 reason to claim less. A probe that passes replaces a `doc` or `tentative` provenance. A weak setting (unchecked arithmetic, text not
 compared by identity) claims nothing and has none.
 `tests/test_dialect_certification.py` checks that every fact has one, that
-every fact of a local engine (DuckDB, SQLite, PostgreSQL, MySQL, ClickHouse, Trino)
-that is not tentative is certified on an engine (Spark's on an engine or
-documented), and reruns the DuckDB and SQLite probes.
+every fact of a local engine (DuckDB, SQLite, PostgreSQL, MySQL, ClickHouse, Trino,
+Spark) that is not tentative is certified on an engine, and reruns the DuckDB and SQLite probes.
 
 ### Every engine at once
 
@@ -898,9 +899,8 @@ The drivers (`psycopg[binary]`, `pymysql`, `clickhouse-connect`, `trino`,
 dependencies; install them where the script runs (MySQL is reached at its
 port, so MySQL server 8.4 and 9 images work the same way; 8.0 is not supported). Wait for a
 container to accept connections before probing. Spark (4.3, ANSI mode on by
-default) runs through its Thrift server and PyHive; a full run certifies all
-but the zoned timestamp probe, whose INSERT of text into a TIMESTAMP is
-rejected under ANSI store assignment (that fact stays `doc`). Not certified on an engine: Databricks, Hive,
+default) runs through its Thrift server and PyHive; its zoned timestamp probe
+inserts CASTs, since ANSI store assignment rejects text in a TIMESTAMP. Not certified on an engine: Databricks, Hive,
 Oracle, MySQL's NDB engine, and the cloud warehouses, whose probes exist for
 when credentials do.
 

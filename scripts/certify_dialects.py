@@ -200,7 +200,8 @@ _SHAPES: dict[str, _Shape] = {
         "VARCHAR", (exp.Literal.string("1"),), bad=((_X,), (exp.Literal.string("99999999999999999999"),)),
         extra=(("to", exp.DataType.build("BIGINT")),),
     ),
-    "TRY_CAST": _Shape("VARCHAR", (exp.Literal.string("1"),), extra=(("to", exp.DataType.build("BIGINT")),)),
+    # `safe`: SQLGlot writes an unsafe TryCast as Spark's CAST, which raises.
+    "TRY_CAST": _Shape("VARCHAR", (exp.Literal.string("1"),), extra=(("to", exp.DataType.build("BIGINT")), ("safe", True))),
     "BETWEEN": _Shape("INT", (_n(1), _n(0), _n(2)), bad=((_n(1), _X, _n(2)),)),
     "||": _Shape("VARCHAR", (exp.Literal.string("a"), exp.Literal.string("b"))),
     "concat": _Shape("VARCHAR", (exp.Literal.string("a"),)),
@@ -343,6 +344,8 @@ _DATA_ERROR = (
     r"|explicit type casts|no function matches|best candidate|operator does not exist|cannot be applied|no matching signature|illegal_type_of_argument"
     # Trino's type errors: a known operator or function given an argument of the wrong type.
     r"|cannot apply operator|unexpected parameters \(.*\) for function|must evaluate to a|cannot check if"
+    # Spark's `%` by zero, and its type errors.
+    r"|remainder by zero|\[DATATYPE_MISMATCH\."
 )
 # Spellings SQLGlot does not write but parses to the Builtin's node.
 _SPELLINGS: dict[str, tuple[str, ...]] = {"//": ("{0} DIV {1}",)}
@@ -1145,7 +1148,10 @@ def _flag_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
     if meaning.zoned_timestamp_is_instant:
         table = "sqlassert_probe_zoned"
         zoned = exp.DataType.build("TIMESTAMPTZ").sql(dialect=dialect)
-        rows = "('2024-01-01 00:00:00+00:00'), ('2024-01-01 01:00:00+01:00')"
+        texts = ("'2024-01-01 00:00:00+00:00'", "'2024-01-01 01:00:00+01:00'")
+        if dialect in ("spark", "databricks"):  # ANSI store assignment inserts no text into a TIMESTAMP.
+            texts = tuple(f"CAST({text} AS {zoned})" for text in texts)
+        rows = ", ".join(f"({text})" for text in texts)
         check = Check(
             _query(f"SELECT CASE WHEN count(DISTINCT CAST(t AS VARCHAR(60))) = 1 AND count(DISTINCT t) = 1 THEN 1 ELSE 0 END FROM {table}", dialect),
             "true", setup=(_table(dialect, table, f"t {zoned}"), f"INSERT INTO {table} (t) VALUES {rows}"), tables=(table,),

@@ -33,13 +33,12 @@ One line per issue; how to work on them is in [README.md](README.md). Issues 11 
 - [83. Flags to distrust declared constraints by source](0083-flags-to-distrust-declared-constraints-by-source.md) — not planned (P4: every declared constraint is trusted (ADR 0012); an opt-out per source, if anyone asks)
 - [84. ClickHouse key semantics: ORDER BY, table engines and FINAL](0084-clickhouse-key-semantics.md) — not planned (P4: a ClickHouse PRIMARY KEY proves uniqueness it never promises; uniqueness comes from ORDER BY under a merging engine with FINAL)
 - [73. Pending lowering and classification decisions](0073-pending-lowering-and-classification-decisions.md) — open (P3, needs decisions: QUALIFY and windows, VALUES, computed types, table functions, set operations, join keys, Unproved Join Reason)
-- [46. Certify dialect facts against real engines](0046-certify-dialect-facts.md) — open (probes, runner and provenance done; DuckDB, SQLite, Postgres, MySQL, ClickHouse, Trino certified; Spark 4.3 partly: CAST and zoned-timestamp probes left)
 - [82. dbt: read what a custom generic test checks from its SQL](0082-dbt-custom-tests-read-from-their-sql.md) — open (P3: project wrappers of built-in tests map to no Property; recognize exact failing-row shapes)
 - [85. Rename the Fan Trap and Chasm Trap hazards: they fire on one join, the textbook traps need two](0085-rename-fan-trap-and-chasm-trap-hazards.md) — open (P3, needs decision: naming; candidate "Inflated Aggregate")
 
 ## Order
 
-Done: 14, 16, 17, 18, 19, 20, 21, 22, 24, 26, 28, 29, 27 Part 1, 30, 31, 32, 33, 34, 35, 36, 38, 40, 41, 44, 47, 48, 50, 55, 56, 15, 23, 45, 70, 71, 75, 80, 81. Closed: 25 (its targets were deleted by 24; the oracle covers soundness).
+Done: 14, 16, 17, 18, 19, 20, 21, 22, 24, 26, 28, 29, 27 Part 1, 30, 31, 32, 33, 34, 35, 36, 38, 40, 41, 44, 46, 47, 48, 50, 55, 56, 15, 23, 45, 70, 71, 75, 80, 81. Closed: 25 (its targets were deleted by 24; the oracle covers soundness).
 
 Priorities:
 
@@ -116,6 +115,7 @@ Priorities:
 - [41. Join cardinality markers and the fan-trap hazard](done/0041-join-cardinality-markers-and-fan-trap-smell.md)
 - [44. v1 external integrations](done/0044-v1-external-integrations.md)
 - [45. Close the Calcite audit's missing proofs](done/0045-close-the-calcite-audit-missing-proofs.md)
+- [46. Certify dialect facts against real engines](done/0046-certify-dialect-facts.md)
 - [47. Discovery: one base fetcher, a subclass per dialect](done/0047-discovery-base-class.md)
 - [48. dbt plugin as its own package](done/0048-dbt-plugin-package.md)
 - [50. dbt: read `catalog.json`](done/0050-dbt-catalog-json.md)
