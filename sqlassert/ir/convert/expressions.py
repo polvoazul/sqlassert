@@ -534,9 +534,11 @@ _IS_FALSE = ir.Builtin.constant("IS FALSE", (False,), (False,), rejecting=(True,
 
 @cache
 def _any_comparison(node: type[Expr]) -> ir.Builtin:
-    """`x op ANY (...)`, in every dialect: FALSE over no values, even for a
-    NULL `x`, else NULL where `x` is, so never TRUE where `x` is NULL. Not
-    `ALL`, which is TRUE over no values."""
+    """`x op ANY (...)`: never TRUE where `x` is NULL, in every dialect
+    (FALSE over no values, else NULL; ClickHouse's is NULL even over no
+    values), and nothing more: ClickHouse's `5 > ANY (...)` over no values
+    is TRUE, and its `1 <> ANY (SELECT NULL)` TRUE, not NULL. Not `ALL`,
+    which is TRUE over no values."""
     names: dict[type[Expr], str] = {exp.EQ: "=", exp.NEQ: "<>", exp.GT: ">", exp.GTE: ">=", exp.LT: "<", exp.LTE: "<="}
     name = names[node]
     return ir.Builtin.constant(f"{name} ANY", (False, False), None, rejecting=(True, False))
