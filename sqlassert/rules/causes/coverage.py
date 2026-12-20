@@ -18,8 +18,8 @@ from sqlassert import properties as props
 from sqlassert.diagnostics import quoted
 from sqlassert.python_engine import Result, current_arena
 from sqlassert.reporting import Step
-from sqlassert.rules.causes.nulls import reading_alias
-from sqlassert.rules.causes.unique import _Place, asserted_place, brief, explain_unique_set, names
+from sqlassert.rules.causes.nulls import read_place
+from sqlassert.rules.causes.unique import _Place, asserted_place, brief, deduped, explain_unique_set, names
 from sqlassert.rules.foreign_key import _describe, referential_coverage
 from sqlassert.rules.uniqueness import unique_set
 
@@ -68,11 +68,7 @@ def coverage_causes(evidence: Result[bool], columns: tuple[ir.OutputColumn, ...]
     """A Cause for each unproved leaf of coverage evidence for `columns`."""
     if evidence.value:
         return ()
-    shown: dict[tuple[str, str | None], Step] = {}
-    for leaf in _leaves(evidence):
-        step = _cause(leaf, columns, place)
-        shown.setdefault((step.text, step.code), step)
-    return tuple(shown.values())
+    return deduped(_cause(leaf, columns, place) for leaf in _leaves(evidence))
 
 
 def _leaves(result: Result, seen: set[int] | None = None) -> Iterator[Result]:
@@ -93,8 +89,7 @@ def _cause(leaf: Result, columns: tuple[ir.OutputColumn, ...], place: _Place) ->
     at = relation.origin if relation is not None and relation.origin.span is not None else place.origin
     if reason.startswith("No known Foreign Key"):
         source = next((subject for subject in leaf.subjects if isinstance(subject, ir.OutputColumn)), None)
-        reader = reading_alias(columns[0], source) if source is not None else None
-        read = _Place(brief(reader.origin.detail), reader.origin) if reader is not None else place
+        read = read_place(columns[0], source, place) if source is not None else place
         return Step(f"{read.subject}: {reason[0].lower()}{reason[1:]}", False, read.origin, "declare", "no-foreign-key",
                     ("declare it with REFERENCES or DECLARE FOREIGN KEY if it holds",))
     if "may drop rows of its input" in reason and relation is not None:

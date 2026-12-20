@@ -260,11 +260,16 @@ def _alias_place(alias: ir.Alias) -> _Place:
     its alias; a CTE or view names itself."""
     match alias.source.closed:
         case ir.NamedRelation(body=None):
-            return _Place(brief(alias.origin.detail), alias.origin)
+            return alias_place(alias)
         case ir.NamedRelation() as named:
             return _named_place(named)
         case _:
             return _Place(f"subquery {alias.name}", alias.origin)
+
+
+def alias_place(alias: ir.Alias) -> _Place:
+    """An Alias, named by its SQL as it is read (`accounts AS a`)."""
+    return _Place(brief(alias.origin.detail), alias.origin)
 
 
 def _named_place(relation: ir.NamedRelation) -> _Place:
@@ -355,8 +360,13 @@ def _matched(closure: Result[Closure], join: ir.Join, matched: Side) -> tuple[St
     side = join.right if matched == "right" else join.left
     inner = _input(closure, side)
     if join.lateral and matched == "right":
-        return (Step(f"{brief(join.origin.detail)} repeats each row of its left input once per row it returns", False, join.origin, "sql", "table-function"),)
+        return (table_function(join),)
     return (join_cause(join, matched, walk_unique(inner, side_place(side, join)) if inner is not None else ()),)
+
+
+def table_function(join: ir.Join) -> Step:
+    """A lateral table function: its rows have no key to match on."""
+    return Step(f"{brief(join.origin.detail)} repeats each row of its left input once per row it returns", False, join.origin, "sql", "table-function")
 
 
 def join_cause(join: ir.Join, matched: Side, side: tuple[Step, ...]) -> Step:
@@ -528,6 +538,14 @@ def _requested(closure: Result[Closure]) -> str:
     _, columns, _ = closure.subjects
     assert isinstance(columns, frozenset)
     return names(column for column in closure.value.relation.output_columns if column in columns)
+
+
+def deduped(steps: Iterable[Step]) -> tuple[Step, ...]:
+    """`steps`, the first of each text and code."""
+    shown: dict[tuple[str, str | None], Step] = {}
+    for step in steps:
+        shown.setdefault((step.text, step.code), step)
+    return tuple(shown.values())
 
 
 def names(columns: Iterable[ir.OutputColumn]) -> str:

@@ -17,7 +17,7 @@ from sqlassert import ir
 from sqlassert.diagnostics import quoted
 from sqlassert.python_engine import Result, current_arena
 from sqlassert.reporting import Step
-from sqlassert.rules.causes.unique import _Place, asserted_place, brief
+from sqlassert.rules.causes.unique import _Place, alias_place, asserted_place, brief, deduped
 from sqlassert.rules.nullability import _column_elements, _null_sources, non_null_column
 
 
@@ -42,7 +42,7 @@ def explain_elements(columns: frozenset[ir.OutputColumn]) -> Step | None:
     steps: list[Step] = []
     for column in relation.output_columns:
         if column in columns and not (elements := _column_elements(column)).value:
-            steps.extend(_dedupe(_cause(leaf, alias, column, place, elements=True) for leaf, alias in _leaves(elements)))
+            steps.extend(deduped(_cause(leaf, alias, column, place, elements=True) for leaf, alias in _leaves(elements)))
     top = Step(f"{place.subject}: an element may be NULL", False, None, steps=tuple(steps))
     return top if top.causes() else None
 
@@ -55,7 +55,7 @@ def null_causes(columns: frozenset[ir.OutputColumn], place: _Place) -> tuple[Ste
     for column in ordered:
         if non_null_column(column).value:
             continue
-        steps.extend(_dedupe(_cause(leaf, alias, column, place) for leaf, alias in _leaves(_null_sources(column))))
+        steps.extend(deduped(_cause(leaf, alias, column, place) for leaf, alias in _leaves(_null_sources(column))))
     return tuple(steps)
 
 
@@ -96,7 +96,7 @@ def _cause(leaf: Result, alias: ir.Alias | None, column: ir.OutputColumn, place:
 
     def read() -> _Place:
         """Where `column` is read. Only the Causes that name it render its SQL: an Alias's may be a whole query."""
-        return _Place(brief(alias.origin.detail), alias.origin) if alias is not None else place
+        return alias_place(alias) if alias is not None else place
 
     if table is not None and table.role is ir.RelationRole.TABLE and not table.is_schema_complete:
         where = read()
@@ -121,6 +121,13 @@ def _cause(leaf: Result, alias: ir.Alias | None, column: ir.OutputColumn, place:
     if "grouped by nothing" in leaf.reason:
         return Step(f"{name}: {leaf.reason}{written}", False, place.origin, "sql", "empty-aggregate")
     return Step(f"{name}: {leaf.reason}{written}", False, place.origin, "sqlassert", "not-modelled")
+
+
+def read_place(column: ir.OutputColumn, source: ir.OutputColumn, place: _Place) -> _Place:
+    """Where `column` reads the table column `source`: the Alias that reads it
+    (`reading_alias`), else `place`."""
+    reader = reading_alias(column, source)
+    return alias_place(reader) if reader is not None else place
 
 
 def reading_alias(column: ir.OutputColumn, source: ir.OutputColumn) -> ir.Alias | None:
@@ -152,9 +159,3 @@ def _references(expression: ir.ScalarExpr) -> Iterator[ir.OutputColumn]:
             yield node.column
         pending.extend(child for child in ir.children(node) if isinstance(child, ir.ScalarExpr))
 
-
-def _dedupe(steps: Iterator[Step]) -> list[Step]:
-    shown: dict[tuple[str, str | None], Step] = {}
-    for step in steps:
-        shown.setdefault((step.text, step.code), step)
-    return list(shown.values())

@@ -17,8 +17,8 @@ from sqlassert import properties as props
 from sqlassert.diagnostics import quoted
 from sqlassert.python_engine import Result, current_arena
 from sqlassert.reporting import Step
-from sqlassert.rules.causes.nulls import reading_alias
-from sqlassert.rules.causes.unique import _Place, asserted_place, brief
+from sqlassert.rules.causes.nulls import read_place
+from sqlassert.rules.causes.unique import _Place, asserted_place, brief, deduped
 from sqlassert.rules.domain import _domain, _expression_domain, _listed, _operand_name, _render
 
 
@@ -36,11 +36,7 @@ def explain_domain(property: props.EnumeratedDomain | props.ExhaustiveCase) -> S
             name, listed, lister = _operand_name(case.operand), _listed(case), "no WHEN arm"
             anchor = case.operand.column if isinstance(case.operand, ir.ColumnRef) else None
     if domain.value is None:
-        shown: dict[tuple[str, str | None], Step] = {}
-        for leaf in _unenumerated(domain):
-            step = _cause(leaf, anchor, place)
-            shown.setdefault((step.text, step.code), step)
-        steps = tuple(shown.values())
+        steps = deduped(_cause(leaf, anchor, place) for leaf in _unenumerated(domain))
         top = Step(f"{place.subject}: no finite domain is known for {name}", False, None, steps=steps)
         return top if top.causes() else None
     missing = sorted(domain.value - listed, key=lambda value: (value.type, value.text))
@@ -109,8 +105,7 @@ def _cause(leaf: Result, anchor: ir.OutputColumn | None, place: _Place) -> Step:
         owner = current_arena().program.column_to_parent_relation_index.get(subject)
         if isinstance(owner, ir.OpaqueRelation):
             return Step(f"{quoted(subject.name)} comes from a relation sqlassert does not model", False, place.origin, "sqlassert", "not-modelled")
-        reader = reading_alias(anchor, subject) if anchor is not None else None
-        read = _Place(brief(reader.origin.detail), reader.origin) if reader is not None else place
+        read = read_place(anchor, subject, place) if anchor is not None else place
         table = owner.name if isinstance(owner, ir.NamedRelation) else "its table"
         return Step(f"{read.subject}: {quoted(subject.name)} is not enumerated", False, read.origin, "declare", "not-enumerated",
                     (f"a CHECK ({subject.name} IN (...)) in {table}, or DECLARE ENUM({subject.name} IN (...)), states its values",))
