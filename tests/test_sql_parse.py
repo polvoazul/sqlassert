@@ -227,7 +227,7 @@ def test_a_unique_set_assertion_marker_does_not_disturb_ordinary_sql_around_it(m
     assert program.root_select.sql(dialect="duckdb") == base
 
 
-def test_a_declaration_marker_is_recognized_as_a_declared_kind():
+def test_a_declaration_marker_is_recognized_as_declared():
     parser = SqlParser("duckdb")
     sql = "SELECT a, b FROM t /**DECLARE UNIQUE(a)**/ /**ASSERT UNIQUE(a, b)**/"
     program = parser.parse(sql)
@@ -236,7 +236,7 @@ def test_a_declaration_marker_is_recognized_as_a_declared_kind():
     assert program.root_select is not None
     markers = column_markers(program.root_select)
     assert markers == (
-        ColumnMarker("declared-unique", ("a",), at(sql, "/**DECLARE UNIQUE(a)**/")),
+        ColumnMarker("unique", ("a",), at(sql, "/**DECLARE UNIQUE(a)**/"), declared=True),
         ColumnMarker("unique", ("a", "b"), at(sql, "/**ASSERT UNIQUE(a, b)**/")),
     )
 
@@ -265,8 +265,8 @@ def test_a_foreign_key_marker_records_its_referenced_relation_and_columns():
     assert program.root_select is not None
     markers = column_markers(program.root_select)
     assert markers == (
-        ColumnMarker("foreign-key", ("a", "b"), at(sql, asserted), "app.u", ("x", "y")),
-        ColumnMarker("declared-foreign-key", ("a",), at(sql, declared), "u", ("x",)),
+        ColumnMarker("foreign-key", ("a", "b"), at(sql, asserted), False, "app.u", ("x", "y")),
+        ColumnMarker("foreign-key", ("a",), at(sql, declared), True, "u", ("x",)),
     )
 
 
@@ -293,9 +293,10 @@ def test_an_enum_marker_records_its_column_and_typed_literals():
     assert program.diagnostics == ()
     assert program.root_select is not None
     markers = column_markers(program.root_select)
-    assert [(m.kind, m.columns, m.values) for m in markers] == [
+    assert [(m.kind, m.declared, m.columns, m.values) for m in markers] == [
         (
             "enum",
+            False,
             ("a",),
             (
                 LiteralValue(type="string", text="x"),
@@ -305,7 +306,7 @@ def test_an_enum_marker_records_its_column_and_typed_literals():
                 LiteralValue(type="boolean", text="TRUE"),
             ),
         ),
-        ("declared-enum", ("a",), (LiteralValue(type="numeric", text="7"),)),
+        ("enum", True, ("a",), (LiteralValue(type="numeric", text="7"),)),
     ]
 
 
