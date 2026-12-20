@@ -627,16 +627,13 @@ class Builder:
     ) -> None:
         """`model` out of the Program, with `diagnostics` its own; `local`
         maps a diagnostic's line to a line of the model's body."""
-        found = bodies.pop(model.unique_id, [])
-        results = []
-        for body, _ in found:
-            problems = []
-            for d in diagnostics:
-                at = _line(d)
-                line = local(at) if at is not None else None
-                problems.append(Problem(d, False, line, raw_line_of(body, line) if line is not None else None))
-            results.append((body, BranchResult(problems=tuple(problems))))
-        self._left_out[model.unique_id] = results
+        lines = [(d, local(at) if (at := _line(d)) is not None else None) for d in diagnostics]
+        self._left_out[model.unique_id] = [
+            (body, BranchResult(problems=tuple(
+                Problem(d, False, line, raw_line_of(body, line) if line is not None else None) for d, line in lines
+            )))
+            for body, _ in bodies.pop(model.unique_id, [])
+        ]
 
     def _holding(self, line: int) -> Statement | None:
         return next((statement for statement in self._all() if statement.holds(line)), None)
@@ -894,7 +891,9 @@ class Builder:
         found = []
         for statement in self._statements.get(model.unique_id, []):
             found.append((statement.body, BranchResult(
-                tests={**statement.unplaced, **self._tests(statement)},
+                tests={**statement.unplaced, **{
+                    expectation.unique_id: _test_result(self._outcomes[assertion]) for assertion, expectation in statement.asserted.items()
+                }},
                 markers=_markers(assertions.get(statement.first_line, ()), statement),
                 problems=_problems(diagnostics.get(statement.first_line, ()), statement, self._names),
             )))
@@ -917,13 +916,6 @@ class Builder:
             if at >= 0 and ordered[at].holds(line):
                 found.setdefault(ordered[at].first_line, []).append(item)
         return found
-
-    def _tests(self, statement: Statement) -> dict[str, TestResult]:
-        results: dict[str, TestResult] = {}
-        for assertion, expectation in statement.asserted.items():
-            outcome = self._outcomes[assertion]
-            results[expectation.unique_id] = TestResult(outcome.outcome is Outcome.PROVED, _explained(outcome, None))
-        return results
 
     def suggester(self, models: Iterable[Relation], search_budget: int = DEFAULT_SEARCH_BUDGET) -> Suggester:
         """A Suggester over the Program, for the bodies of `models` only."""
@@ -1135,6 +1127,10 @@ def _explained(assertion: AssertionReport, statement: Statement | None) -> str:
 def _flagged(diagnostics: Iterable[Diagnostic], warnings: Iterable[Diagnostic]) -> list[tuple[Diagnostic, bool]]:
     """Each Diagnostic with whether it is a warning."""
     return [*((d, False) for d in diagnostics), *((d, True) for d in warnings)]
+
+
+def _test_result(assertion: AssertionReport) -> TestResult:
+    return TestResult(assertion.outcome is Outcome.PROVED, _explained(assertion, None))
 
 
 def _flagged_line(flagged: tuple[Diagnostic, bool]) -> int | None:
