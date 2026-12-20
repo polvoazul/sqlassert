@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from typing import Literal, TypeGuard
+from typing import TypeGuard
 
 from sqlglot import Expr, exp
 
@@ -56,7 +56,6 @@ class _MarkerReference:
     """A Foreign Key marker whose referencing columns are lowered, awaiting its referenced relation."""
 
     marker: ColumnMarker
-    kind: Literal["foreign-key", "declared-foreign-key"]
     origin: Origin
     columns: tuple[ir.OutputColumn, ...]
     target: _Symbol

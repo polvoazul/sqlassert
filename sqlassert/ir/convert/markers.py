@@ -14,12 +14,12 @@ from sqlassert import ir
 from sqlassert.ir.names import named_columns
 from sqlassert.diagnostics import Diagnostic, quoted_all
 from sqlassert.properties import (
-    EnumeratedDomain, ForeignKey, FunctionalDependency, NonNullColumn, NonNullColumns, NonNullElements, NonNullUniqueSet, ReferentialCoverage,
-    UniqueSet,
+    EnumeratedDomain, ForeignKey, FunctionalDependency, NonNullColumn, NonNullColumns, NonNullElements, NonNullUniqueSet, Property,
+    ReferentialCoverage, UniqueSet,
 )
 from sqlassert.provenance import AttachmentSite, Origin, SQL
 from sqlassert.sql_parse import (
-    JOIN_MARKER_NOUNS, MARKER_NOUNS, ParsedProgram, assertion_span, column_markers, exhaustive_span, join_marker_kind, join_origin, marker_position,
+    JOIN_MARKER_NOUNS, ColumnMarker, ParsedProgram, assertion_span, column_markers, exhaustive_span, join_marker_kind, join_origin, marker_position,
 )
 from sqlassert.ir.convert.shared import _Symbol, _MarkerReference, _missing, _ended_set_operation, _select_label
 
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 class _Markers:
     def _register_column_markers(self: IrParser, relation: ir.RelationExpr, select: exp.Query) -> None:
         for marker in column_markers(select):
-            kind, columns, line = marker.kind, marker.columns, marker.span.line
+            columns, line, noun = marker.columns, marker.span.line, marker.noun
             self._handled_column_markers.add(id(marker))
             origin = Origin.marked(select.sql(dialect=self.dialect), marker.span)
             # A name the output repeats (as a star over a derived table that does), or one an engine may give a repeat, is ambiguous.
@@ -44,7 +44,7 @@ class _Markers:
                 self._diagnostics.append(
                     Diagnostic(
                         diag.UNKNOWN_ASSERTED_COLUMN,
-                        f"the {MARKER_NOUNS[kind]} on line {line} names {', '.join(unknown)}, which is not among this Select Expression's own output columns",
+                        f"the {noun} on line {line} names {', '.join(unknown)}, which is not among this Select Expression's own output columns",
                         origin,
                     )
                 )
@@ -55,7 +55,7 @@ class _Markers:
                 self._diagnostics.append(
                     Diagnostic(
                         diag.UNRESOLVED_ASSERTED_COLUMN,
-                        f"the {MARKER_NOUNS[kind]} on line {line} names {', '.join(unknown)}, which cannot be resolved: "
+                        f"the {noun} on line {line} names {', '.join(unknown)}, which cannot be resolved: "
                         "this Select Expression reads a relation whose columns are unknown (declare it with CREATE TABLE)",
                         origin,
                     )
@@ -63,47 +63,14 @@ class _Markers:
                 continue
             members = frozenset(by_name[column.lower()] for column in columns)
             dependent = frozenset(by_name[column.lower()] for column in marker.dependent)
-            match kind:
-                case "foreign-key" | "declared-foreign-key":
-                    self._marker_references.append(_MarkerReference(
-                        marker, kind, origin, tuple(by_name[column.lower()] for column in columns),
-                        self._marker_targets[id(marker)], len(self._assertions),
-                    ))
-                case "unique":
-                    self._assertions.append(ir.Assertion(origin=origin, property=UniqueSet(columns=members)))
-                case "key":
-                    self._assertions.append(ir.Assertion(origin=origin, property=NonNullUniqueSet(columns=members)))
-                case "not-null":
-                    self._assertions.append(ir.Assertion(origin=origin, property=NonNullColumns(columns=members)))
-                case "declared-unique":
-                    self._declarations.append(UniqueSet(columns=members))
-                case "declared-key":
-                    # Non-nullness is declared per column too, so it outlives
-                    # projections that drop part of a composite key.
-                    self._declarations.append(NonNullUniqueSet(columns=members))
-                    self._declarations.extend(NonNullColumn(column=column) for column in members)
-                case "declared-not-null":
-                    self._declarations.extend(NonNullColumn(column=column) for column in members)
-                case "not-null-elements":
-                    self._assertions.append(ir.Assertion(origin=origin, property=NonNullElements(columns=members)))
-                case "declared-not-null-elements":
-                    # One per column, so each column's elements are known on their own.
-                    self._declarations.extend(NonNullElements(columns=frozenset({column})) for column in members)
-                case "determines":
-                    property = FunctionalDependency(determinant=members, dependent=dependent)
-                    self._assertions.append(ir.Assertion(origin=origin, property=property))
-                case "declared-determines":
-                    self._declarations.append(FunctionalDependency(determinant=members, dependent=dependent))
-                case "enum" | "declared-enum":
-                    column, = members
-                    values = frozenset(marker.values)
-                    domain = EnumeratedDomain(column=column, values=values)
-                    if kind == "enum":
-                        self._assertions.append(ir.Assertion(origin=origin, property=domain))
-                    else:
-                        self._declarations.append(domain)
-                case _:
-                    assert_never(kind)
+            if marker.kind == "foreign-key":
+                self._marker_references.append(_MarkerReference(
+                    marker, origin, tuple(by_name[column.lower()] for column in columns), self._marker_targets[id(marker)], len(self._assertions),
+                ))
+            elif marker.declared:
+                self._declarations.extend(_declared(marker, members, dependent))
+            else:
+                self._assertions.append(ir.Assertion(origin=origin, property=_asserted(marker, members, dependent)))
 
     def _add_attachment_site(self: IrParser, node: exp.Join | exp.Case, label: str, relation: ir.Join | ir.SimpleCase) -> None:
         """The site before a JOIN or simple CASE."""
@@ -149,21 +116,18 @@ class _Markers:
             if referenced is None:
                 self._diagnostics.append(Diagnostic(
                     diag.UNKNOWN_REFERENCED_COLUMN,
-                    f"the {MARKER_NOUNS[marker.kind]} on line {marker.span.line} references "
+                    f"the {marker.noun} on line {marker.span.line} references "
                     f"{target.name}({quoted_all(marker.referenced_columns)}), but {target.name} has no column "
                     f"{quoted_all(_missing(target, marker.referenced_columns))}",
                     pending.origin,
                 ))
                 continue
-            match pending.kind:
-                case "foreign-key":
-                    placed.append((pending.position, ir.Assertion(
-                        origin=pending.origin, property=ForeignKey(columns=pending.columns, referenced_columns=referenced),
-                    )))
-                case "declared-foreign-key":
-                    self._declarations.append(ReferentialCoverage(columns=pending.columns, referenced_columns=referenced))
-                case _:
-                    assert_never(pending.kind)
+            if marker.declared:
+                self._declarations.append(ReferentialCoverage(columns=pending.columns, referenced_columns=referenced))
+            else:
+                placed.append((pending.position, ir.Assertion(
+                    origin=pending.origin, property=ForeignKey(columns=pending.columns, referenced_columns=referenced),
+                )))
         # Descending, so earlier positions stay valid; ties keep written order.
         for position, assertion in reversed(placed):
             self._assertions.insert(position, assertion)
@@ -219,10 +183,47 @@ class _Markers:
                 self._diagnostics.append(
                     Diagnostic(
                         diag.UNANALYZED_ASSERTION,
-                        f"the {MARKER_NOUNS[marker.kind]} on line {marker.span.line} is in a part of the program this analysis does not model",
+                        f"the {marker.noun} on line {marker.span.line} is in a part of the program this analysis does not model",
                         Origin.marked(select.sql(dialect=self.dialect), marker.span),
                     )
                 )
+
+
+def _asserted(marker: ColumnMarker, members: frozenset[ir.OutputColumn], dependent: frozenset[ir.OutputColumn]) -> Property:
+    """The Property an asserted column marker states."""
+    match marker.kind:
+        case "unique":
+            return UniqueSet(columns=members)
+        case "key":
+            return NonNullUniqueSet(columns=members)
+        case "not-null":
+            return NonNullColumns(columns=members)
+        case "not-null-elements":
+            return NonNullElements(columns=members)
+        case "determines":
+            return FunctionalDependency(determinant=members, dependent=dependent)
+        case "enum":
+            column, = members
+            return EnumeratedDomain(column=column, values=frozenset(marker.values))
+        case "foreign-key":
+            raise AssertionError("a Foreign Key marker waits for its referenced relation")
+        case _:
+            assert_never(marker.kind)
+
+
+def _declared(marker: ColumnMarker, members: frozenset[ir.OutputColumn], dependent: frozenset[ir.OutputColumn]) -> list[Property]:
+    """The Property Declarations a declared column marker states:
+    its Property, but non-nullness and non-null elements one per column, so
+    each outlives projections that drop part of a composite."""
+    match marker.kind:
+        case "key":
+            return [NonNullUniqueSet(columns=members), *(NonNullColumn(column=column) for column in members)]
+        case "not-null":
+            return [NonNullColumn(column=column) for column in members]
+        case "not-null-elements":
+            return [NonNullElements(columns=frozenset({column})) for column in members]
+        case _:
+            return [_asserted(marker, members, dependent)]
 
 
 def _marked(ast: ParsedProgram) -> tuple[list[exp.Join], list[exp.Case], list[exp.Query]]:

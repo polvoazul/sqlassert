@@ -52,7 +52,7 @@ from sqlassert.ir.convert import IrParser
 from sqlassert.properties import Property
 from sqlassert.provenance import Origin, Span
 from sqlassert.sql_parse import (
-    DECLARED_KINDS, ColumnMarker, ColumnMarkerKind, ParsedProgram, SqlParser, assertion_span, column_markers, exhaustive_span, join_origin,
+    ColumnMarker, ColumnMarkerKind, ParsedProgram, SqlParser, assertion_span, column_markers, exhaustive_span, join_origin,
     literal_value,
 )
 
@@ -171,7 +171,7 @@ def judge(sql: str, report: Report, *, dialect: str = "duckdb", max_examples: in
 
     try:
         database = _Database(parsed)
-        declarations = [_violation_query(select, marker, _checked(marker.kind)) for select, marker in _declared(parsed)]
+        declarations = [_violation_query(select, marker, _checked(marker)) for select, marker in _declared(parsed)]
         for query in declarations:
             database.connection.execute(query)
     except duckdb.Error as error:
@@ -243,11 +243,11 @@ def _check(parsed: ParsedProgram, property: Property, origin: Origin, dialect: s
         for statement in statements
         for select in statement.find_all(exp.Select, exp.SetOperation)
         for marker in column_markers(select)
-        if marker.kind == kind and {name.lower() for name in marker.columns} == columns
+        if marker.kind == kind and not marker.declared and {name.lower() for name in marker.columns} == columns
         and (values is None or frozenset(marker.values) == values)
         and Origin.marked(select.sql(dialect=dialect), marker.span) == origin
     )
-    return _violation_query(select, marker, _checked(marker.kind))
+    return _violation_query(select, marker, _checked(marker))
 
 
 def _declared(parsed: ParsedProgram) -> list[tuple[exp.Query, ColumnMarker]]:
@@ -258,36 +258,18 @@ def _declared(parsed: ParsedProgram) -> list[tuple[exp.Query, ColumnMarker]]:
         for statement in statements
         for select in statement.find_all(exp.Select, exp.SetOperation)
         for marker in column_markers(select)
-        if marker.kind in DECLARED_KINDS
+        if marker.declared
     ]
 
 
 # What a marker's rows must satisfy. A declared Foreign Key is Referential
 # Coverage only: its target's uniqueness is still proved, so instances need
 # not respect it.
-type _Check = Literal["unique", "key", "not-null", "not-null-elements", "determines", "enum", "foreign-key", "coverage"]
+type _Check = ColumnMarkerKind | Literal["coverage"]
 
 
-def _checked(kind: ColumnMarkerKind) -> _Check:
-    match kind:
-        case "unique" | "declared-unique":
-            return "unique"
-        case "key" | "declared-key":
-            return "key"
-        case "not-null" | "declared-not-null":
-            return "not-null"
-        case "not-null-elements" | "declared-not-null-elements":
-            return "not-null-elements"
-        case "determines" | "declared-determines":
-            return "determines"
-        case "enum" | "declared-enum":
-            return "enum"
-        case "foreign-key":
-            return "foreign-key"
-        case "declared-foreign-key":
-            return "coverage"
-        case _:
-            assert_never(kind)
+def _checked(marker: ColumnMarker) -> _Check:
+    return "coverage" if marker.kind == "foreign-key" and marker.declared else marker.kind
 
 
 def _violation_query(select: exp.Query, marker: ColumnMarker, kind: _Check) -> str:
@@ -547,7 +529,7 @@ class _Database:
                     referenced = tuple(row[0])
                 if len(names) != len(referenced):
                     raise duckdb.CatalogException("A Foreign Key must pair equally many referencing and referenced columns")
-                marker = ColumnMarker("declared-foreign-key", names, Span(0, 0, 0, 0), target.sql(dialect="duckdb"), referenced)
+                marker = ColumnMarker("foreign-key", names, Span(0, 0, 0, 0), True, target.sql(dialect="duckdb"), referenced)
                 checks.append(_violation_query(exp.select("*").from_(source.copy()), marker, "coverage"))
         return checks
 

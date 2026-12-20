@@ -92,11 +92,7 @@ class SqlassertToken(enum.Enum):
 
 
 type JoinMarkerKind = Literal["unique-join", "many-to-one-join", "one-to-many-join", "one-to-one-join", "exactly-one-join"]
-type ColumnMarkerKind = Literal[
-    "unique", "key", "not-null", "not-null-elements", "foreign-key", "determines", "enum",
-    "declared-unique", "declared-key", "declared-not-null", "declared-not-null-elements", "declared-foreign-key",
-    "declared-determines", "declared-enum",
-]
+type ColumnMarkerKind = Literal["unique", "key", "not-null", "not-null-elements", "foreign-key", "determines", "enum"]
 
 # The join markers, written immediately before a JOIN, and the kind each states.
 # The cardinality words read in FROM order: the left input is everything
@@ -128,33 +124,25 @@ _FIXED_MARKER_TOKENS = frozenset({SqlassertToken.SQLASSERT_JOIN_MARKER, Sqlasser
 # Where a resolved case marker's span is recorded on its `Case` node.
 _EXHAUSTIVE_AT = "sqlassert.exhaustive_at"
 
-# The open literals of a column marker, and the kind each one states --
+# The Property words of a column marker, and the kind each states --
 # "unique" is a nullable-tolerant Unique Set, "key" the stricter
 # Non-Null Unique Set, "not-null" non-nullness of every listed column,
 # "not-null-elements" that no listed column's value has a NULL element, and
 # "foreign-key" a Foreign Key from the listed columns, "determines" a Functional
 # Dependency from the columns before `->` to those after, "enum" an Enumerated
-# Domain of the one column before `IN`. A "declared-" kind states
-# the same Property as a trusted declaration.
-_COLUMN_MARKER_OPENS: dict[str, ColumnMarkerKind] = {
-    "/**ASSERT UNIQUE(": "unique",
-    "/**ASSERT NOT NULL UNIQUE(": "key",
-    # `KEY` is a convenience alias for `NOT NULL UNIQUE`: strictly a non-null
-    # superkey, since minimality is not proved, and a relation may carry several.
-    "/**ASSERT KEY(": "key",
-    "/**ASSERT NOT NULL(": "not-null",
-    "/**DECLARE UNIQUE(": "declared-unique",
-    "/**DECLARE NOT NULL UNIQUE(": "declared-key",
-    "/**DECLARE KEY(": "declared-key",
-    "/**DECLARE NOT NULL(": "declared-not-null",
-    "/**ASSERT NOT NULL ELEMENTS(": "not-null-elements",
-    "/**DECLARE NOT NULL ELEMENTS(": "declared-not-null-elements",
-    "/**ASSERT FOREIGN KEY(": "foreign-key",
-    "/**DECLARE FOREIGN KEY(": "declared-foreign-key",
-    "/**ASSERT DETERMINES(": "determines",
-    "/**DECLARE DETERMINES(": "declared-determines",
-    "/**ASSERT ENUM(": "enum",
-    "/**DECLARE ENUM(": "declared-enum",
+# Domain of the one column before `IN`. `KEY` is a convenience alias for
+# `NOT NULL UNIQUE`: strictly a non-null superkey, since minimality is not
+# proved, and a relation may carry several.
+_COLUMN_MARKER_WORDS: dict[str, ColumnMarkerKind] = {
+    "UNIQUE": "unique", "NOT NULL UNIQUE": "key", "KEY": "key", "NOT NULL": "not-null",
+    "NOT NULL ELEMENTS": "not-null-elements", "FOREIGN KEY": "foreign-key", "DETERMINES": "determines", "ENUM": "enum",
+}
+
+# The open literals of a column marker, `/**ASSERT words(` or `/**DECLARE
+# words(`, and the kind each states, and whether it is declared: a Property
+# Declaration, trusted, rather than an Assertion.
+_COLUMN_MARKER_OPENS: dict[str, tuple[ColumnMarkerKind, bool]] = {
+    f"/**{verb} {words}(": (kind, verb == "DECLARE") for verb in ("ASSERT", "DECLARE") for words, kind in _COLUMN_MARKER_WORDS.items()
 }
 
 # Every marker literal sqlassert understands, and the token each becomes: the
@@ -181,35 +169,17 @@ MARKERS = {
     "**/": SqlassertToken.SQLASSERT_MARKER_CLOSE,
 }
 
-# Column marker kinds that are Property Declarations rather than Assertions.
-DECLARED_KINDS: frozenset[ColumnMarkerKind] = frozenset(kind for kind in _COLUMN_MARKER_OPENS.values() if kind.startswith("declared-"))
-
-# Column marker kinds followed by `REFERENCES relation(col, ...)`.
-FOREIGN_KEY_KINDS: frozenset[ColumnMarkerKind] = frozenset({"foreign-key", "declared-foreign-key"})
-
-# Column marker kinds whose list is `determinant -> dependent`.
-DETERMINES_KINDS: frozenset[ColumnMarkerKind] = frozenset({"determines", "declared-determines"})
-
-# Column marker kinds whose list is `column IN (literal, ...)`.
-ENUM_KINDS: frozenset[ColumnMarkerKind] = frozenset({"enum", "declared-enum"})
-
-# How diagnostics name each column marker kind.
-MARKER_NOUNS: dict[ColumnMarkerKind, str] = {
-    "unique": "unique set assertion",
-    "key": "not null unique assertion",
-    "not-null": "not null assertion",
-    "declared-unique": "unique set declaration",
-    "declared-key": "not null unique declaration",
-    "declared-not-null": "not null declaration",
-    "not-null-elements": "not null elements assertion",
-    "declared-not-null-elements": "not null elements declaration",
-    "foreign-key": "foreign key assertion",
-    "declared-foreign-key": "foreign key declaration",
-    "determines": "functional dependency assertion",
-    "declared-determines": "functional dependency declaration",
-    "enum": "enum assertion",
-    "declared-enum": "enum declaration",
+# How diagnostics name each column marker kind, before "assertion" or "declaration".
+_MARKER_NOUNS: dict[ColumnMarkerKind, str] = {
+    "unique": "unique set", "key": "not null unique", "not-null": "not null", "not-null-elements": "not null elements",
+    "foreign-key": "foreign key", "determines": "functional dependency", "enum": "enum",
 }
+
+
+def _column_marker_noun(kind: ColumnMarkerKind, declared: bool) -> str:
+    """How diagnostics name a column marker of `kind`, declared or asserted."""
+    return f"{_MARKER_NOUNS[kind]} {'declaration' if declared else 'assertion'}"
+
 
 # Where resolved column markers are recorded on its Select node.
 _COLUMN_MARKERS_AT = "sqlassert.unique_set_asserted_at"
@@ -276,7 +246,9 @@ def literal_value(expression: Expr) -> LiteralValue | None:
 
 
 class ColumnMarker(NamedTuple):
-    """One column marker as written: `kind` is a value of `_COLUMN_MARKER_OPENS`.
+    """One column marker as written: `kind` and `declared` are a value of
+    `_COLUMN_MARKER_OPENS`; a declared marker is a Property Declaration, the
+    rest Assertions.
 
     A Foreign Key marker also names the referenced relation, as written, and
     its referenced columns, paired with `columns` by position. A Functional
@@ -288,10 +260,16 @@ class ColumnMarker(NamedTuple):
     kind: ColumnMarkerKind
     columns: tuple[str, ...]
     span: Span
+    declared: bool = False
     referenced_relation: str | None = None
     referenced_columns: tuple[str, ...] = ()
     dependent: tuple[str, ...] = ()
     values: tuple[LiteralValue, ...] = ()
+
+    @property
+    def noun(self) -> str:
+        """How diagnostics name this marker."""
+        return _column_marker_noun(self.kind, self.declared)
 
 
 class UnattachedMarker(ParseError):
@@ -540,25 +518,25 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
             found: list[ColumnMarker] = []
             while self._curr is not None and self._curr.token_type is SqlassertToken.SQLASSERT_COLUMN_MARKER_OPEN:
                 open_ = self._curr
-                kind = _COLUMN_MARKER_OPENS[open_.text]
+                kind, declared = _COLUMN_MARKER_OPENS[open_.text]
                 self._advance()
 
                 dependent: tuple[str, ...] = ()
                 values: tuple[LiteralValue, ...] = ()
-                if kind in DETERMINES_KINDS:
+                if kind == "determines":
                     names, dependent = self._parse_marker_dependency(open_)
-                elif kind in ENUM_KINDS:
+                elif kind == "enum":
                     names, values = self._parse_marker_domain(open_)
                 else:
                     names = self._parse_marker_columns(open_)
                 referenced_relation, referenced_columns = None, ()
-                if kind in FOREIGN_KEY_KINDS:
+                if kind == "foreign-key":
                     referenced_relation, referenced_columns = self._parse_marker_reference(open_, len(names))
                 if not self._match(SqlassertToken.SQLASSERT_MARKER_CLOSE):
                     raise self._marker_error(open_, "is not closed with **/")
 
                 whole = Span.of(self.sql, open_.start, self._prev.end + 1)
-                found.append(ColumnMarker(kind, names, whole, referenced_relation, referenced_columns, dependent, values))
+                found.append(ColumnMarker(kind, names, whole, declared, referenced_relation, referenced_columns, dependent, values))
             if self._curr is not None and self._curr.token_type is SqlassertToken.SQLASSERT_EXHAUSTIVE:
                 raise self._misplaced_case_marker(self._curr)
             return found
@@ -802,7 +780,7 @@ def _unrecognized_markers(sql: str, shapes: list[re.Match[str]]) -> list[Diagnos
     # full open-to-close form.
     recognized = ", ".join(
         sorted([*JOIN_MARKERS, _EXHAUSTIVE_MARKER])
-        + sorted(_marker_shape(open_, kind) for open_, kind in _COLUMN_MARKER_OPENS.items())
+        + sorted(_marker_shape(open_, kind) for open_, (kind, _) in _COLUMN_MARKER_OPENS.items())
     )
     return [
         Diagnostic(
@@ -819,8 +797,8 @@ def _unrecognized_markers(sql: str, shapes: list[re.Match[str]]) -> list[Diagnos
 
 def _marker_shape(open_: str, kind: ColumnMarkerKind) -> str:
     """The whole user-facing shape of a column marker opening with `open_`."""
-    reference = " REFERENCES relation(...)" if kind in FOREIGN_KEY_KINDS else ""
-    columns = "... -> ..." if kind in DETERMINES_KINDS else "column IN ('value', ...)" if kind in ENUM_KINDS else "..."
+    reference = " REFERENCES relation(...)" if kind == "foreign-key" else ""
+    columns = "... -> ..." if kind == "determines" else "column IN ('value', ...)" if kind == "enum" else "..."
     return f"{open_}{columns}){reference}**/"
 
 
@@ -908,7 +886,7 @@ def _marker_noun(marker: Token) -> str:
         return f"{JOIN_MARKER_NOUNS[JOIN_MARKERS[marker.text]]} marker"
     if marker.token_type is SqlassertToken.SQLASSERT_EXHAUSTIVE:
         return "exhaustive assertion"
-    return MARKER_NOUNS[_COLUMN_MARKER_OPENS[marker.text]]
+    return _column_marker_noun(*_COLUMN_MARKER_OPENS[marker.text])
 
 
 def _hoist_from_first_joins(query: Expr | None) -> None:
@@ -953,8 +931,7 @@ def written_at(node: Expr) -> Span | None:
 
 def column_markers(query: exp.Query) -> tuple[ColumnMarker, ...]:
     """Every column marker written on `query` -- a Select, or a set operation
-    when written after its last token. Those whose kind is in
-    `DECLARED_KINDS` are Property Declarations, the rest Assertions."""
+    when written after its last token."""
     return tuple(query.meta.get(_COLUMN_MARKERS_AT, ()))
 
 
