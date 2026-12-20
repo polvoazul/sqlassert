@@ -13,7 +13,7 @@ from __future__ import annotations
 from sqlassert import ir
 from sqlassert import properties as props
 from sqlassert.reporting import Step
-from sqlassert.rules.causes.unique import _Place, brief, join_cause, side_place, walk_unique
+from sqlassert.rules.causes.unique import _Place, brief, join_cause, side_place, table_function, walk_unique
 from sqlassert.rules.join_cardinality import Side, _bound_columns, many_to_one_join, one_to_many_join
 from sqlassert.rules.uniqueness import _closure
 
@@ -47,7 +47,7 @@ def at_most_one(join: ir.Join, directions: tuple[Side, ...]) -> tuple[Step, ...]
             continue
         side = join.right if matched == "right" else join.left
         if join.lateral and matched == "right":
-            steps.append(Step(f"{brief(join.origin.detail)} repeats each row of its left input once per row it returns", False, join.origin, "sql", "table-function"))
+            steps.append(table_function(join))
             continue
         bound = _bound_columns(join, matched).value
         closure = _closure(side, frozenset(bound.columns), frozenset(bound.definite))
