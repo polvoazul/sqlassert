@@ -1047,6 +1047,13 @@ class Program:
             visit(self.root)
         return tuple(nodes)
 
+    @cached_property
+    def node_order(self) -> dict[Node, int]:
+        """Each reachable node's position in `nodes()`: a set of nodes
+        iterates in the order of their addresses, which changes from run to
+        run, so whatever is shown from one is sorted by this first."""
+        return {node: position for position, node in enumerate(self.nodes())}
+
     def relations(self) -> tuple[RelationExpr, ...]:
         """Every relation reachable from the program, each once."""
         return self._relations
