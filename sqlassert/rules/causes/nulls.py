@@ -17,16 +17,14 @@ from sqlassert import ir
 from sqlassert.diagnostics import quoted
 from sqlassert.python_engine import Result, current_arena
 from sqlassert.reporting import Step
-from sqlassert.rules.causes.unique import _Place, alias_place, asserted_place, brief, deduped
+from sqlassert.rules.causes.unique import _Place, alias_place, asserted_relation, brief, deduped
 from sqlassert.rules.nullability import _column_elements, _null_sources, non_null_column
 
 
 def explain_non_null(columns: frozenset[ir.OutputColumn]) -> Step | None:
-    program = current_arena().program
-    relation = program.relation_of(columns)
-    if relation is None:
+    if (asserted := asserted_relation(columns)) is None:
         return None
-    place = asserted_place(relation)
+    relation, place = asserted
     steps = null_causes(columns, place)
     ordered = [column for column in relation.output_columns if column in columns and not non_null_column(column).value]
     top = Step(f"{place.subject}: {', '.join(quoted(column.name) for column in ordered)} may be NULL", False, None, steps=steps)
@@ -34,11 +32,9 @@ def explain_non_null(columns: frozenset[ir.OutputColumn]) -> Step | None:
 
 
 def explain_elements(columns: frozenset[ir.OutputColumn]) -> Step | None:
-    program = current_arena().program
-    relation = program.relation_of(columns)
-    if relation is None:
+    if (asserted := asserted_relation(columns)) is None:
         return None
-    place = asserted_place(relation)
+    relation, place = asserted
     steps: list[Step] = []
     for column in relation.output_columns:
         if column in columns and not (elements := _column_elements(column)).value:

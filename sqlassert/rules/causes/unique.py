@@ -79,11 +79,9 @@ def explain_unique_set(columns: frozenset[ir.OutputColumn], non_null: bool) -> S
     `non_null`): a Step for the asserted relation over the relations the
     explanation follows. None when no Cause is found, so the caller falls back
     to the proof itself. Runs inside an analysis session."""
-    program = current_arena().program
-    relation = program.relation_of(columns)
-    if relation is None:
+    if (asserted := asserted_relation(columns)) is None:
         return None
-    place = asserted_place(relation)
+    relation, place = asserted
     closure = _closure(relation, frozenset(columns), frozenset(columns))
     unique = RowIdentity(relation) in closure.value.columns
     steps = () if unique else walk_unique(closure, place)
@@ -97,11 +95,9 @@ def explain_dependency(determinant: frozenset[ir.OutputColumn], dependent: froze
     """Why `determinant` is not proved to determine `dependent`: for each
     dependent column the closure misses, the walk down to where its value is
     no longer fixed by the determinant's."""
-    program = current_arena().program
-    relation = program.relation_of(determinant | dependent)
-    if relation is None:
+    if (asserted := asserted_relation(determinant | dependent)) is None:
         return None
-    place = asserted_place(relation)
+    relation, place = asserted
     closure = _closure(relation, frozenset(determinant), frozenset(determinant))
     missed = [column for column in relation.output_columns if column in dependent and column not in closure.value.columns]
     steps = tuple(step for column in missed for step in walk_dependent(closure, column, place))
@@ -177,6 +173,13 @@ def _upstream(target: ir.OutputColumn, source: ir.RelationExpr) -> tuple[ir.Outp
     """The columns of `source` that `target`'s value is computed from."""
     read = ir.determinants(target.scalar_expr) or ()
     return tuple(column for column in read if column in source.output_columns)
+
+
+def asserted_relation(columns: frozenset[ir.OutputColumn]) -> tuple[ir.RelationExpr, _Place] | None:
+    """The relation a marker on `columns` asserts about, and its place; None
+    when they belong to no one relation."""
+    relation = current_arena().program.relation_of(columns)
+    return None if relation is None else (relation, asserted_place(relation))
 
 
 def asserted_place(relation: ir.RelationExpr) -> _Place:

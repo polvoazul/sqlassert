@@ -16,20 +16,18 @@ from collections.abc import Iterator
 from sqlassert import ir
 from sqlassert import properties as props
 from sqlassert.diagnostics import quoted
-from sqlassert.python_engine import Result, current_arena
+from sqlassert.python_engine import Result
 from sqlassert.reporting import Step
 from sqlassert.rules.causes.nulls import read_place
-from sqlassert.rules.causes.unique import _Place, asserted_place, brief, deduped, explain_unique_set, names
+from sqlassert.rules.causes.unique import _Place, asserted_relation, brief, deduped, explain_unique_set, names
 from sqlassert.rules.foreign_key import _describe, referential_coverage
 from sqlassert.rules.uniqueness import unique_set
 
 
 def explain_coverage(property: props.ReferentialCoverage) -> Step | None:
-    program = current_arena().program
-    relation = program.relation_of(frozenset(property.columns))
-    if relation is None:
+    if (asserted := asserted_relation(frozenset(property.columns))) is None:
         return None
-    place = asserted_place(relation)
+    _, place = asserted
     steps = list(coverage_causes(referential_coverage(property.columns, property.referenced_columns), property.columns, place))
     if isinstance(property, props.ForeignKey) and not unique_set(frozenset(property.referenced_columns)).value:
         referenced = explain_unique_set(frozenset(property.referenced_columns), non_null=False)
