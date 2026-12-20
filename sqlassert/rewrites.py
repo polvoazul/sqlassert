@@ -63,7 +63,7 @@ from sqlassert.rules.nullability import (
     Padding, _null_rejected, _null_sources, _on_rejected, _on_rejected_paddings, _rejected_paddings,
 )
 from sqlassert.rules.uniqueness import _closure, _reaches_row_identity
-from sqlassert.sql_parse import ParsedProgram, grouping, marker_position, span, written_sql
+from sqlassert.sql_parse import ParsedProgram, grouping, marker_position, span, written_at, written_sql
 
 
 class SuggestType(Enum):
@@ -1328,17 +1328,20 @@ def _pure_expression(expression: ir.ScalarExpr, program: ir.Program) -> bool:
 def _implied_where(
     arena: Arena, site: AttachmentSite, relation: ir.RelationExpr, program: ir.Program, node: exp.Select, source: Source, dialect: str,
 ) -> list[Rewrite]:
-    """The WHERE of the Select whose relation is `relation`."""
+    """The WHERE of the Select whose relation is `relation`: the Filter
+    written where the WHERE is, under any of its HAVING, QUALIFY or DISTINCT
+    ON, whose Filters it passes."""
+    where = node.args.get("where")
+    if where is None:
+        return []
+    at = written_at(where)
     while True:
         match relation:
-            case ir.Project(input=input_) | ir.Aggregate(input=input_) | ir.Distinct(input=input_) | ir.QualifyByPartition(input=input_) | ir.Join(kind="semi" | "anti", left=input_):
-                relation = input_
-            case ir.Filter():
-                where = node.args.get("where")
-                if where is None:
-                    return []
+            case ir.Filter() if at is not None and relation.origin.span == at:
                 clause = source.tokens_of(span(where))
                 return _implied_conjuncts(arena, site, relation, program, "WHERE", _where_conjuncts(where, source), clause, source, dialect)
+            case ir.Project(input=input_) | ir.Aggregate(input=input_) | ir.Distinct(input=input_) | ir.QualifyByPartition(input=input_) | ir.Join(kind="semi" | "anti", left=input_) | ir.Filter(input=input_):
+                relation = input_
             case _:
                 return []
 
