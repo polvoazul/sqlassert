@@ -17,8 +17,11 @@ What it reports, and what it leaves out:
 - Primary keys, unique constraints, unique indexes and foreign keys are
   reported as declared, and trusted whether or not the database enforces
   them (ADR 0012).
-- A unique index with a `WHERE` or an expression key part is never a key.
-  One over the same columns as another key is reported once.
+- A unique index with a `WHERE` is never a key. One with an expression key
+  part is reported as its key parts' SQL text (`ExpressionKey`): the
+  hydration declares it as the same `CREATE UNIQUE INDEX`, so it means what
+  that index written in SQL means. One over the same columns as another key
+  is reported once.
 - CHECK constraints are reported as the text of their condition; the hydration declares them with the table,
   so they mean what the same CHECK written in SQL means.
 """
@@ -70,6 +73,15 @@ class Key:
     table: str
     columns: tuple[str, ...]
     primary: bool = False
+
+
+@dataclass(frozen=True)
+class ExpressionKey:
+    """A unique index with an expression key part: each key part as SQL text
+    in the dialect, a plain column's as its quoted name."""
+
+    table: str
+    parts: tuple[str, ...]
 
 
 type _Key = tuple[str, str, str]
@@ -129,8 +141,9 @@ class InformationSchemaKnowledgeFetcher(DatabaseKnowledgeFetcher):
             for table, column, nullable, data_type in self._rows(sql, (schema, *tables))
         ]
 
-    def keys(self, catalog: str, schema: str, tables: Sequence[str]) -> list[Key]:
-        """Primary keys, unique constraints and unique indexes over plain columns."""
+    def keys(self, catalog: str, schema: str, tables: Sequence[str]) -> Sequence[Key | ExpressionKey]:
+        """Primary keys, unique constraints and unique indexes, over plain
+        columns or (`ExpressionKey`) with an expression key part."""
         where = self.information_schema(catalog, schema)
         sql = f"""
 SELECT c.TABLE_NAME, c.CONSTRAINT_NAME, c.CONSTRAINT_TYPE, k.COLUMN_NAME
@@ -204,7 +217,7 @@ ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION
             if relation.kind is DatabaseRelationKind.TABLE:
                 tables.setdefault((relation.catalog, relation.schema), set()).add(relation.name)
         columns: dict[_Key, list[DatabaseColumn]] = {}
-        keys: dict[_Key, list[Key]] = {}
+        keys: dict[_Key, list[Key | ExpressionKey]] = {}
         foreign_keys: dict[_Key, list[DatabaseForeignKey]] = {}
         checks: dict[_Key, list[str]] = {}
         for (table_catalog, schema), group in tables.items():
@@ -229,7 +242,7 @@ ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION
                 own = tuple(replace(column, nullable=True) for column in own)
                 metadata[name] = DatabaseRelationMetadata(*path_key, DatabaseRelationKind.TABLE, own)
                 continue
-            table_keys = keys.get(path_key, [])
+            table_keys = [key for key in keys.get(path_key, ()) if isinstance(key, Key)]
             primary_key = next((key.columns for key in table_keys if key.primary), ())
             metadata[name] = DatabaseRelationMetadata(
                 *path_key, DatabaseRelationKind.TABLE, own,
@@ -237,6 +250,7 @@ ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION
                 unique_sets=_distinct_sets(primary_key, [key.columns for key in table_keys if not key.primary]),
                 foreign_keys=tuple(foreign_keys.get(path_key, ())),
                 checks=tuple(checks.get(path_key, ())),
+                expression_keys=tuple(dict.fromkeys(key.parts for key in keys.get(path_key, ()) if isinstance(key, ExpressionKey))),
             )
         return metadata
 

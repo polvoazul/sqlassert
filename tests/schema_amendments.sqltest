@@ -132,6 +132,31 @@ CREATE UNIQUE INDEX users_email ON users (email) WHERE org > 0;
 SELECT email FROM users /**ASSERT UNIQUE(email)**/  --~ UNKNOWN
 --~! unsupported-create-statement
 
+-- case: a_unique_index_not_over_plain_columns_is_diagnosed_and_states_nothing__partial_expression
+CREATE UNIQUE INDEX users_email ON users (lower(email)) WHERE org > 0;
+SELECT email FROM users /**ASSERT UNIQUE(email)**/  --~ UNKNOWN
+--~! unsupported-create-statement
+
+-- A key part that is not a function of its columns: equal rows may differ.
+-- case: a_unique_expression_index_that_is_not_deterministic_states_nothing__random
+CREATE UNIQUE INDEX users_key ON users ((id + random()));
+SELECT id FROM users /**ASSERT UNIQUE(id)**/  --~ UNKNOWN
+--~! unsupported-create-statement "is not a function of the table's columns"
+
+-- MySQL's functional key parts, inline or added, read as the same index.
+-- case: a_unique_expression_index_makes_its_columns_unique__mysql_inline_functional_key
+-- dialect: mysql
+CREATE TABLE codes (id INT, ref INT, UNIQUE KEY ref_key (id, (coalesce(ref, 0))));
+SELECT id, ref FROM codes
+/**ASSERT UNIQUE(id, ref)**/  --~ PROVED
+/**ASSERT UNIQUE(id)**/  --~ UNKNOWN
+
+-- case: a_unique_expression_index_makes_its_columns_unique__mysql_added_functional_key
+-- dialect: mysql
+CREATE TABLE codes (id INT, ref INT);
+ALTER TABLE codes ADD UNIQUE KEY ref_key ((coalesce(ref, 0)));
+SELECT ref FROM codes /**ASSERT UNIQUE(ref)**/  --~ PROVED
+
 -- case: any_other_alter_table_is_diagnosed_and_states_nothing__add_column
 ALTER TABLE users ADD COLUMN extra INTEGER;
 SELECT email FROM users /**ASSERT UNIQUE(email)**/  --~ UNKNOWN

@@ -240,16 +240,16 @@ the hooks whose standard view is missing or incomplete there:
 
 - DuckDB: `duckdb_*()` catalog functions. Unique indexes come from
   `duckdb_indexes()`, which lists only those `CREATE INDEX` made (not the
-  ones backing a key); one with an expression key part is skipped (its
-  stored `CREATE INDEX` is parsed to tell). DuckDB has no partial indexes.
+  ones backing a key); its stored `CREATE INDEX` is parsed for its key
+  parts, columns or expressions. DuckDB has no partial indexes.
   CHECKs come from `duckdb_constraints()`'s `expression`; DuckDB checks
   every one, and cannot add one by `ALTER TABLE`.
 - Postgres: every hook reads `pg_catalog`, since `information_schema` shows a
   constraint only to a role with a privilege on its table other than SELECT,
   and a view's text only to its owner. It reads every declared constraint
   (CHECKs included, column- and table-level alike, from `pg_get_expr`),
-  unique indexes over plain key columns (not `INCLUDE` ones, no `WHERE`, no
-  expression), and no foreign key onto a table with row-level security (it
+  unique indexes over their key columns or expressions (not `INCLUDE` ones,
+  no `WHERE`; each key part's text from `pg_get_indexdef`), and no foreign key onto a table with row-level security (it
   may hide the referenced row). A table others inherit from returns their
   rows, which its keys, NOT NULLs and CHECKs need not cover, so it is
   columns only. A column under a nondeterministic
@@ -260,7 +260,8 @@ the hooks whose standard view is missing or incomplete there:
   written or folded to lower case, and none when relations spelled both ways
   are on its search path (`t` and `"T"`: whether it was quoted decides).
 - MySQL: `COLUMN_TYPE` (an ENUM's members), unique indexes from `STATISTICS`
-  with no functional key part, foreign keys from `KEY_COLUMN_USAGE`'s
+  (a functional key part's text from `EXPRESSION`, escaped as `CHECK_CLAUSE`
+  is), foreign keys from `KEY_COLUMN_USAGE`'s
   `REFERENCED_*` columns, CHECKs from `CHECK_CONSTRAINTS`, NOT ENFORCED
   ones too (its `CHECK_CLAUSE` escapes each quote and backslash once more, which is
   undone).
@@ -300,6 +301,13 @@ compared as TEXT (`(col)::text`), and MySQL's charset introducers
 BigQuery, Databricks and Trino have no unique indexes either. A unique
 index is a Unique Set exactly as `CREATE UNIQUE INDEX` in the SQL is, a lax
 key like UNIQUE (NULLs repeat); one over the same columns as another key is read once.
+One with an expression key part is read as its key parts' text, and the
+hydration declares it as the same `CREATE UNIQUE INDEX` on its table, so it
+states the Unique Set the same index written in SQL states: the columns its
+parts read, when every part is a pure, total function of identity-compared
+columns. One that states none is skipped silently, as a partial one is, and
+its parts warn nothing (no SQL wrote them). A Postgres `NULLS NOT DISTINCT`
+index is read as a plain unique one, a weaker fact.
 
 Collation is the dialect's default, the only one sqlassert supports:
 per-table and per-column collations are not read, except that a column

@@ -5,14 +5,17 @@ without a connection to find the external Named Relations it reaches, asks
 its database-specific hooks for their catalog metadata and view definitions,
 and relinks the Program with that metadata turned into ordinary declarations:
 a fetched table becomes a `CREATE TABLE` of its columns and its CHECK
-constraints, a fetched view the `CREATE VIEW` the
+constraints, and a `CREATE UNIQUE INDEX` for each unique index with an
+expression key part, a fetched view the `CREATE VIEW` the
 database stored. Each relink reveals the Relations the new
 view bodies read, so view expansion recurses until nothing new is reached; a
 cycle among views is left to the linker, which reports it.
 
 A CHECK is declared as written, so the parser reads it as one in the SQL:
 the same Enumerated Domains and the
-same `ignored-check-constraint` warning for one it does not read. Other
+same `ignored-check-constraint` warning for one it does not read. So is an
+expression index: the same Unique Set, but no diagnostic for one that states
+none, as for a catalog's partial unique index. Other
 catalog constraints never pass through those declarations. `bind` turns them
 into Properties over the final IR's own Output Columns, so the engine sees
 Properties only, never a name, a catalog row, or a connection: Knowledge,
@@ -85,7 +88,10 @@ class DatabaseRelationMetadata:
     Columns, keys, unique sets, foreign keys and checks describe base tables
     only; a view's are derived from its definition instead. `checks` are the
     conditions of the CHECK constraints the database enforces, each as SQL
-    text in the fetcher's `type_dialect`.
+    text in the fetcher's `type_dialect`. `expression_keys` are the unique
+    indexes with an expression key part, without `WHERE`: each one's key
+    parts as SQL text in the fetcher's `type_dialect`, a plain column's as
+    its quoted name.
     """
 
     catalog: str
@@ -97,6 +103,7 @@ class DatabaseRelationMetadata:
     unique_sets: tuple[tuple[str, ...], ...] = ()
     foreign_keys: tuple[DatabaseForeignKey, ...] = ()
     checks: tuple[str, ...] = ()
+    expression_keys: tuple[tuple[str, ...], ...] = ()
 
     @property
     def identity(self) -> str:
@@ -290,13 +297,16 @@ class _Hydration:
         self.resolved: dict[str, DatabaseRelationMetadata | None] = {}
         self.views: dict[str, exp.Create | None] = {}
         self.declarations: dict[str, exp.Create] = {}
+        # Each catalog table's unique indexes with an expression key part, by declared name.
+        self.indexes: dict[str, list[exp.Create]] = {}
         self.tables: dict[str, DatabaseRelationMetadata] = {}
         self.unavailable: set[str] = set()
         self.diagnostics: list[Diagnostic] = []
 
     def run(self) -> DatabaseHydration:
         while True:
-            program = ParsedProgram((*self.declarations.values(), *self.ast.create_statements), self.ast.root_select)
+            indexes = (index for listed in self.indexes.values() for index in listed)
+            program = ParsedProgram((*self.declarations.values(), *indexes, *self.ast.create_statements), self.ast.root_select)
             conversion = IrParser(
                 self.dialect, self.required_relations,
                 catalog_primary_keys={key: table.primary_key for key, table in self.tables.items() if table.primary_key},
@@ -374,6 +384,7 @@ class _Hydration:
         self.declarations[key] = declaration
         if metadata is not None and metadata.kind is DatabaseRelationKind.TABLE:
             self.tables[key] = metadata
+            self.indexes[key] = [index for parts in metadata.expression_keys if (index := self._index(name, parts, metadata)) is not None]
 
     def _declaration(self, name: str, metadata: DatabaseRelationMetadata) -> exp.Create | None:
         problem = _incompleteness(metadata)
@@ -426,6 +437,24 @@ class _Hydration:
         check = exp.CheckColumnConstraint(this=parsed)
         check.meta[ORIGIN_META] = _origin(metadata)
         return check
+
+    def _index(self, name: str, parts: tuple[str, ...], metadata: DatabaseRelationMetadata) -> exp.Create | None:
+        """A catalog unique index with an expression key part as the `CREATE
+        UNIQUE INDEX` on the declaration, so the parser reads it as one
+        written in SQL; its origin, the catalog table, marks it as the
+        catalog's. None when a part does not parse: the key is lost."""
+        try:
+            columns = [exp.Ordered(this=sqlglot.parse_one(part, read=self.fetcher.type_dialect).unnest()) for part in parts]
+        except SqlglotError:
+            return None
+        index = exp.Create(
+            kind="INDEX", unique=True, this=exp.Index(table=_table(name), params=exp.IndexParameters(columns=columns)),
+        )
+        # Positions in catalog text are not the SQL's.
+        for node in index.walk():
+            node.meta.clear()
+        index.meta[ORIGIN_META] = _origin(metadata)
+        return index
 
     def _view(self, metadata: DatabaseRelationMetadata) -> exp.Create | None:
         """The view's definition with every Relation it reads named by canonical identity, memoized."""

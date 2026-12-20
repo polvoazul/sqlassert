@@ -234,6 +234,7 @@ class _Schema:
         keys: list[tuple[tuple[str, ...], Expr, bool]] = []
         checks: list[exp.CheckColumnConstraint] = []
         types: dict[str, exp.DataType] = {}
+        expression_keys = list(symbol.expression_keys)
         for definition in statement.this.find_all(exp.ColumnDef):
             if isinstance(kind := definition.args.get("kind"), exp.DataType):
                 types[definition.name.lower()] = kind
@@ -256,6 +257,9 @@ class _Schema:
             if isinstance(constraint, exp.CheckColumnConstraint):
                 checks.append(constraint)
                 continue
+            if (parts := _expression_parts(constraint)) is not None:
+                expression_keys.append((parts, statement))
+                continue
             constrained = _table_level_unique_columns(constraint)
             if constrained is not None:
                 keys.append((constrained, constraint, isinstance(constraint, exp.PrimaryKey)))
@@ -267,7 +271,7 @@ class _Schema:
             self._knowledge.append(UniqueSet(columns=frozenset(members)))
             if primary and self.semantics.primary_key_not_null:
                 self._knowledge.extend(NonNullColumn(column=member) for member in members if member.name.lower() not in non_null)
-        for parts, index in symbol.expression_keys:
+        for parts, index in expression_keys:
             members = self._expression_key(relation, parts, index)
             if members is None:
                 continue
@@ -296,7 +300,9 @@ class _Schema:
         self: IrParser, relation: ir.NamedRelation, parts: list[Expr], index: exp.Create
     ) -> tuple[ir.OutputColumn, ...] | None:
         """The columns a unique index over `parts` makes a Unique Set, or None
-        (diagnosed) when it makes none.
+        (diagnosed) when it makes none. A catalog's index (`discovery/fetcher.py`,
+        `ORIGIN_META`) that makes none is skipped silently, as its partial ones
+        are, and its parts warn nothing: no SQL wrote them.
 
         Two rows equal and non-null on the columns the parts read would give
         equal index keys, which the index forbids, when every part is a pure
@@ -306,9 +312,13 @@ class _Schema:
         exempts the row: `nullif(email, '')` lets every '' through). No
         injectivity is needed: `lower(email)` unique makes `email` unique."""
         bindings = tuple(_Binding(relation.name.lower(), column.name.lower(), column) for column in relation.output_columns)
+        catalog = ORIGIN_META in index.meta
         found: dict[ir.OutputColumn, None] = {}
         for part in parts:
+            warned = len(self._warnings)
             lowered = self._lower_expression(part, bindings, schema_complete=relation.is_schema_complete)
+            if catalog:
+                del self._warnings[warned:]
             inputs = ir.determinants(lowered)
             text = part.sql(dialect=self.dialect)
             if inputs is None:
@@ -320,7 +330,8 @@ class _Schema:
             else:
                 found.update(dict.fromkeys(inputs))
                 continue
-            self._unsupported_create(index, f"a unique index whose key states no Unique Set ({problem})")
+            if not catalog:
+                self._unsupported_create(index, f"a unique index whose key states no Unique Set ({problem})")
             return None
         return tuple(found)
 
@@ -340,6 +351,17 @@ def _table_level_unique_columns(constraint: Expr) -> tuple[str, ...] | None:
     if isinstance(constraint, exp.UniqueColumnConstraint) and isinstance(constraint.this, exp.Schema):
         return tuple(identifier.name for identifier in constraint.this.expressions)
     return None
+
+
+def _expression_parts(constraint: Expr) -> list[Expr] | None:
+    """A table-level UNIQUE's key parts when one is an expression (MySQL's
+    functional key parts, `UNIQUE KEY k ((lower(email)))`), else None."""
+    if not isinstance(constraint, exp.UniqueColumnConstraint) or not isinstance(constraint.this, exp.Schema):
+        return None
+    parts = constraint.this.expressions
+    if all(isinstance(part, exp.Identifier) or isinstance(part, exp.Column) and not part.table for part in parts):
+        return None
+    return [part.unnest() for part in parts]
 
 
 def _table_constraints(symbol: _Symbol) -> list[Expr]:

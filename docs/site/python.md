@@ -67,9 +67,12 @@ report = analyze_database(sql, DuckDBKnowledgeFetcher(duckdb.connect("warehouse.
 ```
 
 The fetcher reads catalog metadata only (columns, nullability, primary keys,
-unique constraints, unique indexes over plain columns, foreign keys, CHECK
+unique constraints, unique indexes, foreign keys, CHECK
 constraints, view definitions), never table rows. A catalog CHECK
-means what the same CHECK in a `CREATE TABLE` means. A
+means what the same CHECK in a `CREATE TABLE` means, and a catalog unique
+index over expressions (`lower(email)`) what the same `CREATE UNIQUE INDEX`
+means: its columns are unique when every expression is a pure function of
+them that is never NULL on non-null columns. A
 catalog foreign key is used when the SQL reaches both of its tables. `CREATE` statements in
 the SQL take precedence over catalog objects of the same name; a catalog foreign
 key onto such a table binds to the SQL's declaration, and warns

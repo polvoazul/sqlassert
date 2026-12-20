@@ -16,8 +16,8 @@ from sqlassert.discovery.mysql import MySQLKnowledgeFetcher
 #     tier VARCHAR(5) CHECK (tier IN ('gold', 'it''s')), CHECK (id > 0),
 #     UNIQUE KEY lower_email ((lower(email))), UNIQUE KEY lower_code (code, (lower(email))));
 # CREATE UNIQUE INDEX email_again ON customers (email);
-# CREATE TABLE orders (id INT PRIMARY KEY, customer_id INT NOT NULL,
-#     FOREIGN KEY (customer_id) REFERENCES customers (id));
+# CREATE TABLE orders (id INT PRIMARY KEY, customer_id INT NOT NULL, ref INT,
+#     FOREIGN KEY (customer_id) REFERENCES customers (id), UNIQUE KEY ref_key ((coalesce(ref, 0))));
 # CREATE VIEW paid AS SELECT id, email FROM customers WHERE status = 'paid';
 ANSWERS: dict[str, list[tuple[Any, ...]]] = {
     "SELECT 'def', DATABASE()": [("def", "shop")],
@@ -32,15 +32,17 @@ ANSWERS: dict[str, list[tuple[Any, ...]]] = {
         ("customers", "tier", "YES", "varchar(5)"),
         ("orders", "id", "NO", "int"),
         ("orders", "customer_id", "NO", "int"),
+        ("orders", "ref", "YES", "int"),
     ],
     "SELECT TABLE_NAME, INDEX_NAME": [
-        ("customers", "PRIMARY", "id"),
-        ("customers", "email", "email"),
-        ("customers", "email_again", "email"),
-        ("customers", "lower_email", None),
-        ("customers", "lower_code", "code"),
-        ("customers", "lower_code", None),
-        ("orders", "PRIMARY", "id"),
+        ("customers", "PRIMARY", "id", None),
+        ("customers", "email", "email", None),
+        ("customers", "email_again", "email", None),
+        ("customers", "lower_email", None, "lower(`email`)"),
+        ("customers", "lower_code", "code", None),
+        ("customers", "lower_code", None, "lower(`email`)"),
+        ("orders", "PRIMARY", "id", None),
+        ("orders", "ref_key", None, "coalesce(`ref`,0)"),
     ],
     "SELECT TABLE_NAME, CONSTRAINT_NAME": [
         ("orders", "orders_ibfk_1", "customer_id", "def", "shop", "customers", "id"),
@@ -86,9 +88,10 @@ def test_tables_have_columns_and_keys_over_plain_columns():
 
     customers, orders = found["customers"], found["shop.orders"]
     assert customers.identity == "def.shop.customers" and customers.kind is DatabaseRelationKind.TABLE
-    # Neither index with a functional key part is a key, nor its plain columns
-    # alone; the unique index repeating UNIQUE (email) is read once.
+    # Neither index with a functional key part is a key over columns, nor its
+    # plain columns alone; the unique index repeating UNIQUE (email) is read once.
     assert customers.primary_key == ("id",) and customers.unique_sets == (("email",),)
+    assert customers.expression_keys == (("lower(`email`)",), ("`code`", "lower(`email`)"))
     # Columns have the dialect's default collation: per-column ones are not read.
     assert [(column.name, column.nullable, column.data_type) for column in customers.columns] == [
         ("id", False, "int"), ("email", False, "varchar(50)"), ("status", False, "enum('new','paid')"),
@@ -148,3 +151,14 @@ def test_checks_are_read_unescaped_and_prove_as_in_the_sql():
         Outcome.PROVED, Outcome.UNKNOWN,
     ]
     assert [warning.code for warning in report.warnings] == ["ignored-check-constraint"]  # CHECK (id > 0)
+
+
+def test_a_functional_unique_index_proves_as_in_the_sql():
+    sql = "SELECT ref FROM orders /**ASSERT UNIQUE(ref)**/"
+    declared = analyze("CREATE TABLE orders (id INT PRIMARY KEY, ref INT, UNIQUE KEY ref_key ((coalesce(ref, 0))));" + sql, dialect="mysql")
+    report = analyze_database(sql, MySQLKnowledgeFetcher(_Connection()), dialect="mysql")
+
+    assert [assertion.outcome for assertion in report.assertions] == [assertion.outcome for assertion in declared.assertions] == [Outcome.PROVED]
+    # lower(email) states nothing: email compares under a case-insensitive collation.
+    email = "SELECT email FROM customers /**ASSERT UNIQUE(email)**/"
+    assert [a.outcome for a in analyze_database(email, MySQLKnowledgeFetcher(_Connection()), dialect="mysql").assertions] == [Outcome.PROVED]
