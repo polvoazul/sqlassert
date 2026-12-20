@@ -683,9 +683,9 @@ class Builder:
         self._statements = {node: [self._bind(statement, named) for statement in found] for node, found in self._statements.items()}
         self._place_sites(program, named)
         self._site_relations = dict(program.attachment_sites)
-        assertions = (*program.assertions, *(assertion for statement in self._all() for assertion in statement.asserted))
-        declarations = (*program.declarations, *self._declarations(program, conversion.knowledge, reached))
-        self._conversion = replace(conversion, program=replace(program, assertions=assertions, declarations=declarations))
+        assertions = tuple(assertion for statement in self._all() for assertion in statement.asserted)
+        declarations = tuple(self._declarations(program, conversion.knowledge, reached))
+        self._conversion = replace(conversion, program=program.extended(assertions=assertions, declarations=declarations))
         self._arena = None
 
     def _place_sites(self, program: ir.Program, named: Mapping[str, ir.NamedRelation]) -> None:
