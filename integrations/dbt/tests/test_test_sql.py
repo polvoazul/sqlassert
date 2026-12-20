@@ -11,7 +11,7 @@ import pytest
 from sqlassert_dbt import Status, analyze_project
 from sqlassert_dbt.expectations import expectations
 from sqlassert_dbt.manifest import load_manifest
-from sqlassert_dbt.test_sql import Reading, read_test_sql
+from sqlassert_dbt.test_sql import Reading, Relations, read_test_sql
 from sqlassert.ir.model import LiteralValue
 from sqlassert.reporting import Outcome
 from dbt_runs import copy_source, dbt
@@ -21,7 +21,7 @@ P = '"db"."main"."p"'
 
 
 def read(sql: str, dialect: str = "duckdb") -> Reading | str:
-    return read_test_sql(sql, M, dialect, {M: "model.m", P: "model.p"})
+    return read_test_sql(sql, M, Relations(dialect, {M: "model.m", P: "model.p"}))
 
 
 _ANTI_JOIN = f"with child as (select c as from_field from {M} where c is not null), parent as (select f as to_field from {P} where true)"
@@ -184,35 +184,89 @@ def test_a_near_miss_is_not_read(sql, why):
 def test_a_cte_name_compares_as_the_dialect_does():
     # In Postgres `x` is not the CTE "X": it names a table.
     quoted = f'with "X" as (select * from {M} where c is null) select * from '
-    assert isinstance(read_test_sql(quoted + "x", M, "postgres"), str)
-    assert read_test_sql(quoted + '"X"', M, "postgres") == Reading("not_null", "not_null", ("c",))
-    assert read_test_sql(f"with X as (select * from {M} where c is null) select * from x", M, "postgres") == Reading("not_null", "not_null", ("c",))
+    assert isinstance(read(quoted + "x", "postgres"), str)
+    assert read(quoted + '"X"', "postgres") == Reading("not_null", "not_null", ("c",))
+    assert read(f"with X as (select * from {M} where c is null) select * from x", "postgres") == Reading("not_null", "not_null", ("c",))
     # A CTE sees the ones before it.
     assert read(f"with b as (select * from {M} where c is null), a as (select * from b) select * from a") == Reading("not_null", "not_null", ("c",))
+
+
+# Each shape, its column written once as the dialect folds it and once not:
+# in ClickHouse `K` is not `k`, in Snowflake `"k"` is not `k` (which is `K`).
+_CASED = {
+    "clickhouse": ("k", "K"),
+    "snowflake": ('"K"', '"k"'),
+}
+
+
+@pytest.mark.parametrize("dialect", _CASED)
+def test_a_column_compares_as_the_dialect_does(dialect: str):
+    same, other = _CASED[dialect]
+    def shapes(checked: str) -> dict[str, str]:
+        return {
+            "group": f"select k from {M} where {checked} is not null group by k having count(*) > 1",
+            "qualify": f"select k from {M} where {checked} is not null qualify row_number() over (partition by k) > 1",
+            "numbered": f"select * from (select k, row_number() over (partition by k) as rn from {M} where {checked} is not null) n where rn > 1",
+            "enum": f"select k from {M} where k not in ('a') and {checked} is not null",
+        }
+    for shape, sql in shapes(same).items():
+        found = read(sql, dialect)
+        assert isinstance(found, Reading) and found.filters == (), (shape, found)
+        assert found.asserted == ("enum" if shape == "enum" else "unique"), shape
+    for shape, sql in shapes(other).items():
+        found = read(sql, dialect)
+        # Another column's filter narrows the rows checked: a NULL key may repeat.
+        assert isinstance(found, Reading) and found.filters == (f"{other} IS NOT NULL",), (shape, found)
+        assert found.asserted == ("enum" if shape == "enum" else "key"), shape
+    # A coverage test must check every non-NULL child value.
+    child = f"with child as (select k as from_field from {M} where {{}} is not null), parent as (select f as to_field from {P})"
+    tail = " select from_field from child left join parent on child.from_field = parent.to_field where parent.to_field is null"
+    k, f = ("K", "F") if dialect == "snowflake" else ("k", "f")
+    assert read(child.format(same) + tail, dialect) == Reading("coverage", "coverage", (k,), referenced="model.p", referenced_columns=(f,))
+    assert isinstance(read(child.format(other) + tail, dialect), str)
+
+
+def test_is_not_null_reads_in_every_form():
+    # SQLGlot reads Postgres' `c is not null` as a negated IS, others' as NOT (c IS NULL).
+    for dialect in ("postgres", "duckdb"):
+        for checked in ("c is not null", "not (c is null)"):
+            assert read(f"select c from {M} where {checked} group by c having count(*) > 1", dialect) == Reading("unique", "unique", ("c",))
+            assert read(f"select c from {M} where {checked} and c not in ('a')", dialect) == Reading(
+                "enum", "enum", ("c",), (LiteralValue("string", "a"),),
+            )
+            anti_join = (
+                f"with child as (select c as from_field from {M} where {checked}), parent as (select f as to_field from {P})"
+                " select from_field from child left join parent on child.from_field = parent.to_field where parent.to_field is null"
+            )
+            assert read(anti_join, dialect) == Reading("coverage", "coverage", ("c",), referenced="model.p", referenced_columns=("f",))
 
 
 def test_the_relation_is_matched_as_written_in_the_dialect():
     bigquery = "`proj`.`ds`.`m`"
     sql = f"select c as unique_field from {bigquery} where c is not null qualify row_number() over (partition by c) > 1"
-    assert read_test_sql(sql, bigquery, "bigquery") == Reading("unique", "unique", ("c",))
-    assert isinstance(read_test_sql(sql, "`proj`.`ds`.`other`", "bigquery"), str)
+    assert read_test_sql(sql, bigquery, Relations("bigquery", {})) == Reading("unique", "unique", ("c",))
+    assert isinstance(read_test_sql(sql, "`proj`.`ds`.`other`", Relations("bigquery", {})), str)
 
 
-def test_dbts_own_tests_read_as_their_names_map_them(compiled: Path):
-    # The name mapping and the SQL reading agree on every built-in test dbt compiled.
+@pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
+def test_dbts_own_tests_read_as_their_names_map_them(compiled: Path, dialect: str):
+    # The name mapping and the SQL reading agree on every built-in test dbt
+    # compiled (dbt-postgres compiles them to the same SQL).
     manifest = load_manifest(compiled / "target" / "manifest.json")
-    by_name = {e.unique_id: e for e in expectations(manifest, "duckdb")}
+    by_name = {e.unique_id: e for e in expectations(manifest, dialect)}
+    relations = Relations(dialect, {r.relation_name: r.unique_id for r in manifest.relations.values() if r.relation_name is not None})
     checked = 0
     for test in manifest.tests.values():
-        if test.test_name not in {"unique", "not_null", "accepted_values"} or test.compiled_code is None:
+        if test.test_name not in {"unique", "not_null", "accepted_values", "relationships"} or test.compiled_code is None:
             continue
         expectation = by_name[test.unique_id]
         relation = manifest.relations[expectation.node].relation_name
         assert relation is not None
-        reading = read_test_sql(test.compiled_code, relation, "duckdb")
+        reading = read_test_sql(test.compiled_code, relation, relations)
         assert isinstance(reading, Reading), (test.name, reading)
-        assert (reading.asserted, reading.declared, reading.columns, reading.values) == (
+        assert (reading.asserted, reading.declared, reading.columns, reading.values, reading.referenced, reading.referenced_columns) == (
             expectation.asserted, expectation.declared, expectation.columns, expectation.values,
+            expectation.referenced, expectation.referenced_columns,
         ), test.name
         assert bool(reading.filters) is (test.where is not None and test.where.strip() != "first_name is not null"), test.name
         checked += 1

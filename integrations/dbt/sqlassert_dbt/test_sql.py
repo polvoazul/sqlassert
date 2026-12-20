@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Literal
 
 import sqlglot
@@ -117,10 +118,30 @@ class _Failing:
 type _Ctes = Mapping[str, tuple[exp.Expression, Mapping]]
 
 
-def read_test_sql(sql: str, relation_name: str, dialect: str, relations: Mapping[str, str] | None = None) -> Reading | str:
+class Relations:
+    """A project's relations by their names as `dialect` writes them, each
+    to its unique id: what a test's SQL is read in, built once for all of them."""
+
+    def __init__(self, dialect: str, names: Mapping[str, str]) -> None:
+        self.dialect = dialect
+        self._names = names
+
+    @cached_property
+    def written(self) -> Mapping[str, str]:
+        found: dict[str, str] = {}
+        for name, unique_id in self._names.items():
+            try:
+                found[_written(name, self.dialect)] = unique_id
+            except SqlglotError:
+                continue  # A name no SQL can write, so none a test reads.
+        return found
+
+
+def read_test_sql(sql: str, relation_name: str, relations: Relations) -> Reading | str:
     """The Property `sql`, a test's compiled failing-rows query of the relation
-    written `relation_name`, checks; or why it is not read. `relations` maps
-    each relation_name a coverage test may reference to its unique id."""
+    written `relation_name`, checks; or why it is not read. A coverage test
+    may reference any of `relations`."""
+    dialect = relations.dialect
     try:
         statements = [s for s in sqlglot.parse(sql, dialect=dialect) if s is not None]
     except SqlglotError:
@@ -131,13 +152,7 @@ def read_test_sql(sql: str, relation_name: str, dialect: str, relations: Mapping
         tested = _written(relation_name, dialect)
     except SqlglotError:
         return f"its relation's name {relation_name} cannot be parsed"
-    named: dict[str, str] = {}
-    for name, unique_id in (relations or {}).items():
-        try:
-            named[_written(name, dialect)] = unique_id
-        except SqlglotError:
-            continue  # A name no SQL can write, so none this test reads.
-    reader = _Reader(dialect, tested, named)
+    reader = _Reader(dialect, tested, relations.written)
     try:
         found = reader.select(statements[0], {}, top=True)
     except _Unread as why:
@@ -195,7 +210,7 @@ class _Reader:
         if group:
             if checks or numbered:
                 raise _Unread("it groups the rows it checks")
-            keys = {self._column(key, select, source, alias).lower() for key in _group_keys(group)}
+            keys = {self._column(key, select, source, alias) for key in _group_keys(group)}
             filters = source.filters + tuple(self._filter(c, select, source, alias) for c in conjuncts)
             return _Scan(source.relation, self._projected(select, source, alias, grouped=True, keys=keys), filters, grouped=True)
         columns = self._projected(select, source, alias, grouped=False)
@@ -237,8 +252,8 @@ class _Reader:
         if source.grouped:
             raise _Unread("it counts the groups of a grouped query, not rows")
         columns = tuple(dict.fromkeys(keys))
-        non_null = {column.lower() for _, column in filters if column is not None}
-        kind: ReadKind = "unique" if {column.lower() for column in columns} <= non_null else "key"
+        non_null = {column for _, column in filters if column is not None}
+        kind: ReadKind = "unique" if set(columns) <= non_null else "key"
         return _Failing(source.relation, kind, columns, filters=_rest(filters, columns))
 
     def _anti_join(self, select: exp.Select, ctes: _Ctes) -> _Failing:
@@ -286,7 +301,7 @@ class _Reader:
             names = list(conjunct.find_all(exp.Column))
             if any(not column.table or self.name(column.args["table"]) == parent_key for column in names):
                 checked = _null_check(conjunct)
-                if missing or checked is None or resolved(checked, parent_key)[1].lower() != referenced.lower():
+                if missing or checked is None or resolved(checked, parent_key)[1] != referenced:
                     raise _Unread(f"its filter {conjunct.sql(dialect=self.dialect)} names more than the child's columns")
                 missing = True
                 continue
@@ -299,7 +314,7 @@ class _Reader:
             inner = projection.this if isinstance(projection, exp.Alias) else projection
             if not isinstance(inner, exp.Column | exp.Star | exp.Literal):
                 raise _Unread(f"it selects {inner.sql(dialect=self.dialect)}, which is not read")
-        if referencing.lower() not in {column.lower() for _, column in filters if column is not None}:
+        if referencing not in {column for _, column in filters if column is not None}:
             raise _Unread(f"it does not drop the rows with a NULL {referencing}, which have no parent")
         target = self.relations.get(parent.relation)
         if target is None:
@@ -373,7 +388,7 @@ class _Reader:
             ):
                 raise _Unread(f"it checks {node.name}, which its SELECT also names an expression")
         if source is None or source.columns is None:
-            return node.name
+            return name
         if name not in source.columns:
             raise _Unread(f"it checks {node.name}, which is not a column of what it reads")
         return source.columns[name]
@@ -401,7 +416,7 @@ class _Reader:
                     found = self._output(inner, select, source, alias)
                 except _Unread:
                     continue  # Output, not read: a name nothing can check through.
-                if grouped and (keys is None or not isinstance(found, str) or found.lower() not in keys):
+                if grouped and (keys is None or not isinstance(found, str) or found not in keys):
                     continue
             elif isinstance(inner, exp.Window) and not grouped and isinstance(projection, exp.Alias) and source is not None:
                 found = _RowNumber(self._partition(inner, select, source, alias))
@@ -418,7 +433,7 @@ class _Reader:
         self, conjunct: exp.Expression, select: exp.Select, source: _Scan, alias: exp.Expression, *, guard: bool = True,
     ) -> tuple[str, str | None]:
         column = None
-        if isinstance(conjunct, exp.Not) and (checked := _null_check(conjunct.this.unnest())) is not None:
+        if (checked := _not_null_check(conjunct)) is not None:
             try:
                 column = self._column(checked, select, source, alias, guard=guard)
             except _Unread:
@@ -476,6 +491,14 @@ def _null_check(node: exp.Expression) -> exp.Expression | None:
     return None
 
 
+def _not_null_check(node: exp.Expression) -> exp.Expression | None:
+    """The operand of `x is not null`: `not (x is null)`, or (as SQLGlot
+    parses it in Postgres) a negated IS."""
+    if isinstance(node, exp.Is) and node.args.get("negate") and isinstance(node.expression, exp.Null):
+        return node.this
+    return _null_check(node.this.unnest()) if isinstance(node, exp.Not) else None
+
+
 def _not_in(node: exp.Expression) -> tuple[exp.Expression, list[exp.Expression]] | None:
     """The operand and list of `x not in (v, ...)`, or `not (x in (...))`."""
     if not isinstance(node, exp.Not) or not isinstance(node.this.unnest(), exp.In):
@@ -500,8 +523,7 @@ def _literals(values: list[exp.Expression]) -> tuple[LiteralValue, ...]:
 def _rest(filters: tuple[tuple[str, str | None], ...], columns: tuple[str, ...]) -> tuple[str, ...]:
     """The filters but `is not null` of `columns`, which keeps every row
     whose `columns` the check could fail on."""
-    lowered = {column.lower() for column in columns}
-    return tuple(text for text, column in filters if column is None or column.lower() not in lowered)
+    return tuple(text for text, column in filters if column is None or column not in columns)
 
 
 def _group_keys(group: exp.Group) -> list[exp.Expression]:

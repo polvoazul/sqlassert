@@ -26,7 +26,7 @@ import sqlglot
 from sqlglot.errors import SqlglotError
 
 from sqlassert_dbt.manifest import Constraint, Manifest, Relation, Test
-from sqlassert_dbt.test_sql import Reading, read_test_sql
+from sqlassert_dbt.test_sql import Reading, Relations, read_test_sql
 from sqlassert.ir.model import LiteralValue
 from sqlassert.sql_parse import literal_value
 
@@ -76,15 +76,18 @@ class Expectation:
 def expectations(manifest: Manifest, dialect: str | None) -> Iterator[Expectation]:
     """Every test and constraint of `manifest`, a test's SQL read in `dialect`
     (None: not read)."""
+    named = None if dialect is None else Relations(
+        dialect, {r.relation_name: r.unique_id for r in manifest.relations.values() if r.relation_name is not None},
+    )
     for test in manifest.tests.values():
-        expectation = _test(test, manifest.relations, dialect)
+        expectation = _test(test, manifest.relations, named)
         if expectation is not None:
             yield expectation
     for relation in manifest.relations.values():
         yield from _constraints(relation, manifest)
 
 
-def _test(test: Test, relations: Mapping[str, Relation], dialect: str | None) -> Expectation | None:
+def _test(test: Test, relations: Mapping[str, Relation], named: Relations | None) -> Expectation | None:
     node = _attached(test, relations)
     if node is None:
         return None  # A test of nothing analysis knows: a seed-less singular test, say.
@@ -104,7 +107,7 @@ def _test(test: Test, relations: Mapping[str, Relation], dialect: str | None) ->
         name, kwargs = _DBT_EXPECTATIONS[expectation], {**kwargs, **_expectation_kwargs(kwargs)}
     match name:
         case None:
-            return _read(base, test, relations, node, dialect, "a singular test names no Property")
+            return _read(base, test, relations, node, named, "a singular test names no Property")
         case "unique" | "not_null" | "accepted_values" | "relationships":
             column = _column(kwargs.get("column_name") or test.column_name)
             if column is None:
@@ -122,7 +125,7 @@ def _test(test: Test, relations: Mapping[str, Relation], dialect: str | None) ->
                 unprovable=unprovable, not_a_fact=weakness,
             )
         case _:
-            return _read(base, test, relations, node, dialect, f"the {name} test maps to no Property by its name")
+            return _read(base, test, relations, node, named, f"the {name} test maps to no Property by its name")
     match name:
         case "unique":
             return replace(base, asserted="unique", declared="unique", columns=(column,), unprovable=unprovable, not_a_fact=weakness)
@@ -146,18 +149,17 @@ def _test(test: Test, relations: Mapping[str, Relation], dialect: str | None) ->
             )
 
 
-def _read(base: Expectation, test: Test, relations: Mapping[str, Relation], node: str, dialect: str | None, unnamed: str) -> Expectation:
+def _read(base: Expectation, test: Test, relations: Mapping[str, Relation], node: str, named: Relations | None, unnamed: str) -> Expectation:
     """`test` as the Property its compiled SQL checks of relation `node`."""
     relation = relations[node]
     if test.compiled_code is None:
         why = "it has no compiled code; run `dbt compile`"
     elif relation.relation_name is None:
         why = f"{relation.label} has no relation name"
-    elif dialect is None:
+    elif named is None:
         why = "the project's dialect is not supported"
     else:
-        named = {r.relation_name: r.unique_id for r in relations.values() if r.relation_name is not None}
-        why = read_test_sql(test.compiled_code, relation.relation_name, dialect, named)
+        why = read_test_sql(test.compiled_code, relation.relation_name, named)
     if not isinstance(why, Reading):
         return replace(base, asserted=None, declared=None, unprovable=f"{unnamed}, and its SQL is not read as one: {why}")
     filtered = f"its SQL checks only the rows where {' and '.join(why.filters)}" if why.filters else None
