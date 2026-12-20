@@ -27,11 +27,13 @@ import shutil
 import tempfile
 import subprocess
 import sys
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
 from sqlassert.check import EXIT_FINDINGS, EXIT_OK, EXIT_USAGE
+from sqlassert.discovery import DatabaseKnowledgeFetcher
 from sqlassert.python_engine import DEFAULT_SEARCH_BUDGET
 from sqlassert_dbt.connect import ConnectError, dbt_fetcher
 from sqlassert_dbt.project import ProjectError, analyze_project, suggest_models
@@ -67,10 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     _common(check)
     check.add_argument("--manifest", help="manifest.json to read (default: PROJECT/target/manifest.json)")
-    check.add_argument(
-        "--trust-upstream-tests", action="store_true",
-        help="take the passing tests of what each model reads as facts about it: true when they run first, as in `dbt build`",
-    )
+    _trust(check)
     for name, verb in (("build", "dbt build"), ("test", "dbt test")):
         command = commands.add_parser(
             name,
@@ -97,10 +96,8 @@ def main(argv: list[str] | None = None) -> int:
     suggest.add_argument(
         "--project-dir", help="dbt project directory (default: the nearest one holding the first PATH)",
     )
-    suggest.add_argument("--dialect", help="analyze under this dialect instead of the adapter's")
-    _catalog(suggest)
+    _analysis_options(suggest)
     _connect(suggest)
-    _warning_limit(suggest)
     suggest.add_argument(
         "--dbt-compile-inplace", action="store_true",
         help="let dbt compile into the project's own target/ and logs/ (keeping its partial-parse cache) "
@@ -116,10 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         "--schema-yaml", action="store_true",
         help="list a marker of a model's output as the schema.yml tests that state it of the model's table, where they do",
     )
-    suggest.add_argument(
-        "--trust-upstream-tests", action="store_true",
-        help="take the passing tests of what each model reads as facts about it: true when they run first, as in `dbt build`",
-    )
+    _trust(suggest)
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["suggest"] and "--" in argv:
         # Files take every positional, so the dbt arguments are split off by hand.
@@ -132,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     project = Path(arguments.project)
 
     if arguments.command == "check":
-        report = _analyze(project, arguments.manifest, arguments.dialect, arguments.trust_upstream_tests, arguments)
+        report = _analyze(project, arguments.manifest, arguments.trust_upstream_tests, arguments)
         if report is None:
             return EXIT_USAGE
         sys.stdout.write(format_text(report, explain=arguments.explain, warning_limit=arguments.warning_limit))
@@ -143,9 +137,8 @@ def main(argv: list[str] | None = None) -> int:
     compiled = run_dbt(["compile", *located])
     if compiled != 0:
         return compiled
-    selecting = any(argument.split("=")[0] in SELECTION_FLAGS for argument in passed)
     target = _option(passed, "--target-path") or os.environ.get("DBT_TARGET_PATH") or "target"
-    report = _analyze(project, str(project / target / "manifest.json"), arguments.dialect, not selecting, arguments, passed)
+    report = _analyze(project, str(project / target / "manifest.json"), not _selects(passed), arguments, passed)
     if report is None:
         return EXIT_USAGE
     sys.stdout.write(format_text(report, explain=arguments.explain, warning_limit=arguments.warning_limit))
@@ -171,9 +164,8 @@ def _suggest(arguments: argparse.Namespace, passed: list[str]) -> int:
             print(f"sqlassert-dbt: {given} is outside the dbt project {project}", file=sys.stderr)
             return EXIT_USAGE
         relative.append(path.relative_to(project).as_posix())
-    selecting = any(argument.split("=")[0] in SELECTION_FLAGS for argument in passed)
     # Only the models and what they read need compiled code; the whole project, for its own directory.
-    selection = [] if selecting or "." in relative else ["--select", *(f"+path:{path}" for path in relative)]
+    selection = [] if _selects(passed) or "." in relative else ["--select", *(f"+path:{path}" for path in relative)]
     located = [*passed, *selection, "--project-dir", str(project), *_profiles(project, passed)]
     # dbt writes target/ and logs/ as it compiles; suggest leaves the project's
     # own alone, unless the caller names where.
@@ -249,33 +241,15 @@ def _report_suggestions(
         part = shortcut.report(part) if shortcut is not None else part
         print(format_suggestion_blocks(part, explain=arguments.explain, limit=limit, schema_yaml=arguments.schema_yaml), end="", flush=True)
 
-    try:
-        with _fetcher(arguments, project, dbt_arguments or []) as fetcher:
-            report = suggest_models(
-                project, relative, manifest_path=manifest, dialect=arguments.dialect,
-                trust_upstream_tests=arguments.trust_upstream_tests,
-                catalog_path=_path(arguments.catalog), read_catalog=not arguments.no_catalog,
-                on_model=shown, fetcher=fetcher, search_budget=arguments.search_budget,
-            )
-    except (ProjectError, ConnectError) as error:
-        print(f"sqlassert-dbt: {error}", file=sys.stderr)
+    report = _reading(arguments, project, dbt_arguments, lambda fetcher: suggest_models(
+        project, relative, manifest_path=manifest, dialect=arguments.dialect, trust_upstream_tests=arguments.trust_upstream_tests,
+        catalog_path=_path(arguments.catalog), read_catalog=not arguments.no_catalog,
+        on_model=shown, fetcher=fetcher, search_budget=arguments.search_budget,
+    ))
+    if report is None:
         return EXIT_USAGE
     sys.stdout.write(format_suggestion_summary(report, limit, schema_yaml=arguments.schema_yaml))
     return EXIT_FINDINGS if report.failed else EXIT_OK
-
-
-_CATALOG_HELP = (
-    "read the columns and types of sources, seeds and other tables from this catalog.json instead of "
-    "PROJECT/target/catalog.json, which is read when present (`dbt docs generate` writes it)"
-)
-
-
-def _catalog(command: argparse.ArgumentParser) -> None:
-    reading = command.add_mutually_exclusive_group()
-    reading.add_argument("--catalog", help=_CATALOG_HELP)
-    reading.add_argument(
-        "--no-catalog", action="store_true", help="read no catalog.json: the manifest's columns only",
-    )
 
 
 def _connect(command: argparse.ArgumentParser) -> None:
@@ -287,9 +261,18 @@ def _connect(command: argparse.ArgumentParser) -> None:
     )
 
 
-def _fetcher(arguments: argparse.Namespace, project: Path, dbt_arguments: list[str]):
-    """dbt's connection under --connect, closed before dbt runs again; else none."""
-    return dbt_fetcher(project, dbt_arguments) if getattr(arguments, "connect", False) else nullcontext(None)
+def _reading[T](
+    arguments: argparse.Namespace, project: Path, dbt_arguments: list[str] | None,
+    read: Callable[[DatabaseKnowledgeFetcher | None], T],
+) -> T | None:
+    """`read` of the project, with dbt's connection under --connect (closed
+    before dbt runs again); None, said on stderr, when the project cannot be read."""
+    try:
+        with dbt_fetcher(project, dbt_arguments or []) if getattr(arguments, "connect", False) else nullcontext(None) as fetcher:
+            return read(fetcher)
+    except (ProjectError, ConnectError) as error:
+        print(f"sqlassert-dbt: {error}", file=sys.stderr)
+        return None
 
 
 def _count(text: str) -> int:
@@ -300,18 +283,36 @@ def _count(text: str) -> int:
     return value
 
 
-def _warning_limit(command: argparse.ArgumentParser) -> None:
+def _analysis_options(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--warning-limit", type=int, default=DEFAULT_WARNING_LIMIT, metavar="N",
         help=f"print at most N warnings of each code, then say the rest are suppressed (default {DEFAULT_WARNING_LIMIT}; 0: all)",
     )
+    command.add_argument("--dialect", help="analyze under this dialect instead of the adapter's")
+    reading = command.add_mutually_exclusive_group()
+    reading.add_argument(
+        "--catalog",
+        help="read the columns and types of sources, seeds and other tables from this catalog.json instead of "
+        "PROJECT/target/catalog.json, which is read when present (`dbt docs generate` writes it)",
+    )
+    reading.add_argument("--no-catalog", action="store_true", help="read no catalog.json: the manifest's columns only")
+
+
+def _trust(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--trust-upstream-tests", action="store_true",
+        help="take the passing tests of what each model reads as facts about it: true when they run first, as in `dbt build`",
+    )
+
+
+def _selects(passed: list[str]) -> bool:
+    """Whether the dbt arguments narrow which nodes run."""
+    return any(argument.split("=")[0] in SELECTION_FLAGS for argument in passed)
 
 
 def _common(command: argparse.ArgumentParser) -> None:
     command.add_argument("project", nargs="?", default=".", help="dbt project directory (default: .)")
-    _warning_limit(command)
-    command.add_argument("--dialect", help="analyze under this dialect instead of the adapter's")
-    _catalog(command)
+    _analysis_options(command)
     command.add_argument("--explain", action="store_true", help="print each proof and failed proof")
     command.add_argument(
         "--require-proved", action="store_true",
@@ -325,18 +326,12 @@ def proved_tests(report: DbtReport) -> list[str]:
 
 
 def _analyze(
-    project: Path, manifest: str | None, dialect: str | None, trust: bool, arguments: argparse.Namespace,
-    dbt_arguments: list[str] | None = None,
+    project: Path, manifest: str | None, trust: bool, arguments: argparse.Namespace, dbt_arguments: list[str] | None = None,
 ) -> DbtReport | None:
-    try:
-        with _fetcher(arguments, project, dbt_arguments or []) as fetcher:
-            return analyze_project(
-                project, manifest_path=_path(manifest), dialect=dialect, trust_upstream_tests=trust,
-                catalog_path=_path(arguments.catalog), read_catalog=not arguments.no_catalog, fetcher=fetcher,
-            )
-    except (ProjectError, ConnectError) as error:
-        print(f"sqlassert-dbt: {error}", file=sys.stderr)
-        return None
+    return _reading(arguments, project, dbt_arguments, lambda fetcher: analyze_project(
+        project, manifest_path=_path(manifest), dialect=arguments.dialect, trust_upstream_tests=trust,
+        catalog_path=_path(arguments.catalog), read_catalog=not arguments.no_catalog, fetcher=fetcher,
+    ))
 
 
 def _profiles(project: Path, passed: list[str]) -> list[str]:
