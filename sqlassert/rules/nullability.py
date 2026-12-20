@@ -454,29 +454,42 @@ def _rejected_paddings(conjuncts: tuple[ir.ScalarExpr, ...]) -> dict[Padding, ir
 
 
 def _conjunct_paddings(conjunct: ir.ScalarExpr) -> frozenset[Padding]:
-    conjunct = conjunct.closed
-    match conjunct:
+    match _truth(conjunct):
         case ir.Or(parts=parts):
             first, *others = (frozenset(_rejected_paddings(ir.conjuncts(part))) for part in parts)
             return first.intersection(*others)
         case ir.And(parts=parts):
             return frozenset(_rejected_paddings(parts))
+        case condition:
+            return frozenset(padding for operand in _rejecting(condition) for padding in _null_with(operand))
+
+
+def _truth(conjunct: ir.ScalarExpr) -> ir.ScalarExpr:
+    """The condition `conjunct` is TRUE exactly where: `p IS TRUE` rejects what p does."""
+    while True:
+        match conjunct:
+            case ir.Call(function=ir.Builtin(true_only_if_argument=True), arguments=(argument,)):
+                conjunct = argument
+            case _:
+                return conjunct
+
+
+def _rejecting(condition: ir.ScalarExpr) -> tuple[ir.ScalarExpr, ...]:
+    """The operands of `condition` (no AND, OR or `p IS TRUE`) where NULL in
+    one it is never TRUE: itself, the operand of `IS NOT NULL` (Paulley
+    §3.2.4, footnote 9), a side of `IS NOT DISTINCT FROM` a non-null value,
+    or a Builtin's rejecting argument, though perhaps not NULL there
+    (Calcite's `Strong.isNotTrue`: `x > ANY (...)`)."""
+    match condition:
         case ir.IsNotNull(operand=operand):
-            return _null_with(operand)
+            return (operand,)
         case ir.NullSafeEquality(left=left, right=right, rejects=True):
             # Equal to a non-null side, the other is non-null too.
-            return frozenset(
-                padding for side, other in ((left, right), (right, left)) if not _expression_sources(other)[0]
-                for padding in _null_with(side)
-            )
-        case ir.Call(function=ir.Builtin(true_only_if_argument=True), arguments=(argument,)):
-            # TRUE only where its argument is: `p IS TRUE` rejects what p does.
-            return _conjunct_paddings(argument)
+            return tuple(side for side, other in ((left, right), (right, left)) if not _expression_sources(other)[0])
         case ir.Call(rejecting_arguments=arguments):
-            # Never TRUE where a rejecting argument is NULL, though perhaps not NULL.
-            return frozenset(padding for argument in arguments for padding in _null_with(argument))
+            return arguments
         case _:
-            return _null_with(conjunct)
+            return (condition,)
 
 
 def _null_with(expression: ir.ScalarExpr) -> frozenset[Padding]:
@@ -513,36 +526,18 @@ def _null_with(expression: ir.ScalarExpr) -> frozenset[Padding]:
 def _null_rejected(conjuncts: tuple[ir.ScalarExpr, ...]) -> dict[ir.OutputColumn, ir.ScalarExpr]:
     """Each column a conjunct requires to be non-null, with that conjunct.
 
-    A conjunct cannot be TRUE while it is NULL, so it rejects every column it
-    is strict in; `IS NOT NULL` rejects those of its operand (Paulley §3.2.4,
-    footnote 9), and `IS NOT DISTINCT FROM` a non-null value those of its
-    other side. A Builtin never TRUE on a NULL argument rejects that
-    argument's, though it may not be NULL there (Calcite's `Strong.isNotTrue`):
-    `x > ANY (...)` rejects x. `p IS TRUE` rejects whatever p does. An OR
+    A conjunct cannot be TRUE while an operand that rejects it (`_rejecting`)
+    is NULL, so it rejects every column that operand is strict in. An OR
     rejects the columns each of its parts rejects.
     """
     rejected: dict[ir.OutputColumn, ir.ScalarExpr] = {}
     for conjunct in conjuncts:
-        match conjunct:
+        match _truth(conjunct):
             case ir.Or(parts=parts):
                 first, *others = (_null_rejected(ir.conjuncts(part)) for part in parts)
                 columns = tuple(column for column in first if all(column in other for other in others))
-            case ir.IsNotNull(operand=operand):
-                columns = ir.strict_inputs(operand)
-            case ir.NullSafeEquality(left=left, right=right, rejects=True):
-                # Equal to a non-null side, the other is non-null too.
-                columns = tuple(dict.fromkeys(
-                    column for side, other in ((left, right), (right, left)) if not _expression_sources(other)[0]
-                    for column in ir.strict_inputs(side)
-                ))
-            case ir.Call(function=ir.Builtin(true_only_if_argument=True), arguments=(argument,)):
-                # TRUE only where its argument is: `p IS TRUE` rejects what p does.
-                columns = tuple(_null_rejected((argument,)))
-            case ir.Call(rejecting_arguments=arguments):
-                # Never TRUE where a rejecting argument is NULL: `x > ANY (...)`.
-                columns = tuple(dict.fromkeys(column for argument in arguments for column in ir.strict_inputs(argument)))
-            case _:
-                columns = ir.strict_inputs(conjunct)
+            case condition:
+                columns = tuple(dict.fromkeys(column for operand in _rejecting(condition) for column in ir.strict_inputs(operand)))
         for column in columns:
             rejected.setdefault(column, conjunct)
     return rejected
