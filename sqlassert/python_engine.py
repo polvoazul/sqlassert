@@ -336,7 +336,11 @@ class Arena:
             subjects = []
             for value in values:
                 match value:
-                    case frozenset() | set() | list() | tuple():
+                    case frozenset() | set():
+                        # In program order: a set iterates in an order that changes from run to run.
+                        order = program.node_order
+                        subjects.extend(sorted(value, key=lambda node: order.get(node, len(order))))
+                    case list() | tuple():
                         subjects.extend(value)
                     case _:
                         subjects.append(value)

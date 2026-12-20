@@ -21,7 +21,7 @@ non-null by the caller, or proved non-null.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import combinations, product
 from math import comb
@@ -161,10 +161,10 @@ def _closure(relation: ir.RelationExpr, columns: frozenset[Attribute], definite:
     def fire(dependency: Dependency) -> None:
         if not dependency.strict and not all(is_definite(attribute) for attribute in dependency.determinant):
             return  # Lax steps need non-null middles (Paulley fd7b).
-        premises = [dependencies.value[dependency], *(reached[attribute] for attribute in dependency.determinant)]
+        premises = [dependencies.value[dependency], *(reached[attribute] for attribute in _in_order(relation, dependency.determinant))]
         reach(dependency.dependent, Result(True, "Functional dependency", (relation, dependency.dependent), premises))
 
-    for column in columns:
+    for column in _in_order(relation, columns):
         reach(column, Result(True, "In the requested set", (column,)))
     for dependency in constants:
         fire(dependency)
@@ -351,6 +351,20 @@ def _row_attributes(relation: ir.RelationExpr) -> tuple[Attribute, ...]:
             return (*relation.output_columns, RowIdentity(left), RowIdentity(right))
         case _:
             return relation.output_columns
+
+
+@cache
+def _attribute_order(relation: ir.RelationExpr) -> dict[Attribute, int]:
+    return {attribute: index for index, attribute in enumerate((*_row_attributes(relation), RowIdentity(relation)))}
+
+
+def _in_order(relation: ir.RelationExpr, attributes: frozenset[Attribute]) -> Iterable[Attribute]:
+    """`attributes` in `relation`'s column order, its Row Identities last. A
+    set of IR nodes iterates in the order of their addresses, which changes
+    from run to run, and so would evidence built in that order."""
+    if len(attributes) < 2:
+        return attributes
+    return sorted(attributes, key=_attribute_order(relation).__getitem__)
 
 
 @cache
