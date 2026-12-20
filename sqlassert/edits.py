@@ -17,9 +17,10 @@ from itertools import pairwise
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
+from sqlglot import Expr
 from sqlglot.tokens import Token, TokenType
 
-from sqlassert.sql_parse import SqlassertToken
+from sqlassert.sql_parse import SqlassertToken, span
 
 
 @dataclass(frozen=True)
@@ -120,17 +121,6 @@ class Source:
                 return current
         return None
 
-    def opening(self, index: int) -> int | None:
-        """The token that opens the nesting level token `index` closes."""
-        depth = 0
-        for current in range(index, -1, -1):
-            kind = self.tokens[current].token_type
-            depth += kind in _CLOSES
-            depth -= kind in _OPENS
-            if depth == 0:
-                return current
-        return None
-
     def top_level(self, first: int, last: int, *types: TokenType) -> list[int]:
         """The tokens of `types` from `first` through `last` outside every
         nesting level that opens there. An AND that closes a BETWEEN is not one."""
@@ -217,11 +207,12 @@ class Source:
             return Edit(start - leading, end, (" " if kept else "") + _joined(kept))
         return Edit(start, end, _joined(kept))
 
-    def tokens_of(self, span: tuple[int, int] | None) -> tuple[int, int] | None:
-        """The first and last tokens of a `(start, end)` source span."""
-        if span is None:
+    def tokens_of(self, node: Expr | None) -> tuple[int, int] | None:
+        """The first and last tokens of `node`, None without its `span`."""
+        position = span(node) if node is not None else None
+        if position is None:
             return None
-        first, last = self.at(span[0]), self.before(span[1])
+        first, last = self.at(position[0]), self.before(position[1])
         return None if first is None or last is None or last < first else (first, last)
 
     def deletions(self, ranges: Iterable[tuple[int, int]]) -> tuple[Edit, ...]:
