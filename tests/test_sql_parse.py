@@ -90,7 +90,7 @@ def test_the_marker_token_can_equal_nothing_but_itself():
     """A plain Enum, never an IntEnum: SQLGlot's TokenType is an IntEnum, so a
     member of ours sharing an integer value would be swallowed by its keyword
     sets."""
-    marker = SqlassertToken.SQLASSERT_UNIQUE
+    marker = SqlassertToken.SQLASSERT_JOIN_MARKER
     parser = Dialect.get_or_raise("duckdb").parser_class
 
     assert not any(marker == token_type for token_type in TokenType)

@@ -85,77 +85,11 @@ class SqlassertToken(enum.Enum):
     nothing but itself, which also means no rule but ours can consume it.
     """
 
-    SQLASSERT_UNIQUE = enum.auto()
-    SQLASSERT_MANY_TO_ONE = enum.auto()
-    SQLASSERT_ONE_TO_MANY = enum.auto()
-    SQLASSERT_ONE_TO_ONE = enum.auto()
-    SQLASSERT_EXACTLY_ONE = enum.auto()
+    SQLASSERT_JOIN_MARKER = enum.auto()
     SQLASSERT_EXHAUSTIVE = enum.auto()
-    SQLASSERT_UNIQUE_SET_OPEN = enum.auto()
-    SQLASSERT_NON_NULL_UNIQUE_SET_OPEN = enum.auto()
-    SQLASSERT_DECLARED_UNIQUE_SET_OPEN = enum.auto()
-    SQLASSERT_DECLARED_NON_NULL_UNIQUE_SET_OPEN = enum.auto()
-    SQLASSERT_NOT_NULL_OPEN = enum.auto()
-    SQLASSERT_DECLARED_NOT_NULL_OPEN = enum.auto()
-    SQLASSERT_NOT_NULL_ELEMENTS_OPEN = enum.auto()
-    SQLASSERT_DECLARED_NOT_NULL_ELEMENTS_OPEN = enum.auto()
-    SQLASSERT_FOREIGN_KEY_OPEN = enum.auto()
-    SQLASSERT_DECLARED_FOREIGN_KEY_OPEN = enum.auto()
-    SQLASSERT_DETERMINES_OPEN = enum.auto()
-    SQLASSERT_DECLARED_DETERMINES_OPEN = enum.auto()
-    SQLASSERT_ENUM_OPEN = enum.auto()
-    SQLASSERT_DECLARED_ENUM_OPEN = enum.auto()
+    SQLASSERT_COLUMN_MARKER_OPEN = enum.auto()
     SQLASSERT_MARKER_CLOSE = enum.auto()
 
-
-# Every marker sqlassert understands, and the token each becomes. The single
-# source of truth for the join markers and the fixed opening/closing
-# literals of a column marker: the dialect tokenizes exactly these, and
-# `_unrecognized_markers` reports anything else shaped like one.
-#
-# `ASSERT` asks for a proof; `DECLARE` states a trusted Property Declaration.
-# A column marker -- `/**ASSERT UNIQUE(col, ...)**/`, `/**ASSERT NOT NULL(...)**/`,
-# `/**DECLARE NOT NULL UNIQUE(...)**/`, and the rest of `_COLUMN_MARKER_OPENS` --
-# carries a variable column list, so unlike the join marker it cannot be one
-# fixed `KEYWORDS` literal: only its open and close are fixed text; the column
-# list between them is ordinary SQL, parsed with the parser's own
-# identifier-list machinery once the open token is matched
-# (`_Parser._parse_select_query` below). A Foreign Key marker continues its
-# column list with `REFERENCES relation(col, ...)`, pairing columns by position:
-# `/**ASSERT FOREIGN KEY(a, b) REFERENCES t(x, y)**/`. A Functional Dependency
-# marker splits its list with `->`: `/**ASSERT DETERMINES(a, b -> c)**/`. An
-# Enumerated Domain marker names one column and the literals its non-null
-# values are drawn from: `/**ASSERT ENUM(status IN ('new', 'paid'))**/`.
-# `/**ASSERT EXHAUSTIVE**/` is written inside an expression, immediately
-# before the simple `CASE` it marks.
-MARKERS = {
-    "/**ASSERT UNIQUE**/": SqlassertToken.SQLASSERT_UNIQUE,
-    "/**ASSERT NOT MANY TO MANY**/": SqlassertToken.SQLASSERT_UNIQUE,
-    "/**ASSERT MANY TO ONE**/": SqlassertToken.SQLASSERT_MANY_TO_ONE,
-    "/**ASSERT ONE TO MANY**/": SqlassertToken.SQLASSERT_ONE_TO_MANY,
-    "/**ASSERT ONE TO ONE**/": SqlassertToken.SQLASSERT_ONE_TO_ONE,
-    "/**ASSERT EXACTLY ONE**/": SqlassertToken.SQLASSERT_EXACTLY_ONE,
-    "/**ASSERT EXHAUSTIVE**/": SqlassertToken.SQLASSERT_EXHAUSTIVE,
-    "/**ASSERT UNIQUE(": SqlassertToken.SQLASSERT_UNIQUE_SET_OPEN,
-    "/**ASSERT NOT NULL UNIQUE(": SqlassertToken.SQLASSERT_NON_NULL_UNIQUE_SET_OPEN,
-    # `KEY` is a convenience alias for `NOT NULL UNIQUE`: strictly a non-null
-    # superkey, since minimality is not proved, and a relation may carry several.
-    "/**ASSERT KEY(": SqlassertToken.SQLASSERT_NON_NULL_UNIQUE_SET_OPEN,
-    "/**ASSERT NOT NULL(": SqlassertToken.SQLASSERT_NOT_NULL_OPEN,
-    "/**DECLARE UNIQUE(": SqlassertToken.SQLASSERT_DECLARED_UNIQUE_SET_OPEN,
-    "/**DECLARE NOT NULL UNIQUE(": SqlassertToken.SQLASSERT_DECLARED_NON_NULL_UNIQUE_SET_OPEN,
-    "/**DECLARE KEY(": SqlassertToken.SQLASSERT_DECLARED_NON_NULL_UNIQUE_SET_OPEN,
-    "/**DECLARE NOT NULL(": SqlassertToken.SQLASSERT_DECLARED_NOT_NULL_OPEN,
-    "/**ASSERT NOT NULL ELEMENTS(": SqlassertToken.SQLASSERT_NOT_NULL_ELEMENTS_OPEN,
-    "/**DECLARE NOT NULL ELEMENTS(": SqlassertToken.SQLASSERT_DECLARED_NOT_NULL_ELEMENTS_OPEN,
-    "/**ASSERT FOREIGN KEY(": SqlassertToken.SQLASSERT_FOREIGN_KEY_OPEN,
-    "/**DECLARE FOREIGN KEY(": SqlassertToken.SQLASSERT_DECLARED_FOREIGN_KEY_OPEN,
-    "/**ASSERT DETERMINES(": SqlassertToken.SQLASSERT_DETERMINES_OPEN,
-    "/**DECLARE DETERMINES(": SqlassertToken.SQLASSERT_DECLARED_DETERMINES_OPEN,
-    "/**ASSERT ENUM(": SqlassertToken.SQLASSERT_ENUM_OPEN,
-    "/**DECLARE ENUM(": SqlassertToken.SQLASSERT_DECLARED_ENUM_OPEN,
-    "**/": SqlassertToken.SQLASSERT_MARKER_CLOSE,
-}
 
 type JoinMarkerKind = Literal["unique-join", "many-to-one-join", "one-to-many-join", "one-to-one-join", "exactly-one-join"]
 type ColumnMarkerKind = Literal[
@@ -170,12 +104,13 @@ type ColumnMarkerKind = Literal[
 # `NOT MANY TO MANY`) repeats rows of at most one input; "many-to-one-join"
 # none of the left's, "one-to-many-join" none of the right's, "one-to-one-join"
 # neither's; "exactly-one-join" matches every left row exactly once.
-JOIN_MARKER_KINDS: dict[SqlassertToken, JoinMarkerKind] = {
-    SqlassertToken.SQLASSERT_UNIQUE: "unique-join",
-    SqlassertToken.SQLASSERT_MANY_TO_ONE: "many-to-one-join",
-    SqlassertToken.SQLASSERT_ONE_TO_MANY: "one-to-many-join",
-    SqlassertToken.SQLASSERT_ONE_TO_ONE: "one-to-one-join",
-    SqlassertToken.SQLASSERT_EXACTLY_ONE: "exactly-one-join",
+JOIN_MARKERS: dict[str, JoinMarkerKind] = {
+    "/**ASSERT UNIQUE**/": "unique-join",
+    "/**ASSERT NOT MANY TO MANY**/": "unique-join",
+    "/**ASSERT MANY TO ONE**/": "many-to-one-join",
+    "/**ASSERT ONE TO MANY**/": "one-to-many-join",
+    "/**ASSERT ONE TO ONE**/": "one-to-one-join",
+    "/**ASSERT EXACTLY ONE**/": "exactly-one-join",
 }
 
 # How diagnostics name each join marker kind.
@@ -184,8 +119,11 @@ JOIN_MARKER_NOUNS: dict[JoinMarkerKind, str] = {
     "one-to-one-join": "one to one join", "exactly-one-join": "exactly one join",
 }
 
+# Written inside an expression, immediately before the simple `CASE` it marks.
+_EXHAUSTIVE_MARKER = "/**ASSERT EXHAUSTIVE**/"
+
 # The markers written as one fixed literal: the join markers and the case marker.
-_FIXED_MARKER_TOKENS = frozenset({*JOIN_MARKER_KINDS, SqlassertToken.SQLASSERT_EXHAUSTIVE})
+_FIXED_MARKER_TOKENS = frozenset({SqlassertToken.SQLASSERT_JOIN_MARKER, SqlassertToken.SQLASSERT_EXHAUSTIVE})
 
 # Where a resolved case marker's span is recorded on its `Case` node.
 _EXHAUSTIVE_AT = "sqlassert.exhaustive_at"
@@ -201,6 +139,8 @@ _EXHAUSTIVE_AT = "sqlassert.exhaustive_at"
 _COLUMN_MARKER_OPENS: dict[str, ColumnMarkerKind] = {
     "/**ASSERT UNIQUE(": "unique",
     "/**ASSERT NOT NULL UNIQUE(": "key",
+    # `KEY` is a convenience alias for `NOT NULL UNIQUE`: strictly a non-null
+    # superkey, since minimality is not proved, and a relation may carry several.
     "/**ASSERT KEY(": "key",
     "/**ASSERT NOT NULL(": "not-null",
     "/**DECLARE UNIQUE(": "declared-unique",
@@ -217,11 +157,32 @@ _COLUMN_MARKER_OPENS: dict[str, ColumnMarkerKind] = {
     "/**DECLARE ENUM(": "declared-enum",
 }
 
+# Every marker literal sqlassert understands, and the token each becomes: the
+# single source of truth for what a marker is. The dialect tokenizes exactly
+# these, and `_unrecognized_markers` reports anything else shaped like one.
+# One token per family of markers: which marker of the family it is, is the
+# token's text, since the tokenizer writes a keyword as its literal here.
+#
+# `ASSERT` asks for a proof; `DECLARE` states a trusted Property Declaration.
+# A column marker carries a variable column list, so unlike the join marker
+# it cannot be one fixed `KEYWORDS` literal: only its open and close (`**/`)
+# are fixed text; the column list between them is ordinary SQL, parsed with
+# the parser's own identifier-list machinery once the open token is matched
+# (`_Parser._parse_select_query` below). A Foreign Key marker continues its
+# column list with `REFERENCES relation(col, ...)`, pairing columns by position:
+# `/**ASSERT FOREIGN KEY(a, b) REFERENCES t(x, y)**/`. A Functional Dependency
+# marker splits its list with `->`: `/**ASSERT DETERMINES(a, b -> c)**/`. An
+# Enumerated Domain marker names one column and the literals its non-null
+# values are drawn from: `/**ASSERT ENUM(status IN ('new', 'paid'))**/`.
+MARKERS = {
+    **dict.fromkeys(JOIN_MARKERS, SqlassertToken.SQLASSERT_JOIN_MARKER),
+    _EXHAUSTIVE_MARKER: SqlassertToken.SQLASSERT_EXHAUSTIVE,
+    **dict.fromkeys(_COLUMN_MARKER_OPENS, SqlassertToken.SQLASSERT_COLUMN_MARKER_OPEN),
+    "**/": SqlassertToken.SQLASSERT_MARKER_CLOSE,
+}
+
 # Column marker kinds that are Property Declarations rather than Assertions.
-DECLARED_KINDS: frozenset[ColumnMarkerKind] = frozenset({
-    "declared-unique", "declared-key", "declared-not-null", "declared-not-null-elements", "declared-foreign-key",
-    "declared-determines", "declared-enum",
-})
+DECLARED_KINDS: frozenset[ColumnMarkerKind] = frozenset(kind for kind in _COLUMN_MARKER_OPENS.values() if kind.startswith("declared-"))
 
 # Column marker kinds followed by `REFERENCES relation(col, ...)`.
 FOREIGN_KEY_KINDS: frozenset[ColumnMarkerKind] = frozenset({"foreign-key", "declared-foreign-key"})
@@ -270,10 +231,6 @@ _WRITTEN_AT = "sqlassert.written_at"
 # Tokens that end a set operation's operand but not the query: another
 # operator, or the parenthesis around the operand.
 _OPERAND_END_TOKENS = {TokenType.UNION, TokenType.INTERSECT, TokenType.EXCEPT, TokenType.R_PAREN}
-
-_COLUMN_MARKER_OPEN_TOKENS = {
-    MARKERS[open_]: kind for open_, kind in _COLUMN_MARKER_OPENS.items()
-}
 
 
 _INTEGER = re.compile(r"\d+")
@@ -506,7 +463,7 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
         def _parse_join(self, *args, **kwargs):
             if self._curr is not None and self._curr.token_type is SqlassertToken.SQLASSERT_EXHAUSTIVE:
                 raise self._misplaced_case_marker(self._curr)
-            if self._curr is None or self._curr.token_type not in JOIN_MARKER_KINDS:
+            if self._curr is None or self._curr.token_type is not SqlassertToken.SQLASSERT_JOIN_MARKER:
                 start = self._curr
                 join = super()._parse_join(*args, **kwargs)
                 # A comma join has no JOIN keyword a marker could precede.
@@ -517,7 +474,7 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
                         join.meta[_WRITTEN_AT] = Span.of(self.sql, start.start, self._prev.end + 1)
                 return join
 
-            kind = JOIN_MARKER_KINDS[self._curr.token_type]
+            kind = JOIN_MARKERS[self._curr.text]
             self._advance()
             span = self._span(self._prev)
             unattached = UnattachedMarker(
@@ -599,24 +556,24 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
         def _parse_column_markers(self) -> list[ColumnMarker]:
             """Every column marker at the cursor, consumed."""
             found: list[ColumnMarker] = []
-            while self._curr is not None and self._curr.token_type in _COLUMN_MARKER_OPEN_TOKENS:
-                kind = _COLUMN_MARKER_OPEN_TOKENS[self._curr.token_type]
+            while self._curr is not None and self._curr.token_type is SqlassertToken.SQLASSERT_COLUMN_MARKER_OPEN:
                 open_ = self._curr
+                kind = _COLUMN_MARKER_OPENS[open_.text]
                 self._advance()
 
                 dependent: tuple[str, ...] = ()
                 values: tuple[LiteralValue, ...] = ()
                 if kind in DETERMINES_KINDS:
-                    names, dependent = self._parse_marker_dependency(kind, open_)
+                    names, dependent = self._parse_marker_dependency(open_)
                 elif kind in ENUM_KINDS:
-                    names, values = self._parse_marker_domain(kind, open_)
+                    names, values = self._parse_marker_domain(open_)
                 else:
-                    names = self._parse_marker_columns(kind, open_)
+                    names = self._parse_marker_columns(open_)
                 referenced_relation, referenced_columns = None, ()
                 if kind in FOREIGN_KEY_KINDS:
-                    referenced_relation, referenced_columns = self._parse_marker_reference(kind, open_, len(names))
+                    referenced_relation, referenced_columns = self._parse_marker_reference(open_, len(names))
                 if not self._match(SqlassertToken.SQLASSERT_MARKER_CLOSE):
-                    raise self._malformed(kind, open_, "is not closed with **/")
+                    raise self._malformed(open_, "is not closed with **/")
 
                 whole = Span.of(self.sql, open_.start, self._prev.end + 1)
                 found.append(ColumnMarker(kind, names, whole, referenced_relation, referenced_columns, dependent, values))
@@ -668,51 +625,51 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
                 clause.meta[_SPAN] = (start.start, self._prev.end + 1)
             return key, clause
 
-        def _malformed(self, kind: ColumnMarkerKind, open_: Token, problem: str) -> UnattachedMarker:
+        def _malformed(self, open_: Token, problem: str) -> UnattachedMarker:
             """A column marker, opened by `open_`, that is not written as its kind requires."""
             span = self._span(open_)
-            return UnattachedMarker(f"the {MARKER_NOUNS[kind]} on line {span.line} {problem}", span, open_.text)
+            return UnattachedMarker(f"the {MARKER_NOUNS[_COLUMN_MARKER_OPENS[open_.text]]} on line {span.line} {problem}", span, open_.text)
 
         def _marker_identifier(self, identifier: exp.Identifier, open_: Token) -> str:
             if base == "postgres" and identifier.quoted and identifier.name != identifier.name.lower():
                 raise UnattachedMarker("case-sensitive quoted PostgreSQL identifiers are not supported", self._span(open_), open_.text)
             return identifier.name
 
-        def _distinct_columns(self, kind: ColumnMarkerKind, open_: Token, names: tuple[str, ...]) -> tuple[str, ...]:
+        def _distinct_columns(self, open_: Token, names: tuple[str, ...]) -> tuple[str, ...]:
             if len({name.lower() for name in names}) != len(names):
-                raise self._malformed(kind, open_, "names the same column more than once")
+                raise self._malformed(open_, "names the same column more than once")
             return names
 
-        def _parse_marker_columns(self, kind: ColumnMarkerKind, open_: Token) -> tuple[str, ...]:
+        def _parse_marker_columns(self, open_: Token) -> tuple[str, ...]:
             """A marker's column list after its opening parenthesis, through the closing one."""
             columns = self._parse_csv(self._parse_id_var)
             if not columns:
-                raise self._malformed(kind, open_, "names no columns")
-            names = self._distinct_columns(kind, open_, tuple(self._marker_identifier(column, open_) for column in columns))
+                raise self._malformed(open_, "names no columns")
+            names = self._distinct_columns(open_, tuple(self._marker_identifier(column, open_) for column in columns))
             if not self._match(TokenType.R_PAREN):
-                raise self._malformed(kind, open_, "is missing its closing parenthesis")
+                raise self._malformed(open_, "is missing its closing parenthesis")
             return names
 
-        def _parse_marker_dependency(self, kind: ColumnMarkerKind, open_: Token) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        def _parse_marker_dependency(self, open_: Token) -> tuple[tuple[str, ...], tuple[str, ...]]:
             """`determinant -> dependent`, each a column list, through the closing parenthesis."""
             determinant = tuple(self._marker_identifier(column, open_) for column in self._parse_csv(self._parse_id_var))
             if not determinant or not self._match(TokenType.ARROW):
-                raise self._malformed(kind, open_, "must list columns, then ->, then the columns they determine")
-            dependent = self._parse_marker_columns(kind, open_)
-            return self._distinct_columns(kind, open_, determinant), dependent
+                raise self._malformed(open_, "must list columns, then ->, then the columns they determine")
+            dependent = self._parse_marker_columns(open_)
+            return self._distinct_columns(open_, determinant), dependent
 
-        def _parse_marker_domain(self, kind: ColumnMarkerKind, open_: Token) -> tuple[tuple[str, ...], tuple[LiteralValue, ...]]:
+        def _parse_marker_domain(self, open_: Token) -> tuple[tuple[str, ...], tuple[LiteralValue, ...]]:
             """`column IN (literal, ...)`, through the marker's closing parenthesis."""
             column = self._parse_id_var(any_token=False)
             if column is None or not self._match(TokenType.IN) or not self._match(TokenType.L_PAREN):
-                raise self._malformed(kind, open_, "must be written as ENUM(column IN ('value', ...))")
+                raise self._malformed(open_, "must be written as ENUM(column IN ('value', ...))")
             expressions = tuple(self._parse_csv(self._parse_bitwise))
             if not self._match(TokenType.R_PAREN) or not self._match(TokenType.R_PAREN):
-                raise self._malformed(kind, open_, "must be written as ENUM(column IN ('value', ...))")
+                raise self._malformed(open_, "must be written as ENUM(column IN ('value', ...))")
             if not expressions:
-                raise self._malformed(kind, open_, "lists no values")
+                raise self._malformed(open_, "lists no values")
             values = self._distinct_literals(
-                expressions, lambda problem: self._malformed(kind, open_, problem),
+                expressions, lambda problem: self._malformed(open_, problem),
                 "lists NULL; NULL is never in an Enumerated Domain, and NOT NULL governs it", "lists", "",
             )
             return (self._marker_identifier(column, open_),), values
@@ -735,9 +692,9 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
                 values.append(value)
             return tuple(values)
 
-        def _parse_marker_reference(self, kind: ColumnMarkerKind, open_: Token, count: int) -> tuple[str, tuple[str, ...]]:
+        def _parse_marker_reference(self, open_: Token, count: int) -> tuple[str, tuple[str, ...]]:
             """`REFERENCES relation(col, ...)`, pairing `count` columns by position."""
-            missing = self._malformed(kind, open_, "must continue with REFERENCES relation(column, ...)")
+            missing = self._malformed(open_, "must continue with REFERENCES relation(column, ...)")
             if not self._match(TokenType.REFERENCES):
                 raise missing
             parts = [self._parse_id_var(any_token=False)]
@@ -749,9 +706,9 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
             if any("." in name for name in names):
                 raise UnattachedMarker("dots inside quoted relation identifiers are not supported", self._span(open_), open_.text)
             relation = ".".join(names)
-            columns = self._parse_marker_columns(kind, open_)
+            columns = self._parse_marker_columns(open_)
             if len(columns) != count:
-                raise self._malformed(kind, open_, f"pairs {count} column(s) with {len(columns)} referenced column(s) of {relation}")
+                raise self._malformed(open_, f"pairs {count} column(s) with {len(columns)} referenced column(s) of {relation}")
             return relation, columns
 
     return type(
@@ -980,7 +937,7 @@ def assertion_span(join: exp.Join) -> Span | None:
 
 
 def join_marker_kind(join: exp.Join) -> JoinMarkerKind | None:
-    """The kind (a value of `JOIN_MARKER_KINDS`) of the marker on this join, if any."""
+    """The kind (a value of `JOIN_MARKERS`) of the marker on this join, if any."""
     return join.meta.get(_JOIN_MARKER_KIND)
 
 

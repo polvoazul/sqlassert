@@ -12,7 +12,7 @@ domain language in `CONTEXT.md` and the architecture decisions in
 - `sql_parse.py` parses one SQL Program with SQLGlot and resolves assertion
   markers onto the `Join` nodes they mark. A marker is real syntax: a custom
   dialect tokenizes each join marker (`/**ASSERT UNIQUE**/`,
-  `/**ASSERT EXACTLY ONE**/`; `JOIN_MARKER_KINDS`) as a token of its own and the
+  `/**ASSERT EXACTLY ONE**/`; `JOIN_MARKERS`) as a token of its own and the
   join rule consumes it, so the grammar is what requires a marker to sit
   immediately before its join. The marker's `Span` (`provenance.py`: first
   and last line and column, from the tokens' source offsets) and kind are
