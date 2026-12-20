@@ -180,8 +180,10 @@ _SIZED_TEXT_KEEPS: tuple[TypeFamily, CastTarget, CastKind] = ("text", "sized tex
 # not say a failed implicit cast in a comparison raises; Databricks's say
 # both raise (docs/dialect-provenance.json).
 _SPARK = DialectSemantics(
+    # ANSI mode, Spark 4's default: overflow, division by zero and a failed
+    # cast, explicit or implicit, raise (certified on Spark 4.3).
     checked_arithmetic=True,
-    casts_raise=False,
+    checked_division=True,
     text_is_binary=True,  # UTF8_BINARY is the default collation.
     zoned_timestamp_is_instant=True,
     # Tentative: a DATE beside a TIMESTAMP (an instant) is its midnight in
@@ -328,7 +330,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         table_functions=(("unnest", ("unnest",)),),
     ),
     "databricks": replace(
-        _SPARK, checked_division=True, casts_raise=True,
+        _SPARK,
         # Certified on Apache Spark only; Databricks's docs do not say a sum meets NaN as a value.
         checked_sum=False,
     ),

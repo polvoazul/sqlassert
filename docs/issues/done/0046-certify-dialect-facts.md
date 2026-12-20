@@ -1,12 +1,12 @@
 # 46. Certify dialect facts against real engines
 
-- **State:** open
-- **Priority:** P3 (open): Open for the rest of Spark's facts (its CAST probes
-  and the zoned-timestamp probe).
+- **State:** done (2026-12-20)
+- **Priority:** P3 (done): Spark's CAST and zoned-timestamp probes were the last
+  local facts.
 - **Theme:** soundness
 - **Labels:** dialects, soundness
 - **Created:** 2026-11-08
-- **Related:** [44. v1 external integrations](done/0044-v1-external-integrations.md)
+- **Related:** [44. v1 external integrations](0044-v1-external-integrations.md)
 
 Every flag in `DialectSemantics` and every dialect Builtin entry
 (`strict`, `total`, `injective`) is a soundness claim. Today they are argued
@@ -39,9 +39,9 @@ supporting a new major version.
 
 ## Engines
 
-- [ ] Local engines in docker, certified: Postgres, MySQL (and MariaDB if
-  supported), DuckDB (in process), SQLite (in process), Spark (local),
-  Trino (484, done).
+- [x] Local engines in docker, certified: Postgres, MySQL (MariaDB is not
+  a modelled dialect), DuckDB (in process), SQLite (in process), Spark (4.3.0),
+  ClickHouse, Trino (484).
 - [x] Cloud warehouses (Snowflake, BigQuery, Databricks SQL, Redshift):
   `doc` provenance for now. The probes exist so they can be certified later
   with credentials.
@@ -70,6 +70,23 @@ assignment rejects the zoned-timestamp probe's text insert. Databricks stays
 `doc`.
 MySQL's NDB engine facts are `doc` (no NDB locally). Hive and Oracle are
 `doc`.
+
+## Status (2026-12-20): done
+
+Spark 4.3.0 is certified on the engine, every fact (12 undefined: constructs
+it cannot express). The CAST probes ran once Spark's CAST parsed as a CAST:
+SQLGlot reads it as a TRY_CAST (Spark 3, NULL for a failure), while Spark 4's
+ANSI mode raises. That read was weaker, not unsound: Spark's CAST lost its
+totality proofs (`CAST(sep AS BIGINT)` of a NOT NULL column is now non-null,
+`tests/not_null_values.sqltest`). It also meant the earlier `strict(TRY_CAST)`
+probe had run Spark's CAST (SQLGlot writes a TryCast there as `CAST`); it now
+writes `TRY_CAST`, and passes. The zoned-timestamp probe inserts CASTs, which
+ANSI store assignment accepts. The full run also showed Spark stronger than
+claimed: `/`, `div` and `%` by zero and a failed implicit cast raise, so
+`checked_division` and `casts_raise` hold, as in Databricks
+(`tests/dialect_warehouses.sqltest`); the certifier accepts Spark's
+`REMAINDER_BY_ZERO` and `DATATYPE_MISMATCH` errors. No fact was wrong in the
+unsound direction.
 
 ## Done when
 

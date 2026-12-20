@@ -344,6 +344,8 @@ _DATA_ERROR = (
     r"|explicit type casts|no function matches|best candidate|operator does not exist|cannot be applied|no matching signature|illegal_type_of_argument"
     # Trino's type errors: a known operator or function given an argument of the wrong type.
     r"|cannot apply operator|unexpected parameters \(.*\) for function|must evaluate to a|cannot check if"
+    # Spark's `%` by zero, and its type errors.
+    r"|remainder by zero|\[DATATYPE_MISMATCH\."
 )
 # Spellings SQLGlot does not write but parses to the Builtin's node.
 _SPELLINGS: dict[str, tuple[str, ...]] = {"//": ("{0} DIV {1}",)}
