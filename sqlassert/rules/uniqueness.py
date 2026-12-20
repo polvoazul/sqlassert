@@ -532,7 +532,7 @@ def _inverse(down: dict[Attribute, Attribute]) -> dict[Attribute, tuple[Attribut
 
 def _row_preserving(relation: ir.RelationExpr, source: ir.RelationExpr) -> _Delegation:
     """Each output row is one input row, so every input dependency holds."""
-    down: dict[Attribute, Attribute] = {own: upstream for own, upstream in _one_to_one(relation, source).items()}
+    down: dict[Attribute, Attribute] = dict(_one_to_one(relation, source))
     down[RowIdentity(relation)] = RowIdentity(source)
     return _Delegation(
         source, down, _inverse(down), "Determined in the input",
@@ -550,7 +550,7 @@ def _grouped(relation: ir.RelationExpr, source: ir.RelationExpr) -> _Delegation:
     value constant across the group); and to the Row Identity because one
     input row belongs to one output row.
     """
-    down: dict[Attribute, Attribute] = {own: upstream for own, upstream in _one_to_one(relation, source).items()}
+    down: dict[Attribute, Attribute] = dict(_one_to_one(relation, source))
     back = _inverse(down)
     back[RowIdentity(source)] = (RowIdentity(relation),)
     if isinstance(relation, ir.Aggregate):
@@ -767,8 +767,8 @@ def _functional_dependencies(relation: ir.RelationExpr) -> Result[Dependencies]:
     match relation:
         case ir.Filter(input=source, conjuncts=conjuncts):
             outputs = {upstream: own for own, upstream in _pass_through(relation, source).items()}
-            for determinant, dependent, evidence in _equality_dependencies(conjuncts, outputs, "WHERE"):
-                add(determinant, dependent, True, evidence)
+            for determinant, dependent, strict, evidence in _equality_dependencies(conjuncts, outputs, "WHERE"):
+                add(determinant, dependent, strict, evidence)
         case ir.Join():
             for determinant, dependent, strict, evidence in _join_dependencies(relation):
                 add(determinant, dependent, strict, evidence)
@@ -793,7 +793,7 @@ def _functional_dependencies(relation: ir.RelationExpr) -> Result[Dependencies]:
 
 
 def _equality_dependencies(conjuncts: tuple[ir.ScalarExpr, ...], outputs: dict[ir.OutputColumn, ir.OutputColumn], clause: str):
-    """Dependencies of conjuncts that hold on every row: `a = b` and
+    """Strict dependencies of conjuncts that hold on every row: `a = b` and
     `a IS NOT DISTINCT FROM b` both ways, `a = literal` (or IS NOT DISTINCT
     FROM it) and `a IS NULL` from the empty set, and `b = f(x...)` from
     `x...` (Paulley Claim 20) when f respects their equality."""
@@ -803,10 +803,10 @@ def _equality_dependencies(conjuncts: tuple[ir.ScalarExpr, ...], outputs: dict[i
             case ir.Or():
                 for column in _predicate_constants((conjunct,)):
                     if column in outputs:
-                        yield (), outputs[column], evidence
+                        yield (), outputs[column], True, evidence
                 for first, second in _predicate_equalities((conjunct,)):
                     if first in outputs and second in outputs and _identity_comparison(second).value:
-                        yield (outputs[first],), outputs[second], evidence
+                        yield (outputs[first],), outputs[second], True, evidence
             # An equality with a lossy cast, or under a collation, relates
             # values that differ: it gives no dependency (`fixes`).
             # IS NOT DISTINCT FROM equates NULLs too, so NULL agrees with NULL.
@@ -815,9 +815,9 @@ def _equality_dependencies(conjuncts: tuple[ir.ScalarExpr, ...], outputs: dict[i
                 | ir.NullSafeEquality(left=ir.ColumnRef(column=first) as left, right=ir.ColumnRef(column=second) as right)
             ) if first in outputs and second in outputs:
                 if fixes(right, left).value:
-                    yield (outputs[first],), outputs[second], evidence
+                    yield (outputs[first],), outputs[second], True, evidence
                 if fixes(left, right).value:
-                    yield (outputs[second],), outputs[first], evidence
+                    yield (outputs[second],), outputs[first], True, evidence
             case (
                 ir.Equality(left=ir.ColumnRef(column=column) as operand, right=ir.Constant() as constant)
                 | ir.Equality(left=ir.Constant() as constant, right=ir.ColumnRef(column=column) as operand)
@@ -825,9 +825,9 @@ def _equality_dependencies(conjuncts: tuple[ir.ScalarExpr, ...], outputs: dict[i
                 | ir.NullSafeEquality(left=ir.Constant() as constant, right=ir.ColumnRef(column=column) as operand)
             ) if column in outputs:
                 if fixes(operand, constant).value:
-                    yield (), outputs[column], evidence
+                    yield (), outputs[column], True, evidence
             case ir.IsNull(operand=ir.ColumnRef(column=column)) if column in outputs:
-                yield (), outputs[column], evidence
+                yield (), outputs[column], True, evidence
             case ir.Equality(left=left, right=right):
                 for target, value in ((left, right), (right, left)):
                     # The comparison must lose nothing, or `b` equals `f(x)` for values of `b` that differ.
@@ -835,11 +835,11 @@ def _equality_dependencies(conjuncts: tuple[ir.ScalarExpr, ...], outputs: dict[i
                         continue
                     inputs = respected_inputs(value).value
                     if inputs is not None and all(column in outputs for column in inputs):
-                        yield tuple(outputs[column] for column in inputs), outputs[target.column], evidence
+                        yield tuple(outputs[column] for column in inputs), outputs[target.column], True, evidence
                     # One-to-one: `b = a + 1` also gives b -> a, the comparison fixing each side.
                     source = reflected_column(value).value
                     if source in outputs:
-                        yield (outputs[target.column],), outputs[source], evidence
+                        yield (outputs[target.column],), outputs[source], True, evidence
             case _:
                 pass  # Other conjuncts only remove rows.
 
@@ -850,8 +850,7 @@ def _join_dependencies(join: ir.Join):
     outputs = _join_outputs(join)
     if join.kind == "semi":
         # The matched right row satisfies ON; only left columns are output.
-        for determinant, dependent, strict_evidence in _equality_dependencies(join.conjuncts, outputs, "ON"):
-            yield determinant, dependent, True, strict_evidence
+        yield from _equality_dependencies(join.conjuncts, outputs, "ON")
         yield from _matched_dependencies(join, outputs)
         return
     if join.kind == "anti":
@@ -874,8 +873,7 @@ def _join_dependencies(join: ir.Join):
             yield outer, right, True, Result(True, "A correlated scalar subquery's row depends only on the outer columns its WHERE reads", (join,))
     match join.kind:
         case "inner" | "cross":
-            for determinant, dependent, strict_evidence in _equality_dependencies(join.conjuncts, outputs, "ON"):
-                yield determinant, dependent, True, strict_evidence
+            yield from _equality_dependencies(join.conjuncts, outputs, "ON")
         case "left" | "right":
             yield from _outer_on_dependencies(join, outputs, padded_left=join.kind == "right")
         case "full":
