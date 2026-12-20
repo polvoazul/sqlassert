@@ -30,7 +30,7 @@ from sqlglot.tokens import TokenType
 
 from sqlassert import diagnostics as diag
 from sqlassert import ir
-from sqlassert_dbt.expectations import Expectation
+from sqlassert_dbt.expectations import Expectation, resolve
 from sqlassert_dbt.jinja import Rendered, Unrenderable, align, has_incremental_branch, render
 from sqlassert_dbt.manifest import Column, Relation
 from sqlassert_dbt.report import SchemaTest, needs_quoting, schema_entry
@@ -95,6 +95,15 @@ class Body:
         """The marker shapes in `raw_code`."""
         return tuple(_marker_shapes(self.raw_code))
 
+    def marker_at(self, offset: int) -> re.Match[str] | None:
+        return next((m for m in self.markers if m.start() == offset), None)
+
+    def line_markers(self, line: int) -> tuple[int, list[re.Match[str]]]:
+        """Where `line` starts, and the markers that start on it."""
+        start = _line_start(self, line)
+        end = self.text.find("\n", start) % (len(self.text) + 1)  # -1: the last line runs to the end.
+        return start, [m for m in self.markers if start <= m.start() < end]
+
 
 @dataclass(frozen=True)
 class Branches:
@@ -111,17 +120,16 @@ def branches(model: Relation, relations: Mapping[str, Relation], this: str | Non
     that relation instead of the model's own."""
     compiled = _strip_end(model.compiled_code or "")
     joined = ", ".join(cte.sql for cte in model.extra_ctes)
-    warnings: list[str] = []
     original, cut = (compiled, None) if not joined else _uninject(compiled, joined)
-    if original is None:
-        warnings.append(
-            "dbt's inlined ephemeral models could not be located in its compiled code, so their markers are analyzed as this model's"
-        )
+    warnings = () if original is not None else (
+        "dbt's inlined ephemeral models could not be located in its compiled code, so their markers are analyzed as this model's",
+    )
     injected = () if cut is None or not joined else ((cut[0], cut[0] + len(joined)),)
     two = model.materialized == "incremental" and has_incremental_branch(model.raw_code)
+    flags = (False, True) if two else (False,)
     renderings: dict[bool, Rendered] = {}
     failure: str | None = None
-    for incremental in (False, True) if two else (False,):
+    for incremental in flags:
         try:
             renderings[incremental] = render(model.raw_code, incremental=incremental, resolve=_resolver(model, relations))
         except Unrenderable as error:
@@ -137,26 +145,31 @@ def branches(model: Relation, relations: Mapping[str, Relation], this: str | Non
         # Tags this module cannot render (a project macro, a loop): text dbt
         # copied keeps its line, and text a tag wrote takes the tag's line.
         aligned = next(
-            (found for flag in ((False, True) if two else (False,)) if (found := align(model.raw_code, original, incremental=flag)) is not None),
+            (found for flag in flags if (found := align(model.raw_code, original, incremental=flag)) is not None),
             None,
         )
         if aligned is not None:
             lines = _raw_lines(model.raw_code, _compiled_sources(Rendered(original, aligned), len(compiled), cut, len(joined)))
     first = Body(compiled, model.raw_code, lines, injected)
     if not two:
-        return Branches((first,), None, tuple(warnings))
+        return Branches((first,), None, warnings)
     if taken is None or (not taken) not in renderings:
         reason = failure or "rendering the raw code did not reproduce dbt's compiled code"
-        return Branches((first,), f"the other is_incremental() branch was not analyzed: {reason}", tuple(warnings))
+        return Branches((first,), f"the other is_incremental() branch was not analyzed: {reason}", warnings)
     if this is not None:
         try:
             redirected = [
                 render(model.raw_code, incremental=flag, resolve=_resolver(model, relations, this)) for flag in (False, True)
             ]
         except Unrenderable as error:
-            return Branches((first,), f"the other is_incremental() branch was not analyzed: {error}", tuple(warnings))
-        return Branches(tuple(_inject(rendered, joined, model.raw_code) for rendered in redirected), None, tuple(warnings))
-    return Branches((first, _inject(renderings[not taken], joined, model.raw_code)), None, tuple(warnings))
+            return Branches((first,), f"the other is_incremental() branch was not analyzed: {error}", warnings)
+        return Branches(tuple(_inject(rendered, joined, model.raw_code) for rendered in redirected), None, warnings)
+    return Branches((first, _inject(renderings[not taken], joined, model.raw_code)), None, warnings)
+
+
+def _inlined_names(readers: Iterable[Relation], node: str) -> Iterator[str]:
+    """The CTE names `readers` inline the ephemeral model `node` under."""
+    return (match.group(1) for reader in readers for cte in reader.extra_ctes if cte.id == node and (match := _CTE_NAME.match(cte.sql)))
 
 
 def _raw_lines(raw: str, sources: Iterable[int]) -> tuple[int, ...]:
@@ -229,8 +242,6 @@ def _inject(rendered: Rendered, joined: str, raw_code: str) -> Body:
 
 
 def _resolver(model: Relation, relations: Mapping[str, Relation], this: str | None = None):
-    from sqlassert_dbt.expectations import resolve
-
     def resolved(function: str, arguments: tuple[object, ...], options: dict[str, object]) -> str:
         if function == "this":
             if model.relation_name is None:
@@ -241,9 +252,7 @@ def _resolver(model: Relation, relations: Mapping[str, Relation], this: str | No
             raise Unrenderable(f"{function}{arguments} does not resolve among the model's dependencies")
         target = relations[found]
         if target.materialized == "ephemeral":
-            name = next(
-                (match.group(1) for cte in model.extra_ctes if cte.id == found and (match := _CTE_NAME.match(cte.sql))), None,
-            )
+            name = next(_inlined_names((model,), found), None)
             if name is None:
                 raise Unrenderable(f"the ephemeral model {target.name} is not inlined")
             return name
@@ -523,7 +532,6 @@ class Builder:
     _lowered: dict[int, list[tuple[Diagnostic, bool]]] | None = None
     # Each Assertion's report, once checked: the tests' are found by their Assertion.
     _outcomes: dict[ir.Assertion, AssertionReport] = field(default_factory=dict)
-    _name_set: frozenset[str] | None = None
     # The Arena `check` analyzed the Program in, for a caller that inspects it further.
     _arena: Arena | None = None
     _read: set[str] = field(default_factory=set)
@@ -534,8 +542,13 @@ class Builder:
             self._branches[model.unique_id] = branches(model, self.relations, this)
         return self._branches[model.unique_id]
 
+    @cached_property
+    def own(self) -> dict[str, list[Expectation]]:
+        """The tests and constraints of each relation."""
+        return by_node(self.expectations)
+
     def facts(self, node: str) -> list[Expectation]:
-        found = [e for e in self.expectations if e.node == node and e.is_fact]
+        found = [e for e in self.own.get(node, ()) if e.is_fact]
         if self.trust_upstream_tests:
             return found
         self.untrusted.update(e.unique_id for e in found if e.kind == "test")
@@ -561,9 +574,8 @@ class Builder:
             if node in reached or node not in self.relations:
                 continue
             relation = reached[node] = self.relations[node]
-            tests = [e for e in self.expectations if e.node == node]
             if node in selected or self._is_view(relation) or relation.materialized == "ephemeral":
-                read = [*relation.depends_on, *(e.referenced for e in tests if e.referenced is not None)]
+                read = [*relation.depends_on, *(e.referenced for e in self.own.get(node, ()) if e.referenced is not None)]
                 self._read.update(read)
                 pending.extend(read)
         bodies: dict[str, list[tuple[Body, str]]] = {}
@@ -575,10 +587,7 @@ class Builder:
                 bodies[node] = [(found[0], relation.relation_name or relation.name)]
             elif node in selected:
                 bodies[node] = [(body, _synthetic(relation, index, self.dialect)) for index, body in enumerate(found)]
-        tests = {e.node: [] for e in self.expectations}
-        for e in self.expectations:
-            if e.asserted is not None and e.unprovable is None:
-                tests[e.node].append(e)
+        tests = {node: [e for e in found if e.asserted is not None and e.unprovable is None] for node, found in self.own.items()}
         # A body whose SQL alone does not parse stays out of the Program.
         for node, found in list(bodies.items()):
             for body, name in found:
@@ -803,10 +812,7 @@ class Builder:
             node for node in self.undeclared if _canonical(self.relations[node].relation_name, self.dialect) not in declared
         }
         # An incremental model's previous run is a name of sqlassert's own, unknown by nature.
-        previous_runs = tuple(
-            f"relation {_canonical(_previous(relation.relation_name, self.dialect), self.dialect)} "
-            for relation in self.relations.values() if relation.relation_name and relation.materialized == "incremental"
-        )
+        previous_runs = tuple(f"relation {name} " for name in self._previous_runs)
         return replace(conversion, diagnostics=tuple(
             d for d in conversion.diagnostics
             if not (d.code == diag.CATALOG_RELATION_NOT_FOUND and d.message.lower().startswith(previous_runs))
@@ -817,7 +823,7 @@ class Builder:
         with unknown columns is reported once as such, and a model's own
         table read through `{{ this }}` is unknown by nature."""
         assert self._ast is not None and self._conversion is not None
-        names = self._names()
+        names = self._names
         self.loose = []
         for diagnostic, warning in [
             *((d, False) for d in (*self._ast.diagnostics, *self._conversion.diagnostics)),
@@ -829,27 +835,39 @@ class Builder:
             if line is None or self._holding(line) is None:
                 self.loose.append((diagnostic, warning))
 
+    @cached_property
+    def _previous_runs(self) -> tuple[str, ...]:
+        """How the Program names every incremental model's previous run."""
+        return tuple(
+            _canonical(_previous(relation.relation_name, self.dialect), self.dialect)
+            for relation in self.relations.values() if relation.relation_name and relation.materialized == "incremental"
+        )
+
+    @cached_property
     def _names(self) -> frozenset[str]:
         """How the Program names every relation of the project, and every
         incremental model's previous run."""
-        if self._name_set is None:
-            names = {_canonical(relation.relation_name, self.dialect) for relation in self.relations.values()}
-            self._name_set = frozenset(names | {
-                _canonical(_previous(relation.relation_name, self.dialect), self.dialect)
-                for relation in self.relations.values() if relation.relation_name and relation.materialized == "incremental"
-            })
-        return self._name_set
+        return frozenset(_canonical(relation.relation_name, self.dialect) for relation in self.relations.values()).union(
+            self._previous_runs
+        )
 
     def _table(self, relation: Relation) -> str | None:
-        """A table's CREATE, when all its columns are known. Under a fetcher
-        too: a contract's table is declared, never fetched, so one the build
-        has not made yet keeps its columns (a connection only adds proofs)."""
+        """A table's CREATE, when all its columns are known: an enforced
+        contract's, typed, else the catalog's, typed where SQLGlot reads the
+        warehouse's type (untyped, nothing is assumed of its comparisons).
+        Under a fetcher too: a contract's table is declared, never fetched, so
+        one the build has not made yet keeps its columns (a connection only
+        adds proofs)."""
         if relation.relation_name is None:
             return None
-        columns = self._complete_columns(relation)
-        if columns is None:
-            return None
-        return f"create table {relation.relation_name} ({', '.join(columns)});"
+        typed = [(column.name, _type(column.data_type, self.dialect)) for column in relation.columns]
+        if not (relation.contract_enforced and typed and all(kind is not None for _, kind in typed)):
+            catalog = self.catalog_columns.get(relation.unique_id)
+            if catalog is None:
+                return None
+            typed = [(column.name, _type(column.data_type, self.dialect)) for column in catalog]
+        columns = ", ".join(" ".join(filter(None, (_identifier(name, self.dialect), kind))) for name, kind in typed)
+        return f"create table {relation.relation_name} ({columns});"
 
     # Reading results ----------------------------------------------------------
 
@@ -870,7 +888,7 @@ class Builder:
         if self._checked is None:
             self._checked = (
                 self._by_statement(report.assertions, _span_line),
-                self._by_statement(_flagged(report.diagnostics, report.warnings), lambda flagged: _line(flagged[0])),
+                self._by_statement(_flagged(report.diagnostics, report.warnings), _flagged_line),
             )
         assertions, diagnostics = self._checked
         found = []
@@ -878,7 +896,7 @@ class Builder:
             found.append((statement.body, BranchResult(
                 tests={**statement.unplaced, **self._tests(statement)},
                 markers=_markers(assertions.get(statement.first_line, ()), statement),
-                problems=_problems(diagnostics.get(statement.first_line, ()), statement, self._names()),
+                problems=_problems(diagnostics.get(statement.first_line, ()), statement, self._names),
             )))
         return found
 
@@ -970,7 +988,7 @@ class Builder:
                     "Root Select" if site == root else site.label, kind, text, item.evidence.explain(), site.trailing,
                     diff, tests,
                 ))
-            results.append(SuggestResult(tuple(found), _problems(self._suggest_problems(report, statement), statement, self._names())))
+            results.append(SuggestResult(tuple(found), _problems(self._suggest_problems(report, statement), statement, self._names)))
         return results
 
     def _suggest_problems(self, report: SuggestionReport, statement: Statement) -> list[tuple[Diagnostic, bool]]:
@@ -982,43 +1000,9 @@ class Builder:
         assert report.warnings[:len(lowered)] == lowered, "a SuggestionReport's warnings start with the Program's"
         if self._lowered is None:
             flagged = _flagged(self._ast.diagnostics + self._conversion.diagnostics, lowered)
-            self._lowered = self._by_statement(flagged, lambda flagged: _line(flagged[0]))
+            self._lowered = self._by_statement(flagged, _flagged_line)
         added = [(warning, True) for warning in report.warnings[len(lowered):] if (line := _line(warning)) is not None and statement.holds(line)]
         return [*self._lowered.get(statement.first_line, ()), *added]
-
-    def _complete_columns(self, relation: Relation) -> list[str] | None:
-        """Column definitions known to be all of a table's columns: an enforced
-        contract's, typed, else the catalog's, typed where SQLGlot reads the
-        warehouse's type. Otherwise the columns stay unknown."""
-        contract = self._contract_columns(relation)
-        if contract is not None:
-            return contract
-        columns = self.catalog_columns.get(relation.unique_id)
-        if columns is None:
-            return None
-        definitions = []
-        for column in columns:
-            name = _identifier(column.name, self.dialect)
-            try:
-                kind = exp.DataType.build(column.data_type or "", dialect=self.dialect) if column.data_type else None
-            except (SqlglotError, ValueError):
-                kind = None  # Untyped: nothing is assumed of its comparisons.
-            definitions.append(f"{name} {kind.sql(dialect=self.dialect)}" if kind is not None else name)
-        return definitions
-
-    def _contract_columns(self, relation: Relation) -> list[str] | None:
-        if not relation.contract_enforced or not relation.columns:
-            return None
-        if any(column.data_type is None for column in relation.columns):
-            return None
-        definitions = []
-        for column in relation.columns:
-            try:
-                kind = exp.DataType.build(column.data_type or "", dialect=self.dialect)
-            except (SqlglotError, ValueError):
-                return None
-            definitions.append(f"{_identifier(column.name, self.dialect)} {kind.sql(dialect=self.dialect)}")
-        return definitions
 
     def _declarations(self, program: ir.Program, knowledge: tuple[Property, ...], reached: Mapping[str, Relation]) -> list[Property]:
         """The fact tests and constraints of every relation, as Properties of its IR."""
@@ -1031,11 +1015,7 @@ class Builder:
         def relations_of(node: str) -> list[ir.NamedRelation]:
             relation = self.relations[node]
             if relation.materialized == "ephemeral":
-                names = {
-                    match.group(1).lower()
-                    for source in reached.values() for cte in source.extra_ctes
-                    if cte.id == node and (match := _CTE_NAME.match(cte.sql))
-                }
+                names = {name.lower() for name in _inlined_names(reached.values(), node)}
                 return [r for name in names for r in ctes.get(name, [])]
             canonical = _canonical(relation.relation_name, self.dialect)
             return [named[canonical]] if canonical in named else []
@@ -1071,6 +1051,14 @@ class Builder:
                         case None:
                             pass
         return declared
+
+
+def by_node(expectations: Iterable[Expectation]) -> dict[str, list[Expectation]]:
+    """`expectations` by the relation each is of, in order."""
+    found: dict[str, list[Expectation]] = {}
+    for e in expectations:
+        found.setdefault(e.node, []).append(e)
+    return found
 
 
 def _synthetic(model: Relation, index: int, dialect: str) -> str:
@@ -1113,15 +1101,15 @@ def _markers(assertions: Iterable[AssertionReport], statement: Statement) -> tup
         line = statement.local(span.line) if span is not None else None
         if span is None or line is None:
             continue
-        start = _line_start(body, line)
+        start, on_line = body.line_markers(line)
         offset = start + span.column - 1
         if body.in_injected(offset):
             continue
-        end = body.text.find("\n", start) % (len(body.text) + 1)  # -1: the last line runs to the end.
-        on_line = [m.start() for m in body.markers if start <= m.start() < end]
+        starts = [m.start() for m in on_line]
+        marker = body.marker_at(offset)
         found.append(MarkerResult(
-            line, raw_line_of(body, line, offset), on_line.index(offset) if offset in on_line else 0,
-            _marker_at(body, offset), assertion.outcome, _explained(assertion, statement),
+            line, raw_line_of(body, line, offset), starts.index(offset) if offset in starts else 0,
+            re.sub(r"\s+", " ", marker.group(0)) if marker else "", assertion.outcome, _explained(assertion, statement),
         ))
     return tuple(found)
 
@@ -1149,6 +1137,10 @@ def _flagged(diagnostics: Iterable[Diagnostic], warnings: Iterable[Diagnostic]) 
     return [*((d, False) for d in diagnostics), *((d, True) for d in warnings)]
 
 
+def _flagged_line(flagged: tuple[Diagnostic, bool]) -> int | None:
+    return _line(flagged[0])
+
+
 def _problems(flagged: Iterable[tuple[Diagnostic, bool]], statement: Statement, names: frozenset[str]) -> tuple[Problem, ...]:
     """The Diagnostics of a body's own SQL among `flagged` (each with whether
     it is a warning): those of another relation are reported with it, a
@@ -1168,6 +1160,14 @@ def _problems(flagged: Iterable[tuple[Diagnostic, bool]], statement: Statement, 
 
 def _identifier(name: str, dialect: str) -> str:
     return exp.to_identifier(name).sql(dialect=dialect)
+
+
+def _type(data_type: str | None, dialect: str) -> str | None:
+    """`data_type` as SQLGlot writes it, None when absent or unreadable."""
+    try:
+        return exp.DataType.build(data_type, dialect=dialect).sql(dialect=dialect) if data_type else None
+    except (SqlglotError, ValueError):
+        return None
 
 
 @cache
@@ -1262,21 +1262,11 @@ def _line_start(body: Body, line: int) -> int:
 
 def _line_offset(body: Body, line: int) -> int:
     """The offset where `line` of the body starts its first marker, or its first non-space."""
-    start = _line_start(body, line)
-    if start == len(body.text):
-        return start
-    end = body.text.find("\n", start)
-    end = len(body.text) if end < 0 else end
-    markers = [m for m in body.markers if start <= m.start() < end]
+    start, markers = body.line_markers(line)
     if markers:
         return markers[0].start()
-    stripped = len(body.text[start:end]) - len(body.text[start:end].lstrip())
-    return start + stripped
-
-
-def _marker_at(body: Body, offset: int) -> str:
-    match = next((m for m in body.markers if m.start() == offset), None)
-    return re.sub(r"\s+", " ", match.group(0)) if match else ""
+    text = body.text[start:].split("\n", 1)[0]
+    return start + len(text) - len(text.lstrip())
 
 
 def raw_line_of(body: Body, line: int, offset: int | None = None) -> int | None:
@@ -1290,7 +1280,7 @@ def raw_line_of(body: Body, line: int, offset: int | None = None) -> int | None:
     if body.lines is not None:
         found = body.lines[offset] if offset < len(body.lines) else 0
         return found or None
-    marker = next((m for m in body.markers if m.start() == offset), None)
+    marker = body.marker_at(offset)
     if marker is not None:
         text = marker.group(0)
         compiled = [m.start() for m in body.markers if m.group(0) == text and not body.in_injected(m.start())]
