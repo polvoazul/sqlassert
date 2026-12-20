@@ -19,13 +19,13 @@ from __future__ import annotations
 import csv
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sqlassert_dbt.expectations import Expectation, expectations
 from sqlassert_dbt.manifest import Catalog, CatalogTable, Column, Manifest, ManifestError, Relation, load_catalog, load_manifest
 from sqlassert_dbt.program import (
-    QUERY_MATERIALIZATIONS, Body, BranchResult, Builder, Suggested, SuggestResult, _canonical, raw_line_of,
+    QUERY_MATERIALIZATIONS, Body, BranchResult, Branches, Builder, Suggested, SuggestResult, _canonical, by_node, raw_line_of,
 )
 from sqlassert_dbt.report import (
     DbtReport, Location, MarkerOutcome, ModelSuggestion, Problem, Status, SchemaTest, SuggestReport, TestOutcome,
@@ -182,8 +182,9 @@ class _Analysis:
             builder.build(relation for relation in relations if relation.resource_type == "model" and self._unanalyzed(relation) is None)
             builder.check()
         self.builder = builder
+        by_relation = by_node(self.expectations)
         for relation in relations:
-            own = [e for e in self.expectations if e.node == relation.unique_id]
+            own = by_relation.get(relation.unique_id, [])
             if builder is None:
                 tests.extend(self._outcome(e, relation, Status.NOT_PROVED, "the project's dialect is not supported") for e in own)
                 continue
@@ -216,17 +217,9 @@ class _Analysis:
                 if unanalyzed is not None:
                     yield SuggestReport(dialect, (), (), (unanalyzed,))
                     continue
-                found: list[Problem] = []
                 bodies = builder.branches(relation)
-                for warning in bodies.warnings:
-                    found.append(Problem(EPHEMERAL_NOT_LOCATED, warning, "warning", Location(relation.original_file_path), relation.name))
-                if bodies.unrendered is not None:
-                    found.append(Problem(
-                        UNANALYZED_BRANCH, f"model {relation.name}: {bodies.unrendered}; only its hazards are listed",
-                        "warning", Location(relation.original_file_path), relation.name,
-                    ))
-                own = [e for e in self.expectations if e.node == relation.unique_id]
-                results = builder.suggest(suggester, relation, own, markers=bodies.unrendered is None)
+                found = _branch_problems(relation, bodies, "; only its hazards are listed")
+                results = builder.suggest(suggester, relation, builder.own.get(relation.unique_id, ()), markers=bodies.unrendered is None)
                 found.extend(self._problems(relation, list(zip(bodies.bodies, results))))
                 suggested = _combined(relation, results, complete=bodies.unrendered is None)
                 yield SuggestReport(dialect, (relation.name,), tuple(suggested), tuple(_unique(found)))
@@ -317,12 +310,7 @@ class _Analysis:
             return outcome
 
         found = builder.branches(relation)
-        for warning in found.warnings:
-            outcome.problems.append(Problem(EPHEMERAL_NOT_LOCATED, warning, "warning", Location(relation.original_file_path), relation.name))
-        if found.unrendered is not None:
-            outcome.problems.append(Problem(
-                UNANALYZED_BRANCH, f"model {relation.name}: {found.unrendered}", "warning", Location(relation.original_file_path), relation.name,
-            ))
+        outcome.problems.extend(_branch_problems(relation, found))
         results = builder.analyze(relation)
         complete = found.unrendered is None
 
@@ -369,11 +357,7 @@ class _Analysis:
             outcome, explanation = (Outcome.UNKNOWN, failed.explanation) if failed else (Outcome.PROVED, first.explanation)
             if outcome is Outcome.PROVED and unrendered is not None:
                 outcome, explanation = Outcome.UNKNOWN, f"{explanation}\nnot proved for every run: {unrendered}"
-            location = (
-                Location(relation.original_file_path, first.raw_line) if first.raw_line is not None
-                else Location(relation.compiled_path or relation.original_file_path, first.line)
-            )
-            found.append(MarkerOutcome(relation.name, location, first.marker, outcome, explanation))
+            found.append(MarkerOutcome(relation.name, _location(relation, first.raw_line, first.line), first.marker, outcome, explanation))
         return found
 
     def _problems(self, relation: Relation, results: list[tuple[Body, BranchResult]] | list[tuple[Body, SuggestResult]]) -> list[Problem]:
@@ -381,12 +365,7 @@ class _Analysis:
         for body, result in results:
             for problem in result.problems:
                 diagnostic = problem.diagnostic
-                if problem.raw_line is not None:
-                    location = Location(relation.original_file_path, problem.raw_line)
-                elif problem.line is not None:
-                    location = Location(relation.compiled_path or relation.original_file_path, problem.line)
-                else:
-                    location = Location(relation.original_file_path)
+                location = _location(relation, problem.raw_line, problem.line)
                 message = _raw_lines_in(diagnostic.message, body) if problem.raw_line is not None else diagnostic.message
                 message = _DBT_ADVICE.sub(_dbt_advice, message)
                 found.append(Problem(diagnostic.code, message, "warning" if problem.warning else "error", location, relation.name))
@@ -395,12 +374,28 @@ class _Analysis:
 
 @dataclass
 class _ModelOutcome:
-    tests: list[TestOutcome]
-    markers: list[MarkerOutcome]
-    problems: list[Problem]
+    tests: list[TestOutcome] = field(default_factory=list)
+    markers: list[MarkerOutcome] = field(default_factory=list)
+    problems: list[Problem] = field(default_factory=list)
 
-    def __init__(self) -> None:
-        self.tests, self.markers, self.problems = [], [], []
+
+def _branch_problems(relation: Relation, branches: Branches, consequence: str = "") -> list[Problem]:
+    """The warnings about which of a model's branches were analyzed, and how."""
+    where = Location(relation.original_file_path)
+    found = [Problem(EPHEMERAL_NOT_LOCATED, warning, "warning", where, relation.name) for warning in branches.warnings]
+    if branches.unrendered is not None:
+        found.append(Problem(UNANALYZED_BRANCH, f"model {relation.name}: {branches.unrendered}{consequence}", "warning", where, relation.name))
+    return found
+
+
+def _location(relation: Relation, raw_line: int | None, line: int | None) -> Location:
+    """Where a finding is: the model file's `raw_line` when known, else the
+    compiled file's `line`, else the model file."""
+    if raw_line is not None:
+        return Location(relation.original_file_path, raw_line)
+    if line is not None:
+        return Location(relation.compiled_path or relation.original_file_path, line)
+    return Location(relation.original_file_path)
 
 
 def _catalog_columns(
@@ -502,10 +497,7 @@ def _combined(relation: Relation, results: list[SuggestResult], *, complete: boo
     placed.sort(key=lambda pair: (order[pair[0].suggest_type], pair[1] or pair[0].line, pair[0].line))
     return [
         ModelSuggestion(
-            relation.name,
-            Location(relation.original_file_path, raw_line) if raw_line is not None
-            else Location(relation.compiled_path or relation.original_file_path, item.line),
-            item.suggest_type.value, item.label, item.kind, item.text, item.explanation, item.diff,
+            relation.name, _location(relation, raw_line, item.line), item.suggest_type.value, item.label, item.kind, item.text, item.explanation, item.diff,
             *_schema_tests(relation, item.tests),
         )
         for item, raw_line in placed
