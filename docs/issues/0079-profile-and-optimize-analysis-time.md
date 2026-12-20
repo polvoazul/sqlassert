@@ -60,6 +60,47 @@ A large public dbt project (about 2,900 models), every proof the same:
 | check (`analyze_project`) | 505 s, 18.6 GB (profiled) | about 130 s, 5.5 GB |
 | suggest, every model | did not finish in 38 min | 454 s, 19 GB |
 
+## Past 400 views (2026-12-20)
+
+Profiled at 1000 views, two quadratic terms were left, each a walk down the
+whole chain once per view:
+
+- **Row lineage** (`nullability._row_lineage`, about 70% of the time at 400
+  views, and nearly all the memory). Each view's ON condition asks whether
+  it rejects the row a column comes from, so each view built the flat set of
+  every column below it, each paired with the Aliases above it: `n` sets of
+  up to `n` elements, copied up level by level. Now a column's lineage is
+  built once and shared: its columns outside any view or CTE, and under each
+  Alias of a view or CTE it enters, the lineages of that relation's columns,
+  which do not depend on what is above. Two lineages share a row when they
+  meet on a column outside every Named Relation or through the same Alias
+  (`_share_a_row`, memoized). Same answers: the flat set was exactly the
+  pairs this nests.
+- **Declared types in lowering** (`_declared_type`, 17% at 1000 views once
+  the lineage was fixed). Each view's comparison `b.id = a.v` asks whether
+  `a.v` may be composite, walking pass-through columns down to the CREATE
+  TABLE. Every column walked now keeps the answer.
+
+`scripts/benchmark_view_chain_analysis.py` now also prints CPU seconds and
+analyzes the checkout it runs from (it imported the installed package, so a
+worktree measured the main checkout). Measured on a heavily loaded machine
+(load average 100 to 280), so CPU seconds are the figure to compare; wall
+time is shown as measured:
+
+| Views | Before: wall | CPU | Peak RSS | After: wall | CPU | Peak RSS |
+|---|---|---|---|---|---|---|
+| 50 | 0.84 s | 0.25 s | 74 MiB | 0.92 s | 0.21 s | 73 MiB |
+| 100 | 1.48 s | 0.51 s | 85 MiB | 1.4 s | 0.35 s | 82 MiB |
+| 200 | 4.61 s | 1.57 s | 116 MiB | 2.67 s | 0.65 s | 96 MiB |
+| 400 | 26 s | 7.9 s | 256 MiB | 5.3 s | 1.28 s | 129 MiB |
+| 1000 | 398 s | 104 s | 1.8 GiB | 15.7 s | 3.8 s | 225 MiB |
+| 2000 | | | | 26 s | 8.4 s | 357 MiB |
+
+400 to 1000 views now costs 2.9 times the CPU (was 13.2) and 1000 to 2000
+2.2 times; memory grows about 130 KiB a view. What is left is spread
+evenly (closure, nullability, SQLGlot parsing, lowering), sqlglot parsing
+a slightly growing share.
+
 ## Done
 
 - `Engine.session`: one frame per analysis call and a raised recursion limit
@@ -67,7 +108,8 @@ A large public dbt project (about 2,900 models), every proof the same:
   `inspect.Signature.bind`; the Stratum check reads the innermost active
   Stratum of a relation, not the whole active stack.
 - Nullability: `_row_lineage` cached per outer request (cached per step it
-  kept overlapping sets, quadratic in chain depth: 8.3 GiB at 400 views);
+  kept overlapping sets, quadratic in chain depth: 8.3 GiB at 400 views),
+  then built once per column and shared (below).
   a relation's input columns cached.
 - Foreign keys: entering a named relation, coverage is asked onto the one
   upstream target left, so every reader of a view shares the answer (each
@@ -108,8 +150,6 @@ A large public dbt project (about 2,900 models), every proof the same:
   about 7.5 s each on the large project, three times, because `replace` on a
   Program drops the cached node set. Carry it over when the replacement only
   adds assertions and declarations, or ask for it once.
-- **Past 400 views** time still grows faster than linearly (400 to 1000
-  views: 12.8 times the time for 2.5 times the depth). Profile at 1000.
 - **Whole-project suggest, the rest:** at 500 models, Program building 32%
   (lowering 16 s, sqlglot parsing 11 s), Rewrites and Hazards found up front
   30%, marker key search 38% (half of it finding the columns every key
