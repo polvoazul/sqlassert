@@ -584,15 +584,11 @@ def _select_tokens(select: exp.Select, source: Source) -> tuple[int, int] | None
 def _right_side_used(join: ir.Join, node: exp.Join) -> bool:
     """Whether anything in the join's Select Expression but its own ON may
     read a column of its right side. Unknown counts as used."""
-    select = node.parent
+    select = _explicit_join_select(node)
     name = node.this.alias_or_name.lower()
-    if not isinstance(select, exp.Select) or not name or not join.right.is_schema_complete or node.args.get("using"):
+    if select is None or not name or not join.right.is_schema_complete:
         return True
-    if node.args.get("method"):
-        return True  # NATURAL: the condition is implicit.
     columns = {column.name.lower() for column in join.right.output_columns}
-    if any(isinstance(item, exp.Star) for item in select.expressions):
-        return True
     on = node.args.get("on")
     for column in select.find_all(exp.Column):
         if on is not None and _within(column, on):
@@ -604,6 +600,15 @@ def _right_side_used(join: ir.Join, node: exp.Join) -> bool:
         for other in select.args.get("joins") or ()
         for identifier in other.args.get("using") or ()
     )
+
+
+def _explicit_join_select(node: exp.Join) -> exp.Select | None:
+    """The Select of a join whose condition and every column read are
+    written out: no USING, no NATURAL, and no `*` in its select list."""
+    select = node.parent
+    if not isinstance(select, exp.Select) or node.args.get("using") or node.args.get("method"):
+        return None
+    return None if any(isinstance(item, exp.Star) for item in select.expressions) else select
 
 
 def _right_or_full_join_follows(node: exp.Join) -> bool:
@@ -710,16 +715,12 @@ def _grouping_is_projection(
     edits, caveats = list(moved[0]), list(moved[1])
     for position, item in enumerate(node.expressions):
         name = quoted(item.alias if isinstance(item, exp.Alias) else _written(item, source, dialect))
-        rewritten = _one_row(item, name, position, dialect, types)
+        rewritten = _one_row(item, name, position, source, dialect, types)
         if rewritten is None:
             return None
-        replacements, item_caveats = rewritten
-        item_edits = _one_row_edits(replacements, source, dialect)
-        if item_edits is None:
-            return None
-        edits.extend(item_edits)
-        caveats.extend(item_caveats)
-        if replacements and not isinstance(item, exp.Alias):
+        edits.extend(rewritten[0])
+        caveats.extend(rewritten[1])
+        if rewritten[0] and not isinstance(item, exp.Alias):
             caveats.append(_renamed(name, position))
     names = quoted_all(written_sql(expression, dialect) for expression in expressions)
     message = (
@@ -763,15 +764,12 @@ def _having_into_where(
     ANDed into WHERE or written as a WHERE in GROUP BY's place; and what the
     replacements may change, as for an item (no column to cast)."""
     clause = source.tokens_of(having)
-    rewritten = _one_row(having.this, "HAVING", None, dialect, types)
+    rewritten = _one_row(having.this, "HAVING", None, source, dialect, types)
     if clause is None or rewritten is None or clause[0] + 1 > clause[1]:
         return None
-    replacements, caveats = rewritten
+    edits, caveats = rewritten
     first, last = clause[0] + 1, clause[1]
     start = source.start(first)
-    edits = _one_row_edits(replacements, source, dialect)
-    if edits is None:
-        return None
     condition = apply_edits(source.sql[start:source.end(last)], [replace(edit, start=edit.start - start, end=edit.end - start) for edit in edits])
     # In WHERE, a changed value decides which rows pass: rare, and caveated.
     caveats = [replace(caveat, text=f"{caveat.text}, so WHERE may keep other rows or fail") for caveat in caveats]
@@ -789,36 +787,20 @@ def _having_into_where(
     return (*deleted, *anded), caveats
 
 
-@dataclass(frozen=True)
-class _OneRowValue:
-    """An aggregate call's value over one row: `target`, the call or the
-    IGNORE or RESPECT NULLS around it, is written as 1 (`count(*)`), as
+def _one_row_edit(
+    target: Expr, call: exp.AggFunc, form: Literal["one", "case", "argument"], argument: Expr | None, whole: bool,
+    source: Source, dialect: str,
+) -> Edit | None:
+    """An aggregate call written as its value over one row: `target`, the
+    call or the IGNORE or RESPECT NULLS around it, as 1 (`count(*)`), as
     `CASE WHEN x IS NULL THEN 0 ELSE 1 END` (`count(x)`), or as its argument
-    `argument` (none for `count(*)`). `whole`: the call is its select item's
-    whole expression."""
-
-    target: Expr
-    call: exp.AggFunc
-    form: Literal["one", "case", "argument"]
-    whole: bool
-    argument: Expr | None
-
-
-def _one_row_edits(values: list[_OneRowValue], source: Source, dialect: str) -> list[Edit] | None:
-    """Each of `values` written as its one-row value (`_one_row_edit`); None
-    when one cannot be."""
-    edits = [_one_row_edit(value, source, dialect) for value in values]
-    return None if any(edit is None for edit in edits) else [edit for edit in edits if edit is not None]
-
-
-def _one_row_edit(value: _OneRowValue, source: Source, dialect: str) -> Edit | None:
-    """The call written as its one-row value: its argument's text, verbatim,
-    in parentheses inside an expression unless it is a column, literal, call
-    or CASE. The call is written `name(...)` or, as an ODBC escape, `{fn
+    `argument`'s text, verbatim, in parentheses inside an expression (not
+    `whole`, its select item's whole expression) unless it is a column,
+    literal, call or CASE. The call is written `name(...)` or, as an ODBC escape, `{fn
     name(...)}`; its argument without DISTINCT or ALL before it, nor IGNORE
     or RESPECT NULLS or BigQuery's HAVING MAX or MIN after it. None when the
     text left does not parse back to the argument."""
-    tokens = source.tokens_of(value.target if span(value.target) is not None else value.call)
+    tokens = source.tokens_of(target if span(target) is not None else call)
     if tokens is None:
         return None
     first, last = tokens
@@ -830,7 +812,7 @@ def _one_row_edit(value: _OneRowValue, source: Source, dialect: str) -> Edit | N
     closing = source.closing(name + 1) if source.is_(name + 1, TokenType.L_PAREN) else None
     if closing is None or closing > end:
         return None
-    if value.form == "one":
+    if form == "one":
         return source.replace(first, last, "1")
     argument_first, argument_last = name + 2, closing - 1
     if source.is_(argument_first, TokenType.DISTINCT, TokenType.ALL):
@@ -843,20 +825,20 @@ def _one_row_edit(value: _OneRowValue, source: Source, dialect: str) -> Edit | N
     having = source.top_level(argument_first, argument_last, TokenType.HAVING)
     if having:
         argument_last = having[0] - 1
-    if argument_last < argument_first or value.argument is None:
+    if argument_last < argument_first or argument is None:
         return None
-    argument = source.text(argument_first, argument_last)
+    text = source.text(argument_first, argument_last)
     try:
-        parsed = sqlglot.parse_one(argument, read=dialect)
+        parsed = sqlglot.parse_one(text, read=dialect)
     except sqlglot.errors.ParseError:
         return None
-    if parsed.sql(dialect=dialect) != value.argument.sql(dialect=dialect):
+    if parsed.sql(dialect=dialect) != argument.sql(dialect=dialect):
         return None
     moved = [(argument_first, argument_last)]
-    if value.form == "case":
-        return source.replace(first, last, f"CASE WHEN {argument} IS NULL THEN 0 ELSE 1 END", moved)
-    atomic = isinstance(value.argument, exp.Column | exp.Literal | exp.Paren | exp.Func | exp.Case | exp.Null | exp.Boolean)
-    return source.replace(first, last, argument if value.whole or atomic else f"({argument})", moved)
+    if form == "case":
+        return source.replace(first, last, f"CASE WHEN {text} IS NULL THEN 0 ELSE 1 END", moved)
+    atomic = isinstance(argument, exp.Column | exp.Literal | exp.Paren | exp.Func | exp.Case | exp.Null | exp.Boolean)
+    return source.replace(first, last, text if whole or atomic else f"({text})", moved)
 
 
 # Argument types whose sum and average over one row are the argument's value,
@@ -875,11 +857,12 @@ _AVERAGED_EXACTLY = {
 
 
 def _one_row(
-    item: Expr, name: str, position: int | None, dialect: str, types: dict[str, str | None],
-) -> tuple[list[_OneRowValue], list[Caveat]] | None:
-    """Each aggregate call in `item`, output as `name` at `position`, and its value over
-    one row, and what each replacement may change in its type, overflow or
-    precision; None when an aggregate has no such form here.
+    item: Expr, name: str, position: int | None, source: Source, dialect: str, types: dict[str, str | None],
+) -> tuple[list[Edit], list[Caveat]] | None:
+    """The edits writing each aggregate call in `item`, output as `name` at
+    `position`, as its value over one row (`_one_row_edit`), and what each
+    replacement may change in its type, overflow or precision; None when an
+    aggregate has no such form here, or its edit cannot be placed.
 
     count(*) is 1 and count(x) is 1 unless x is NULL, an integer literal's
     type rather than count's; sum(x) and avg(x) are x for a numeric x, of
@@ -902,7 +885,7 @@ def _one_row(
     if any(_within(call.find_ancestor(exp.Select), item) for call in item.find_all(exp.AggFunc)):
         return None
     caveats: list[Caveat] = []
-    values: list[_OneRowValue] = []
+    edits: list[Edit] = []
     for call in list(item.find_all(exp.AggFunc)):
         target: Expr = call
         while isinstance(target.parent, exp.IgnoreNulls | exp.RespectNulls):
@@ -960,8 +943,11 @@ def _one_row(
                 f"{name} runs its arithmetic in {narrowed_to}, not {aggregate}'s result type, "
                 f"and may {risk} where the aggregate's did not"
             )))
-        values.append(_OneRowValue(target, call, form, whole, argument if form != "one" else None))
-    return values, caveats
+        edit = _one_row_edit(target, call, form, argument, whole, source, dialect)
+        if edit is None:
+            return None
+        edits.append(edit)
+    return edits, caveats
 
 
 def _redundant_grouping(
@@ -1148,10 +1134,8 @@ def _self_join(
     (`_same_rows`) and whose columns read through `b` are pure (`_pure`).
     The edits delete the join, qualify each `b.x` with `a`, and write the
     other conjuncts, as written but for `b`, in WHERE or each guard."""
-    if join.kind not in {"inner", "left"} or not isinstance(join.right, ir.Alias) or node.args.get("using") or node.args.get("method"):
-        return None
-    select = node.parent
-    if not isinstance(select, exp.Select) or any(isinstance(item, exp.Star) for item in select.expressions):
+    select = _explicit_join_select(node)
+    if join.kind not in {"inner", "left"} or not isinstance(join.right, ir.Alias) or select is None:
         return None
     pairs, _ = _cross_equalities(join)
     keys: dict[ir.OutputColumn, ir.OutputColumn] = {}  # The relation's key column, by the left column equal to it.

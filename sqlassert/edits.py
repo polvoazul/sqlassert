@@ -121,17 +121,6 @@ class Source:
                 return current
         return None
 
-    def opening(self, index: int) -> int | None:
-        """The token that opens the nesting level token `index` closes."""
-        depth = 0
-        for current in range(index, -1, -1):
-            kind = self.tokens[current].token_type
-            depth += kind in _CLOSES
-            depth -= kind in _OPENS
-            if depth == 0:
-                return current
-        return None
-
     def top_level(self, first: int, last: int, *types: TokenType) -> list[int]:
         """The tokens of `types` from `first` through `last` outside every
         nesting level that opens there. An AND that closes a BETWEEN is not one."""
