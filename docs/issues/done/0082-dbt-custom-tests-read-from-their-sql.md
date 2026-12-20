@@ -101,7 +101,12 @@ the tested relation (matched as dbt wrote its `relation_name`), through
 CTEs and derived tables that only project or filter it (or group it, under
 the filter shapes), to one of `c is null`, `c not in (literals)`,
 `group by k having count(*) > 1` or `qualify row_number() over (partition
-by k) > 1`, optionally behind `select * from` a CTE. Every other conjunct of
+by k) > 1` (or `rn > 1` over a query that outputs that row number), or
+dbt's `relationships` anti-join (child `left join` an unfiltered parent,
+keeping `parent.f is null`, the child filtered `c is not null`): Referential
+Coverage. Optionally behind `select * from` a CTE. A CTE sees only the CTEs
+before it, and names (CTEs, aliases) compare as the dialect normalizes them,
+so a quoted name is not matched by another case. Every other conjunct of
 a WHERE is a filter: the test is proved by the Property but declares
 nothing (`c is not null` aside where the shape ignores NULL `c`). Anything
 else is refused with its reason, which the report shows: a clause not

@@ -104,7 +104,7 @@ def _test(test: Test, relations: Mapping[str, Relation], dialect: str | None) ->
         name, kwargs = _DBT_EXPECTATIONS[expectation], {**kwargs, **_expectation_kwargs(kwargs)}
     match name:
         case None:
-            return _read(base, test, relations[node], dialect, "a singular test names no Property")
+            return _read(base, test, relations, node, dialect, "a singular test names no Property")
         case "unique" | "not_null" | "accepted_values" | "relationships":
             column = _column(kwargs.get("column_name") or test.column_name)
             if column is None:
@@ -122,7 +122,7 @@ def _test(test: Test, relations: Mapping[str, Relation], dialect: str | None) ->
                 unprovable=unprovable, not_a_fact=weakness,
             )
         case _:
-            return _read(base, test, relations[node], dialect, f"the {name} test maps to no Property by its name")
+            return _read(base, test, relations, node, dialect, f"the {name} test maps to no Property by its name")
     match name:
         case "unique":
             return replace(base, asserted="unique", declared="unique", columns=(column,), unprovable=unprovable, not_a_fact=weakness)
@@ -146,8 +146,9 @@ def _test(test: Test, relations: Mapping[str, Relation], dialect: str | None) ->
             )
 
 
-def _read(base: Expectation, test: Test, relation: Relation, dialect: str | None, unnamed: str) -> Expectation:
-    """`test` as the Property its compiled SQL checks of `relation`."""
+def _read(base: Expectation, test: Test, relations: Mapping[str, Relation], node: str, dialect: str | None, unnamed: str) -> Expectation:
+    """`test` as the Property its compiled SQL checks of relation `node`."""
+    relation = relations[node]
     if test.compiled_code is None:
         why = "it has no compiled code; run `dbt compile`"
     elif relation.relation_name is None:
@@ -155,13 +156,14 @@ def _read(base: Expectation, test: Test, relation: Relation, dialect: str | None
     elif dialect is None:
         why = "the project's dialect is not supported"
     else:
-        why = read_test_sql(test.compiled_code, relation.relation_name, dialect)
+        named = {r.relation_name: r.unique_id for r in relations.values() if r.relation_name is not None}
+        why = read_test_sql(test.compiled_code, relation.relation_name, dialect, named)
     if not isinstance(why, Reading):
         return replace(base, asserted=None, declared=None, unprovable=f"{unnamed}, and its SQL is not read as one: {why}")
     filtered = f"its SQL checks only the rows where {' and '.join(why.filters)}" if why.filters else None
     return replace(
         base, asserted=why.asserted, declared=why.declared, columns=why.columns, values=why.values,
-        unprovable=_threshold_unprovable(test), not_a_fact=_weakness(test) or filtered,
+        referenced=why.referenced, referenced_columns=why.referenced_columns, unprovable=_threshold_unprovable(test), not_a_fact=_weakness(test) or filtered,
     )
 
 
