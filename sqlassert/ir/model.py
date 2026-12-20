@@ -1067,17 +1067,8 @@ class Program:
 
     def relation_of(self, columns: frozenset[OutputColumn]) -> RelationExpr | None:
         """The parent relation shared by every column, or None when they span several or none."""
-        if columns in self._relations_of:
-            return self._relations_of[columns]
         parents = {self.column_to_parent_relation_index.get(column) for column in columns}
-        found = None if len(parents) != 1 or None in parents else next(iter(parents))
-        self._relations_of[columns] = found
-        return found
-
-    @cached_property
-    def _relations_of(self) -> dict[frozenset[OutputColumn], RelationExpr | None]:
-        """`relation_of`'s answers so far: every analysis call asks it of its arguments."""
-        return {}
+        return None if len(parents) != 1 or None in parents else next(iter(parents))
 
 
 def _reach(starts: Sequence[Node], nodes: dict[Node, None]) -> tuple[Node, ...]:

@@ -91,6 +91,15 @@ A large public dbt project (about 2,900 models), every proof the same:
   live on the Body.
 - Rewrites: an unused CTE's tokens are found only for unused CTEs; tokens by
   position by bisection (whole-project suggest 834 s to 454 s).
+- `Program.extended` adds assertions, declarations and unsupported nodes and
+  carries over the node walk, relations and column index; `replace` walked
+  the whole Program again for each new Program. A large dbt project's check
+  walked it three times (14.5 s CPU), now once (4.9 s); check 277 s to 264 s
+  CPU on a loaded machine, every outcome the same.
+- `relation_of`'s cache dropped: on the large project's check, 312k calls
+  over 39.6k column sets (87% hits), but CPU time and peak RSS are the same
+  without it (245.9 s and 5.34 GiB cached, 245.3 s and 5.32 GiB not): the
+  answer is a few dict lookups, no cheaper than the cache's own.
 - Dropped: freezing the cycle collector for a session (6 s of 130 s on the
   large project, but it unfroze the host process's frozen heap).
 
@@ -104,18 +113,12 @@ A large public dbt project (about 2,900 models), every proof the same:
   the Arena; what it adds is discarded when the model is done), writing
   through what is about relations outside the model's body. Not worth it
   yet: only a whole-project suggest of a very large project needs it.
-- **`Program.nodes()`** walks the whole Program once per Program object:
-  about 7.5 s each on the large project, three times, because `replace` on a
-  Program drops the cached node set. Carry it over when the replacement only
-  adds assertions and declarations, or ask for it once.
 - **Past 400 views** time still grows faster than linearly (400 to 1000
   views: 12.8 times the time for 2.5 times the depth). Profile at 1000.
 - **Whole-project suggest, the rest:** at 500 models, Program building 32%
   (lowering 16 s, sqlglot parsing 11 s), Rewrites and Hazards found up front
   30%, marker key search 38% (half of it finding the columns every key
   holds).
-- **`relation_of`'s cache** keeps every column set asked; its keys are the
-  analysis cache's own, so it should cost one slot each: measure.
 - **A wide-project benchmark in CI**, so a regression on a real project
   shows, not only on the chain.
 - Earlier leads still worth a look: `copy.deepcopy` of SQLGlot trees during
