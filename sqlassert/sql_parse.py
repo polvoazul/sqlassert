@@ -430,6 +430,9 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
     # do not remove it, and do not add a fallback that carries on without the
     # hook.
     class _Parser(parent.Parser):  # ty: ignore[missing-attribute]
+        # SQLGlot reads Spark's CAST as a TRY_CAST (Spark 3's default); with
+        # ANSI mode on, Spark 4's default, a failed CAST raises (ADR 0006).
+        STRICT_CAST = parent.Parser.STRICT_CAST or base == "spark"  # ty: ignore[missing-attribute]
         # The case marker is a primary expression of its own, so it attaches
         # to whatever expression follows it, which must be a simple CASE.
         PRIMARY_PARSERS = {

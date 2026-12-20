@@ -69,6 +69,15 @@ SELECT CAST(n AS VARCHAR) AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
 -- case: a_builtin_is_non_null_when_its_total_arguments_are__try_cast_n_as_varchar_duckdb_outcome_unknown
 SELECT TRY_CAST(n AS VARCHAR) AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
 
+-- case: a_builtin_is_non_null_when_its_total_arguments_are__cast_in_spark
+-- Spark 4's CAST raises under ANSI mode (certified on Spark 4.3.0), its
+-- TRY_CAST gives NULL: not one node, as SQLGlot reads Spark 3's CAST.
+-- dialect: spark
+SELECT CAST(s AS BIGINT) AS c, TRY_CAST(sep AS BIGINT) AS tc, CAST(sep AS BIGINT) AS sc FROM t
+/**ASSERT NOT NULL(c)**/  --~ UNKNOWN
+/**ASSERT NOT NULL(tc)**/  --~ UNKNOWN
+/**ASSERT NOT NULL(sc)**/  --~ PROVED
+
 -- case: a_builtin_is_non_null_when_its_total_arguments_are__concat_ws_s_m_duckdb_outcome_proved
 SELECT concat_ws(',', s, m) AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
 

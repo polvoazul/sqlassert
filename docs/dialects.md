@@ -323,12 +323,14 @@ DuckDB oracle. A dialect changes only the inputs the rules read, through the
 flags above, so a dialect's analysis is sound when (a) the rules are, which
 the oracle checks, and (b) each flag it sets is true of that dialect. (b) is
 established fact by fact ("Certifying facts"): on the engine where one runs locally,
-from vendor documentation otherwise (BigQuery, Redshift, Spark and Databricks
+from vendor documentation otherwise (BigQuery, Redshift and Databricks
 `checked_arithmetic`, and Snowflake, BigQuery, Redshift and Databricks
-`checked_division`: overflow and division by zero raise, in Spark and
-Databricks under ANSI mode, their default;
+`checked_division`: overflow and division by zero raise, in
+Databricks under ANSI mode, its default;
 `TRY_`, `SAFE_` and `DIV0` variants are separate functions SQLGlot parses
-apart), and not at all for a tentative fact. So (b) is established only in a
+apart), and not at all for a tentative fact. Spark's CAST is a CAST: SQLGlot
+reads it as a TRY_CAST (Spark 3's meaning, NULL for a failure), but under
+ANSI mode, Spark 4's default, a failed CAST raises (certified on Spark 4.3.0). So (b) is established only in a
 high-support dialect ("Support levels").
 
 Where a flag is *weaker* than DuckDB's (MySQL, Spark, warehouse text,
@@ -812,9 +814,8 @@ type families probed (`families`) and those the engine rejected at bind time
 reason to claim less. A probe that passes replaces a `doc` or `tentative` provenance. A weak setting (unchecked arithmetic, text not
 compared by identity) claims nothing and has none.
 `tests/test_dialect_certification.py` checks that every fact has one, that
-every fact of a local engine (DuckDB, SQLite, PostgreSQL, MySQL, ClickHouse, Trino)
-that is not tentative is certified on an engine (Spark's on an engine or
-documented), and reruns the DuckDB and SQLite probes.
+every fact of a local engine (DuckDB, SQLite, PostgreSQL, MySQL, ClickHouse, Trino,
+Spark) that is not tentative is certified on an engine, and reruns the DuckDB and SQLite probes.
 
 ### Every engine at once
 
@@ -898,9 +899,8 @@ The drivers (`psycopg[binary]`, `pymysql`, `clickhouse-connect`, `trino`,
 dependencies; install them where the script runs (MySQL is reached at its
 port, so MySQL server 8.4 and 9 images work the same way; 8.0 is not supported). Wait for a
 container to accept connections before probing. Spark (4.3, ANSI mode on by
-default) runs through its Thrift server and PyHive; a full run certifies all
-but the zoned timestamp probe, whose INSERT of text into a TIMESTAMP is
-rejected under ANSI store assignment (that fact stays `doc`). Not certified on an engine: Databricks, Hive,
+default) runs through its Thrift server and PyHive; its zoned timestamp probe
+inserts CASTs, since ANSI store assignment rejects text in a TIMESTAMP. Not certified on an engine: Databricks, Hive,
 Oracle, MySQL's NDB engine, and the cloud warehouses, whose probes exist for
 when credentials do.
 
