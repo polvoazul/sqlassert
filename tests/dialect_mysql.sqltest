@@ -5,9 +5,9 @@
 -- The default collations ignore case, so distinct strings may compare equal;
 -- a COLLATE is unsupported. `||` is OR: the
 -- default sql_mode has no PIPES_AS_CONCAT (ADR 0006). A
--- comparison of non-null operands is non-null; arithmetic is not modelled as
--- checked (`-x` of the least BIGINT is an exact DECIMAL), and division by zero
--- is NULL in any mode. A sum or avg of non-null values is non-null: an
+-- comparison of non-null operands is non-null; arithmetic is checked (an
+-- overflow raises, text reads as a number), but division by zero is NULL in
+-- any mode, and so is text past max_allowed_packet (`concat`, `replace`, `lpad`). A sum or avg of non-null values is non-null: an
 -- integer sum is an exact DECIMAL, and a DOUBLE holds no infinity or NaN.
 -- greatest() and least() are NULL when any argument is. An ENUM column
 -- holds only its members, which lose trailing spaces. MySQL 8.4 ignores a
@@ -31,17 +31,21 @@ SELECT n FROM t WHERE id = 1 AND (n = 1 OR m = 2) /**ASSERT UNIQUE(n)**/  --~ PR
 -- case: concat_is_null_when_an_argument_is
 SELECT concat(s, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN, unknown-function "concat()"
 
--- case: concat_of_non_null_arguments_is_non_null
-SELECT concat(n, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED, unknown-function "concat()"
+-- case: concat_of_non_null_arguments_may_be_null
+-- NULL past max_allowed_packet.
+SELECT concat(n, 'x') AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN, unknown-function "concat()"
 
 -- case: a_comparison_of_non_null_operands_is_non_null
 SELECT n > 0 AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
 
--- case: addition_is_not_modelled_as_checked
-SELECT n + 1 AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
+-- case: addition_is_checked
+SELECT n + 1 AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
+
+-- case: division_by_a_non_zero_literal_is_non_null
+SELECT n / 2 AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
 
 -- case: division_may_be_null
-SELECT n / 2 AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
+SELECT 2 / n AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
 
 -- case: text_under_the_default_collation_may_equal_distinct_strings
 SELECT s FROM t WHERE s IN ('a', 'b') AND s = 'B' /**ASSERT ENUM(s IN ('a'))**/  --~ UNKNOWN

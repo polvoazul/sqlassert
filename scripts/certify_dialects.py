@@ -145,8 +145,8 @@ def candidate_facts(dialect: str) -> tuple[Fact, ...]:
     """The facts the strong reading of each weak flag would add: probed only to report."""
     meaning = semantics(dialect)
     strong = replace(
-        meaning, checked_arithmetic=True, checked_division=True, checked_sum=True, casts_raise=True, text_is_binary=True, unscaled_decimal=False,
-        zoned_timestamp_is_instant=True,
+        meaning, checked_arithmetic=True, checked_cast=True, checked_division=True, checked_sum=True, casts_raise=True, text_is_binary=True,
+        unscaled_decimal=False, zoned_timestamp_is_instant=True, text_overflow_is_null=False,
     )
     claimed = {fact.name for fact in facts(dialect, meaning)}
     return tuple(fact for fact in facts(dialect, strong) if fact.name not in claimed)
@@ -165,6 +165,8 @@ _BIGINT_MAX = _cast("9223372036854775807", "BIGINT")
 _BIGINT_MIN = _cast("-9223372036854775808", "BIGINT")
 _HUGE_DOUBLE = exp.Mul(this=_cast("1e308", "DOUBLE"), expression=_cast("10", "DOUBLE"))
 _X = exp.Literal.string("x")
+_ABC = exp.Literal.string("abc")
+_TEXT_INT = ("VARCHAR", "INT")
 
 
 @dataclass(frozen=True)
@@ -180,6 +182,11 @@ class _Shape:
     overflow: tuple[tuple[Expr, ...], ...] = ()
     bad: tuple[tuple[Expr, ...], ...] = ()
     extra: tuple[tuple[str, Expr], ...] = ()
+    # Each parameter's type where they differ (`left(text, n)`); else `type` for each.
+    types: tuple[str, ...] = ()
+
+    def type_at(self, index: int) -> str:
+        return self.types[index] if index < len(self.types) else self.type
 
 
 _IMPLICIT_CAST = _Shape("INT", (_n(1), _n(2)), bad=((_n(1), _X),))
@@ -187,9 +194,9 @@ _SHAPES: dict[str, _Shape] = {
     **{name: _IMPLICIT_CAST for name in ("<>", ">", ">=", "<", "<=", "&", "|", "^", "<<", ">>")},
     "LIKE": _Shape("VARCHAR", (exp.Literal.string("a"), exp.Literal.string("a")), bad=((_n(1), _X),)),
     "ILIKE": _Shape("VARCHAR", (exp.Literal.string("a"), exp.Literal.string("a")), bad=((_n(1), _X),)),
-    "+": _Shape("BIGINT", (_n(1), _n(2)), overflow=((_BIGINT_MAX, _n(1)),), bad=((_HUGE_DOUBLE, exp.Neg(this=_HUGE_DOUBLE)),)),
-    "-": _Shape("BIGINT", (_n(1), _n(2)), overflow=((_BIGINT_MIN, _n(1)),), bad=((_HUGE_DOUBLE, _HUGE_DOUBLE),)),
-    "*": _Shape("BIGINT", (_n(1), _n(2)), overflow=((_BIGINT_MAX, _n(2)),), bad=((_HUGE_DOUBLE, _cast("0", "DOUBLE")),)),
+    "+": _Shape("BIGINT", (_n(1), _n(2)), overflow=((_BIGINT_MAX, _n(1)), (_HUGE_DOUBLE, exp.Neg(this=_HUGE_DOUBLE)))),
+    "-": _Shape("BIGINT", (_n(1), _n(2)), overflow=((_BIGINT_MIN, _n(1)), (_HUGE_DOUBLE, _HUGE_DOUBLE))),
+    "*": _Shape("BIGINT", (_n(1), _n(2)), overflow=((_BIGINT_MAX, _n(2)), (_HUGE_DOUBLE, _cast("0", "DOUBLE")))),
     "unary -": _Shape("BIGINT", (_n(1),), overflow=((_BIGINT_MIN,),)),
     "/": _Shape("INT", (_n(4), _n(2)), bad=((_n(1), _n(0)),)),
     "//": _Shape("INT", (_n(4), _n(2)), bad=((_n(1), _n(0)),)),
@@ -219,6 +226,20 @@ _SHAPES: dict[str, _Shape] = {
     "floor": _Shape("DOUBLE", (exp.Literal.number("1.5"),), bad=((_X,),)),
     "ceil": _Shape("DOUBLE", (exp.Literal.number("1.5"),), bad=((_X,),)),
     "round": _Shape("DOUBLE", (exp.Literal.number("1.5"),), bad=((_X,),)),
+    "sign": _Shape("BIGINT", (_n(-2),), bad=((_X,),)),
+    "left": _Shape("VARCHAR", (_ABC, _n(2)), types=_TEXT_INT, bad=((_ABC, _n(-5)), (_ABC, _X))),
+    "right": _Shape("VARCHAR", (_ABC, _n(2)), types=_TEXT_INT, bad=((_ABC, _n(-5)), (_ABC, _X))),
+    "substring": _Shape("VARCHAR", (_ABC, _n(2), _n(1)), types=("VARCHAR", "INT", "INT"), bad=((_ABC, _n(10), _n(1)), (_ABC, _n(1), _n(-1)), (_ABC, _X, _n(1)))),
+    "pad": _Shape("VARCHAR", (_ABC, _n(5), exp.Literal.string("0")), types=("VARCHAR", "INT", "VARCHAR"), bad=((_ABC, _n(-1), exp.Literal.string("0")),)),
+    "replace": _Shape("VARCHAR", (_ABC, exp.Literal.string("b"), exp.Literal.string("x")), bad=((_ABC, _ABC, exp.Literal.string("")),)),
+    "translate": _Shape("VARCHAR", (_ABC, exp.Literal.string("b"), exp.Literal.string("x")), bad=((_ABC, _ABC, exp.Literal.string("")),)),
+    "reverse": _Shape("VARCHAR", (_ABC,)),
+    "initcap": _Shape("VARCHAR", (_ABC,)),
+    "str_position": _Shape("VARCHAR", (_ABC, exp.Literal.string("b")), bad=((_ABC, exp.Literal.string("z")),)),
+    **{name: _Shape("DATE", (_cast("2020-01-01", "DATE"),), bad=((_X,),)) for name in (
+        "year", "month", "day", "quarter", "week", "day_of_week", "day_of_year", "dayofweek_iso", "dayname", "monthname",
+    )},
+    **{name: _Shape("TIMESTAMP", (_cast("2020-01-01 10:00:00", "TIMESTAMP"),), bad=((_X,),)) for name in ("hour", "minute", "second")},
     "nullif": _Shape("INT", (_n(1), _n(2))),
     "to_base64": _Shape("VARBINARY", (_cast("a", "VARBINARY"),)),
     "timestamp": _Shape("DATE", (_cast("2020-01-01", "DATE"),)),
@@ -242,12 +263,18 @@ def _shape(name: str, dialect: str) -> _Shape:
 
 
 # The flag each Builtin's totality and injectivity rest on (`functions/table.py`).
-_ARITHMETIC = {"+", "-", "*", "unary -", "CAST", "abs", "floor", "ceil", "round"}
+_ARITHMETIC = {"+", "-", "*", "unary -", "abs", "floor", "ceil", "round", "sign"}
+_DATE_PARTS = {
+    "year", "month", "day", "quarter", "week", "day_of_week", "day_of_year", "dayofweek_iso", "dayname", "monthname", "hour", "minute", "second",
+}
 _DIVISION = {"/", "//", "%"}
 _TEXT = {
     "||": "make `||` CONSERVATIVE in functions/table.py", "concat": "make concat CONSERVATIVE in functions/table.py",
     "concat_ws": "make concat_ws CONSERVATIVE in functions/table.py",
-    "trim": "empty_string_is_null=True",
+    "trim": "empty_string_is_null=True", "reverse": "empty_string_is_null=True", "initcap": "empty_string_is_null=True",
+    "translate": "empty_string_is_null=True", "left": "casts_raise=False", "right": "casts_raise=False", "substring": "casts_raise=False",
+    "pad": "text_overflow_is_null=True", "replace": "text_overflow_is_null=True",
+    "str_position": "make str_position non-total in functions/table.py",
     **{name: f"make {name} non-total in functions/table.py" for name in ("lower", "upper", "length")},
 }
 
@@ -255,6 +282,8 @@ _TEXT = {
 def _total_flag(name: str) -> str:
     if name in _ARITHMETIC:
         return "checked_arithmetic=False"
+    if name == "CAST" or name in _DATE_PARTS:
+        return "checked_cast=False"
     if name in _DIVISION:
         return "checked_division=False"
     return _TEXT.get(name, "casts_raise=False")
@@ -296,7 +325,7 @@ def _builtin_facts(dialect: str, meaning: DialectSemantics) -> Iterable[Fact]:
 
         def null_at(arguments: Sequence[Expr], positions: Iterable[int]) -> tuple[Expr, ...]:
             nulls = set(positions)
-            return tuple(_cast(exp.null(), shape.type) if i in nulls else argument for i, argument in enumerate(arguments))
+            return tuple(_cast(exp.null(), shape.type_at(i)) if i in nulls else argument for i, argument in enumerate(arguments))
 
         label = builtin.name
         group = f"function({node.__name__})"
@@ -340,6 +369,8 @@ _OVERFLOW_ERROR = r"(?i)overflow|out of range|out-of-range"
 _DATA_ERROR = (
     _OVERFLOW_ERROR + r"|division by (zero|0)|divide by zero|divided by zero|cannot be cast|cannot cast|could not convert"
     r"|conversion error|invalid input syntax|invalid (numeric|value|number|literal)|cannot parse|cannot convert|incorrect .* value|truncated"
+    # A length argument out of range (Postgres's `substring(s FROM 1 FOR -1)`, ClickHouse's `rpad(s, -1, '0')`).
+    r"|negative substring length|padded length .* is negative|must be in the range"
     r"|explicit type casts|no function matches|best candidate|operator does not exist|cannot be applied|no matching signature|illegal_type_of_argument"
     # Trino's type errors: a known operator or function given an argument of the wrong type.
     r"|cannot apply operator|unexpected parameters \(.*\) for function|must evaluate to a|cannot check if"
