@@ -35,11 +35,10 @@ One line per issue; how to work on them is in [README.md](README.md). Issues 11 
 - [73. Pending lowering and classification decisions](0073-pending-lowering-and-classification-decisions.md) — open (P3, needs decisions: QUALIFY and windows, VALUES, computed types, table functions, set operations, join keys, Unproved Join Reason)
 - [46. Certify dialect facts against real engines](0046-certify-dialect-facts.md) — open (probes, runner and provenance done; DuckDB, SQLite, Postgres, MySQL, ClickHouse, Trino certified; Spark 4.3 partly: CAST and zoned-timestamp probes left)
 - [82. dbt: read what a custom generic test checks from its SQL](0082-dbt-custom-tests-read-from-their-sql.md) — open (P3: project wrappers of built-in tests map to no Property; recognize exact failing-row shapes)
-- [85. Rename the Fan Trap and Chasm Trap hazards: they fire on one join, the textbook traps need two](0085-rename-fan-trap-and-chasm-trap-hazards.md) — open (P3, needs decision: naming; candidate "Inflated Aggregate")
 
 ## Order
 
-Done: 14, 16, 17, 18, 19, 20, 21, 22, 24, 26, 28, 29, 27 Part 1, 30, 31, 32, 33, 34, 35, 36, 38, 40, 41, 44, 47, 48, 50, 55, 56, 15, 23, 45, 70, 71, 75, 80, 81. Closed: 25 (its targets were deleted by 24; the oracle covers soundness).
+Done: 14, 16, 17, 18, 19, 20, 21, 22, 24, 26, 28, 29, 27 Part 1, 30, 31, 32, 33, 34, 35, 36, 38, 40, 41, 44, 47, 48, 50, 55, 56, 15, 23, 45, 70, 71, 75, 80, 81, 85. Closed: 25 (its targets were deleted by 24; the oracle covers soundness).
 
 Priorities:
 
@@ -54,8 +53,6 @@ Priorities:
   Property from its compiled SQL).
 - **P3, needs decisions:** #73 (pending lowering and classification
   decisions, each with alternatives).
-- **P3, needs decision:** #85 (rename the Fan Trap and Chasm Trap hazards;
-  they fire on one join, the textbook traps need two).
 - **P3, provisional (not prioritized yet):** #60-67.
 - **Integrations:** #44 (v1: `check` CLI, dialects, dbt) is done; the rest of
   #43 is backlog.
@@ -128,3 +125,4 @@ Priorities:
 - [75. Make `--explain` lead to the cause](done/0075-make-explain-lead-to-the-cause.md)
 - [80. Builtin properties as functions of their arguments, one cast table per dialect](done/0080-builtin-properties-as-functions-and-one-cast-table.md)
 - [81. One function table: each function's typing and properties, decided for every dialect](done/0081-one-function-table.md)
+- [85. Rename the Fan Trap and Chasm Trap hazards: they fire on one join, the textbook traps need two](done/0085-rename-fan-trap-and-chasm-trap-hazards.md)

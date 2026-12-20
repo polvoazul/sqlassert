@@ -13,7 +13,7 @@ A subsequent `SUM(payments.amount)` then counts the same payment more than
 once. [Aggregation Consistency Errors in Semantic Layers and How to Avoid
 Them](https://arxiv.org/abs/2307.00417) describes this as double counting from
 join fanout. The product already has a default **Many-to-many join** Hazard
-for a subset of unmarked joins and a separate aggregate **Fan trap** Hazard.
+for a subset of unmarked joins and a separate aggregate **Possibly inflated aggregate** Hazard.
 Measure prevalence and warning volume before expanding the default behavior
 or adding an explicit marker for intentional many-to-many joins.
 

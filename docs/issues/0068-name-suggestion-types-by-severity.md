@@ -12,7 +12,7 @@
 `suggest` reports three types: rewrite, marker and hazard (`SuggestType`).
 The command's name and "suggestion" read as optional advice, softer than a
 hazard. In practice a hazard is the strongest of the three: SQL whose result
-is probably not what its author meant (a fan trap, an arbitrary LIMIT, a
+is probably not what its author meant (an inflated aggregate, an arbitrary LIMIT, a
 query that never returns a row, a grouping key not selected). A rewrite is
 a simplification, a marker a fact worth writing down. Someone skimming the
 output can take the order of severity backwards.

@@ -44,5 +44,5 @@ sqlassert suggest my_query.sql    # what can already be proved, and what looks w
 | [`analyze(sql)`](python.md) | Python API: prove a SQL Program's markers from its `CREATE` statements, in your test suite. |
 | [`analyze_database`](python.md) | The same, with tables, keys and views read from a live catalog (metadata only, never rows). |
 | [`sqlassert check`](cli.md#sqlassert-check) | CLI for CI: text, JSON, SARIF and GitHub annotation output, `pyproject.toml` config. |
-| [`sqlassert suggest`](cli.md#sqlassert-suggest) | Lists provable markers, proved rewrites, and hazards (fan traps, chasm traps, arbitrary LIMIT, ...). |
+| [`sqlassert suggest`](cli.md#sqlassert-suggest) | Lists provable markers, proved rewrites, and hazards (inflated aggregates, arbitrary LIMIT, ...). |
 | [`sqlassert-dbt`](dbt.md) | Checks a dbt project from its manifest and skips the tests the SQL proves. |

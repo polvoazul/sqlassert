@@ -23,7 +23,7 @@ from customers
   on orders.customer_id = customers.id;
 ```
 
-`UNIQUE` catches the fan trap, a many-to-many join that multiplies both sides. A direction says which side is safe to aggregate: after `customers JOIN orders`, `sum(orders.amount)` is right but `sum(customers.credit)` counts each customer once per order. When `UNIQUE` is proved, its explanation names the input that was unique.
+`UNIQUE` catches a many-to-many join, which multiplies both sides. A direction says which side is safe to aggregate: after `customers JOIN orders`, `sum(orders.amount)` is right but `sum(customers.credit)` counts each customer once per order. When `UNIQUE` is proved, its explanation names the input that was unique.
 
 The marker is just a SQL comment. Your SQL remains valid SQL and can still run normally. `sqlassert` reads the query separately and validates that the input is provably unique for the join keys. A SEMI or ANTI join outputs no right rows, so no cardinality marker applies to it (`cardinality-on-filtering-join`).
 

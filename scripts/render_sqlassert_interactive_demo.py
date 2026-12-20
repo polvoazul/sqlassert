@@ -10,7 +10,7 @@ import tempfile
 
 CLI = Path(__file__).resolve().parents[1] / ".venv/bin/sqlassert"
 STEPS = (
-    ("Fan Trap", "fan-trap.sql", (7, 8), "Multiple refunds can make the same payment count more than once."),
+    ("Possibly Inflated Aggregate", "inflated-aggregate.sql", (7, 8), "Multiple refunds can make the same payment count more than once."),
     ("INNER JOIN", "inner-join.sql", (9,), "Every order has a customer, so the outer join can be simplified."),
     ("Redundant Join", "redundant-join.sql", (6,), "The coupon contributes no columns and cannot multiply orders."),
     ("Annotate", "inner-join.sql", (9,), "Save the proof as a marker, then check it in CI."),

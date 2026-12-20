@@ -66,9 +66,9 @@ def test_the_cli_lists_hazards_last(tmp_path, capsys):
     assert "Arbitrary LIMIT" in last
 
 
-# Join traps (issue 41) --------------------------------------------------------
+# Inflated aggregates (issues 41, 85) ----------------------------------------------
 
-TRAPS = """
+JOINED = """
 CREATE TABLE customers (id INTEGER PRIMARY KEY, credit INTEGER);
 CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER);
 CREATE TABLE payments (id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER);
@@ -82,26 +82,26 @@ INSERT INTO orders VALUES (10, 1, 5), (11, 1, 7);
 INSERT INTO payments VALUES (20, 1, 3), (21, 1, 4);
 """
 
-FAN = "SELECT o.customer_id, sum(p.amount) AS s FROM orders o JOIN payments p ON p.customer_id = o.customer_id GROUP BY o.customer_id"
-CHASM = "SELECT c.id, sum(c.credit) AS s FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.id"
+POSSIBLY_INFLATED = "SELECT o.customer_id, sum(p.amount) AS s FROM orders o JOIN payments p ON p.customer_id = o.customer_id GROUP BY o.customer_id"
+INFLATED = "SELECT c.id, sum(c.credit) AS s FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.id"
 
 
 def concerns(sql: str) -> list[Concern]:
     """The hazards of `sql` but its many-to-many joins, tested on their own below."""
-    return [hazard.concern for hazard in suggest(TRAPS + sql).hazards if hazard.concern is not Concern.MANY_TO_MANY]
+    return [hazard.concern for hazard in suggest(JOINED + sql).hazards if hazard.concern is not Concern.MANY_TO_MANY]
 
 
 @pytest.mark.parametrize(
     ("sql", "true_total", "concern"),
-    [(FAN, 7, Concern.FAN_TRAP), (CHASM, 100, Concern.CHASM_TRAP)],
-    ids=["fan", "chasm"],
+    [(POSSIBLY_INFLATED, 7, Concern.POSSIBLY_INFLATED_AGGREGATE), (INFLATED, 100, Concern.INFLATED_AGGREGATE)],
+    ids=["possibly-inflated", "inflated"],
 )
-def test_a_trap_is_a_hazard_and_multiplies_the_total_on_data(sql: str, true_total: int, concern: Concern):
+def test_an_inflated_aggregate_is_a_hazard_and_multiplies_the_total_on_data(sql: str, true_total: int, concern: Concern):
     assert concerns(sql) == [concern]
-    # The trap reports the join under the aggregate; it is not a hazard twice.
+    # The hazard reports the join under the aggregate; it is not a hazard twice.
     assert joins(sql) == []
     connection = duckdb.connect()
-    connection.execute(TRAPS + ROWS)
+    connection.execute(JOINED + ROWS)
     (_, total), = connection.execute(sql).fetchall()
     assert total == 2 * true_total  # Each row was counted twice.
 
@@ -110,21 +110,21 @@ def test_a_trap_is_a_hazard_and_multiplies_the_total_on_data(sql: str, true_tota
     ("sql", "concern"),
     [
         # Every aggregate: the join is wrong either way.
-        ("SELECT max(c.credit) AS m FROM customers c JOIN orders o ON o.customer_id = c.id", Concern.CHASM_TRAP),
-        ("SELECT count(DISTINCT p.amount) AS n FROM orders o JOIN payments p ON p.customer_id = o.customer_id", Concern.FAN_TRAP),
-        # count(*) counts the join's rows: only a many-to-many join is a trap for it.
-        ("SELECT count(*) AS n FROM orders o JOIN payments p ON p.customer_id = o.customer_id", Concern.FAN_TRAP),
+        ("SELECT max(c.credit) AS m FROM customers c JOIN orders o ON o.customer_id = c.id", Concern.INFLATED_AGGREGATE),
+        ("SELECT count(DISTINCT p.amount) AS n FROM orders o JOIN payments p ON p.customer_id = o.customer_id", Concern.POSSIBLY_INFLATED_AGGREGATE),
+        # count(*) counts the join's rows: only a join not proved unique inflates it.
+        ("SELECT count(*) AS n FROM orders o JOIN payments p ON p.customer_id = o.customer_id", Concern.POSSIBLY_INFLATED_AGGREGATE),
         # Through a CTE that does the join.
-        ("WITH j AS (SELECT c.credit FROM customers c JOIN orders o ON o.customer_id = c.id) SELECT sum(credit) AS s FROM j", Concern.CHASM_TRAP),
+        ("WITH j AS (SELECT c.credit FROM customers c JOIN orders o ON o.customer_id = c.id) SELECT sum(credit) AS s FROM j", Concern.INFLATED_AGGREGATE),
         # Through a chain: customers joined to orders is not unique on customers.id.
         (
             "SELECT c.id, sum(o.amount) AS s FROM customers c JOIN orders o ON o.customer_id = c.id "
             "JOIN payments p ON p.customer_id = c.id GROUP BY c.id",
-            Concern.FAN_TRAP,
+            Concern.POSSIBLY_INFLATED_AGGREGATE,
         ),
     ],
 )
-def test_more_traps(sql: str, concern: Concern):
+def test_more_inflated_aggregates(sql: str, concern: Concern):
     assert concerns(sql) == [concern]
 
 
@@ -144,7 +144,7 @@ def test_more_traps(sql: str, concern: Concern):
         "SELECT sum(c.credit) AS s FROM customers c JOIN orders o ON o.customer_id = c.id WHERE o.id = 1",
     ],
 )
-def test_an_aggregate_over_rows_no_join_repeats_is_not_a_trap(sql: str):
+def test_an_aggregate_over_rows_no_join_repeats_is_not_inflated(sql: str):
     assert concerns(sql) == []
 
 
@@ -154,15 +154,15 @@ JOIN = "SELECT o.id, p.id AS payment_id FROM orders o JOIN payments p ON p.custo
 
 
 def joins(sql: str) -> list[Concern]:
-    return [hazard.concern for hazard in suggest(TRAPS + sql).hazards if hazard.concern is Concern.MANY_TO_MANY]
+    return [hazard.concern for hazard in suggest(JOINED + sql).hazards if hazard.concern is Concern.MANY_TO_MANY]
 
 
 def test_an_unmarked_join_that_may_be_many_to_many_is_a_hazard_and_repeats_both_inputs_on_data():
-    hazards = [hazard for hazard in suggest(TRAPS + JOIN).hazards if hazard.concern is Concern.MANY_TO_MANY]
+    hazards = [hazard for hazard in suggest(JOINED + JOIN).hazards if hazard.concern is Concern.MANY_TO_MANY]
     assert [hazard.site.label for hazard in hazards] == ["JOIN payments AS p"]
     assert "many to many" in hazards[0].message
     connection = duckdb.connect()
-    connection.execute(TRAPS + ROWS)
+    connection.execute(JOINED + ROWS)
     rows = connection.execute(JOIN).fetchall()
     # Each order appears twice, and so does each payment.
     assert sorted(row[0] for row in rows) == [10, 10, 11, 11] and sorted(row[1] for row in rows) == [20, 20, 21, 21]
@@ -460,7 +460,7 @@ def test_a_grouping_key_not_selected_is_a_hazard(sql: str):
 
 
 def test_a_grouping_key_not_selected_says_it_is_probably_a_mistake():
-    [hazard] = [h for h in suggest(TRAPS + "SELECT count(*) AS n FROM orders GROUP BY customer_id").hazards
+    [hazard] = [h for h in suggest(JOINED + "SELECT count(*) AS n FROM orders GROUP BY customer_id").hazards
                 if h.concern is Concern.UNSELECTED_GROUPING]
     assert hazard.message == (
         "GROUP BY term 'customer_id' does not appear in SELECT. This is probably a mistake: "
@@ -485,14 +485,14 @@ def test_a_grouping_key_not_selected_repeats_rows_on_data():
     assert rows == [(7, 1), (7, 1)]
 
 
-def test_a_trap_under_having_is_still_a_hazard():
+def test_an_inflated_aggregate_under_having_is_still_a_hazard():
     # The call HAVING repeats is one.
-    assert concerns(FAN + " HAVING sum(p.amount) > 0") == [Concern.FAN_TRAP]
+    assert concerns(POSSIBLY_INFLATED + " HAVING sum(p.amount) > 0") == [Concern.POSSIBLY_INFLATED_AGGREGATE]
 
 
-def test_an_aggregate_only_having_writes_is_checked_for_traps_too():
+def test_an_aggregate_only_having_writes_is_checked_for_inflation_too():
     # count(*) counts the many-to-many join's rows, which decides the groups kept.
-    assert concerns(FAN + " HAVING count(*) > 0") == [Concern.FAN_TRAP, Concern.FAN_TRAP]
+    assert concerns(POSSIBLY_INFLATED + " HAVING count(*) > 0") == [Concern.POSSIBLY_INFLATED_AGGREGATE, Concern.POSSIBLY_INFLATED_AGGREGATE]
 
 
 # Strange constructs ---------------------------------------------------------------
@@ -770,7 +770,7 @@ def last_operand_hazards(sql: str, operator: str) -> list[Hazard]:
     ("SELECT id, w, row_number() OVER (PARTITION BY 1) FROM t", Concern.CONSTANT_PARTITION),
     ("SELECT id, w, row_number() OVER () FROM t QUALIFY row_number() OVER (PARTITION BY 1) = 1", Concern.CONSTANT_PARTITION),
     ("SELECT w, count(*), 0 FROM t GROUP BY w, v", Concern.UNSELECTED_GROUPING),
-    ("SELECT id, w, count(*) FROM t JOIN u ON u.w = t.w GROUP BY id, w", Concern.FAN_TRAP),
+    ("SELECT id, w, count(*) FROM t JOIN u ON u.w = t.w GROUP BY id, w", Concern.POSSIBLY_INFLATED_AGGREGATE),
     ("SELECT id, w, v FROM t WHERE id IS NULL", Concern.ALWAYS_EMPTY),
     ("SELECT id, w, v FROM t WHERE d = 0.1", Concern.LOSSY_COMPARISON),
 ])
