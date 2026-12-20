@@ -149,13 +149,12 @@ def _analysis(
         catalog = load_catalog(catalog_path) if catalog_path is not None else None
     except ManifestError as error:
         raise ProjectError(f"{error}; `dbt docs generate` writes target/catalog.json") from error
-    return _Analysis(manifest, tuple(expectations(manifest)), trust_upstream_tests, catalog, project_dir, read_catalog, fetcher)
+    return _Analysis(manifest, trust_upstream_tests, catalog, project_dir, read_catalog, fetcher)
 
 
 @dataclass
 class _Analysis:
     manifest: Manifest
-    expectations: tuple[Expectation, ...]
     trust_upstream_tests: bool = False
     catalog: Catalog | None = None
     project_dir: Path = Path(".")
@@ -163,6 +162,8 @@ class _Analysis:
     fetcher: DatabaseKnowledgeFetcher | None = None
     # The last `run`'s Builder, built and checked, for a caller that inspects its Program further.
     builder: Builder | None = None
+    # The tests and constraints as Properties, a test's SQL read in the dialect analyzed.
+    expectations: tuple[Expectation, ...] = ()
 
     def _builder(self, dialect: str, problems: list[Problem]) -> Builder:
         columns, found = _catalog_columns(self.manifest, self.catalog, self.project_dir, dialect)
@@ -174,6 +175,7 @@ class _Analysis:
     def run(self, requested: str | None) -> DbtReport:
         problems: list[Problem] = []
         dialect = self._dialect(requested, problems)
+        self.expectations = tuple(expectations(self.manifest, dialect))
         tests: list[TestOutcome] = []
         markers: list[MarkerOutcome] = []
         builder = self._builder(dialect, problems) if dialect is not None else None
@@ -207,6 +209,7 @@ class _Analysis:
         if dialect is None:
             yield SuggestReport(None, (), (), tuple(problems))
             return
+        self.expectations = tuple(expectations(self.manifest, dialect))
         builder = self._builder(dialect, problems)
         analyzed = [relation for relation in models if self._unanalyzed(relation) is None]
         builder.build(analyzed)

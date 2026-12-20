@@ -1,12 +1,12 @@
 # 82. dbt: read what a custom generic test checks from its SQL
 
-- **State:** open
+- **State:** done (2026-12-20)
 - **Priority:** P3 (open): Projects wrap the built-in tests in their own generic tests, which today map to no Property. In stellar-dbt-public about 909 of 1,224 tests are such wrappers (`incremental_not_null`, `incremental_unique`, `incremental_unique_combination_of_columns`, `incremental_accepted_values`).
 - **Theme:** integrations
 - **Labels:** dbt, integrations
 - **Created:** 2026-11-28
 - **Source:** M11 public dbt audits
-- **Related:** [57. dbt: incremental models](0057-dbt-incremental-models.md)
+- **Related:** [57. dbt: incremental models](../0057-dbt-incremental-models.md)
 
 The plugin maps a test to a Property by its name: dbt's four generic tests,
 `dbt_utils.unique_combination_of_columns` and the `dbt_expectations` tests
@@ -90,3 +90,37 @@ Tradeoffs against shape matching:
 - `flags.FULL_REFRESH` and `var()` branches in the test macro: the compiled
   SQL holds one rendering; with dbt now a runtime dependency of the plugin,
   compiling the other is possible.
+
+## Resolution
+
+Shape matching, on tests no name maps (a project's own generic tests and
+singular tests); dbt's and the packages' tests keep the name mapping, which
+also gives their declarations. `sqlassert_dbt/test_sql.py` parses the
+compiled SQL with SQLGlot in the analyzed dialect and reads it bottom up:
+the tested relation (matched as dbt wrote its `relation_name`), through
+CTEs and derived tables that only project or filter it (or group it, under
+the filter shapes), to one of `c is null`, `c not in (literals)`,
+`group by k having count(*) > 1` or `qualify row_number() over (partition
+by k) > 1` (or `rn > 1` over a query that outputs that row number), or
+dbt's `relationships` anti-join (child `left join` an unfiltered parent,
+keeping `parent.f is null`, the child filtered `c is not null`): Referential
+Coverage. Optionally behind `select * from` a CTE. A CTE sees only the CTEs
+before it, and names (CTEs, aliases) compare as the dialect normalizes them,
+so a quoted name is not matched by another case. Every other conjunct of
+a WHERE is a filter: the test is proved by the Property but declares
+nothing (`c is not null` aside where the shape ignores NULL `c`). Anything
+else is refused with its reason, which the report shows: a clause not
+listed (joins, DISTINCT, LIMIT, ...), an aggregate of an ungrouped query,
+a column behind an expression or behind an alias that names another one,
+another relation, a threshold other than `> 1`.
+
+Why not the alternative (prove the query empty): it needs an Empty relation
+Property, contradiction from facts, and window lowering, and still the name
+mapping for declarations; the shapes cover every wrapper found (stellar's
+four `incremental_*` tests) at a fraction of the code. A test that dbt's own
+`unique`, `not_null` and `accepted_values` compile to reads to the same
+Property as their names map (checked in the tests), so the two stay in step.
+
+`flags.FULL_REFRESH` and `var()` branches: the compiled SQL is one
+rendering; both of stellar's renderings read to the same Property, with or
+without the batch filter, so the other is not compiled.
