@@ -92,7 +92,7 @@ def test_an_error_severity_test_is_a_fact_downstream(copy_project):
     project = copy_project()
     name = "source_accepted_values_raw_orders_status__placed__shipped__returned"
     edit_manifest(project, lambda m: node_named(m, name)["config"].update(severity="ERROR"))
-    found = next(e for e in expectations(load_manifest(project / "target" / "manifest.json")) if e.name == name)
+    found = next(e for e in expectations(load_manifest(project / "target" / "manifest.json"), "duckdb") if e.name == name)
     assert found.is_fact
     # raw.orders' column types are unknown, so its values are not known to be the literals as written.
     assert statuses(analyze_project(project, trust_upstream_tests=True))["accepted_values_stg_orders_status__placed__shipped__returned"][0] is Status.NOT_PROVED
@@ -383,7 +383,7 @@ def manifest_with_test(copy_project: Callable[[], Path], name: str, kwargs: dict
 
     edit_manifest(project, edit)
     manifest = load_manifest(project / "target" / "manifest.json")
-    return next(e for e in expectations(manifest) if e.name == "unique_stg_customers_customer_id")
+    return next(e for e in expectations(manifest, "duckdb") if e.name == "unique_stg_customers_customer_id")
 
 
 @pytest.mark.parametrize(("config", "fact"), [
@@ -432,9 +432,10 @@ def test_a_compound_test_over_the_rows_with_no_null_still_maps_to_a_key(copy_pro
     assert (expectation.asserted, expectation.declared) == ("key", "unique")
 
 
-def test_another_packages_test_of_the_same_name_maps_to_no_property(copy_project):
+def test_another_packages_test_of_the_same_name_is_read_from_its_sql(copy_project):
+    # Its name maps to nothing; its SQL is still dbt's `unique` of customer_id.
     expectation = manifest_with_test(copy_project, "expect_compound_columns_to_be_unique", {"column_list": ["customer_id"]}, namespace="other")
-    assert expectation.asserted is None
+    assert (expectation.asserted, expectation.columns) == ("unique", ("customer_id",))
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -538,7 +539,7 @@ def test_a_primary_key_constraint_is_a_fact_only_on_a_contracted_table(copy_proj
                                 "warn_unenforced": True, "warn_unsupported": True, "to": None, "to_columns": []}]
 
     edit_manifest(project, edit)
-    found = [e for e in expectations(load_manifest(project / "target" / "manifest.json")) if e.kind == "constraint" and e.node.endswith(".stg_customers")]
+    found = [e for e in expectations(load_manifest(project / "target" / "manifest.json"), "duckdb") if e.kind == "constraint" and e.node.endswith(".stg_customers")]
     assert [(e.asserted, e.is_fact) for e in found] == [("key", fact)]
 
 

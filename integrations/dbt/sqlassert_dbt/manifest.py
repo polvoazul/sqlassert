@@ -111,6 +111,7 @@ class Test:
     fail_calc: str = "count(*)"
     warn_if: str = "!= 0"
     error_if: str = "!= 0"
+    compiled_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -287,6 +288,7 @@ def _test(unique_id: str, node: dict) -> Test:
         fail_calc=str(config.get("fail_calc") or "count(*)"),
         warn_if=str(config.get("warn_if") or "!= 0"),
         error_if=str(config.get("error_if") or "!= 0"),
+        compiled_code=_text(node.get("compiled_code")),
     )
 
 
