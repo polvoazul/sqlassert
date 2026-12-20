@@ -5,8 +5,9 @@ Over any DB-API connection (PyMySQL, mysqlclient, mysql-connector). Overrides:
 - columns: `COLUMN_TYPE`, which keeps an ENUM's members, not `DATA_TYPE`;
 - keys: `STATISTICS`, the unique indexes. `KEY_COLUMN_USAGE` leaves out a
   functional key part, which would make an index over `(a, (lower(b)))` look
-  like a key over `a`; an index with one is skipped. A prefix index is unique
-  on the prefix, so on the column too;
+  like a key over `a`; an index with one is its key parts' text (`EXPRESSION`,
+  escaped as `CHECK_CLAUSE`), which the hydration declares as the same index
+  in SQL. A prefix index is unique on the prefix, so on the column too;
 - foreign keys: `KEY_COLUMN_USAGE`'s `REFERENCED_*` columns, since every
   primary key is named `PRIMARY`, which the standard join cannot tell apart;
 - checks: `CHECK_CONSTRAINTS`, joined to `TABLE_CONSTRAINTS` for the table,
@@ -24,11 +25,13 @@ from collections.abc import Sequence
 
 from sqlassert.discovery.fetcher import DatabaseColumn, DatabaseForeignKey
 from sqlassert.discovery.information_schema import (
+    ExpressionKey,
     InformationSchemaKnowledgeFetcher,
     Key,
     foreign_keys_from_pairs,
     key_over_columns,
     placeholders,
+    quoted,
 )
 
 
@@ -46,19 +49,24 @@ class MySQLKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
             for table, column, nullable, data_type in self._rows(sql, (schema, *tables))
         ]
 
-    def keys(self, catalog: str, schema: str, tables: Sequence[str]) -> list[Key]:
+    def keys(self, catalog: str, schema: str, tables: Sequence[str]) -> list[Key | ExpressionKey]:
         sql = (
-            "SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME FROM information_schema.STATISTICS "
+            "SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, EXPRESSION FROM information_schema.STATISTICS "
             f"WHERE NON_UNIQUE = 0 AND TABLE_SCHEMA = %s AND TABLE_NAME IN ({placeholders(tables)}) "
             "ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX"
         )
-        indexes: dict[tuple[str, str], list[str | None]] = {}
-        for table, index, column in self._rows(sql, (schema, *tables)):
-            indexes.setdefault((table, index), []).append(column)
-        return [
-            key for (table, index), members in indexes.items()
-            if (key := key_over_columns(table, members, index == "PRIMARY")) is not None
-        ]
+        indexes: dict[tuple[str, str], list[tuple[str | None, str | None]]] = {}
+        for table, index, column, expression in self._rows(sql, (schema, *tables)):
+            indexes.setdefault((table, index), []).append((column, expression))
+        keys: list[Key | ExpressionKey] = []
+        for (table, index), parts in indexes.items():
+            if (key := key_over_columns(table, [column for column, _ in parts], index == "PRIMARY")) is not None:
+                keys.append(key)
+            else:
+                keys.append(ExpressionKey(table, tuple(
+                    quoted(column, "`") if column is not None else _unescaped(expression or "") for column, expression in parts
+                )))
+        return keys
 
     def foreign_keys(self, catalog: str, schema: str, tables: Sequence[str]) -> list[tuple[str, DatabaseForeignKey]]:
         sql = (
@@ -82,6 +90,7 @@ class MySQLKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
 
 
 def _unescaped(clause: str) -> str:
-    """`CHECK_CLAUSE` is the condition with each backslash and quote escaped
-    once more (`_utf8mb4\\'x\\'` for `_utf8mb4'x'`; probed, MySQL 8.4.13)."""
+    """`CHECK_CLAUSE` and `STATISTICS.EXPRESSION` are the SQL with each
+    backslash and quote escaped once more (`_utf8mb4\\'x\\'` for
+    `_utf8mb4'x'`; probed, MySQL 8.4.13)."""
     return re.sub(r"\\(.)", r"\1", clause, flags=re.DOTALL)

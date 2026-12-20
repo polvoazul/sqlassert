@@ -10,7 +10,9 @@ NOT VALID, NOT ENFORCED or DEFERRABLE alike: a declared constraint is
 trusted (ADR 0012). A foreign key onto a table with row-level security is
 not, since the policy may hide a referenced row from the reader. Unique
 indexes no constraint owns count, over their key columns (not INCLUDE ones),
-when valid, immediate, with no `WHERE` and no expression. A table other
+when valid, immediate and with no `WHERE`; one with an expression key part
+as its key parts' text (`pg_get_indexdef`), which the hydration declares as
+the same index in SQL. A table other
 tables inherit from returns their rows too, which its own keys, NOT NULLs
 and CHECKs need not cover, so it is columns only. A column under a nondeterministic collation is
 reported untyped: sqlassert supports the default collation only, and such a
@@ -27,7 +29,7 @@ from sqlassert.discovery.fetcher import (
     DatabaseRelationKind,
     DatabaseRelationMetadata,
 )
-from sqlassert.discovery.information_schema import FoundRelation, InformationSchemaKnowledgeFetcher, Key
+from sqlassert.discovery.information_schema import ExpressionKey, FoundRelation, InformationSchemaKnowledgeFetcher, Key
 
 _SESSION = "SELECT current_database(), current_schemas(true)"
 
@@ -72,11 +74,14 @@ WHERE k.contype IN ({{kinds}})
 ORDER BY c.relname, k.conname
 """
 
+# A key part's text is a column's quoted name or an expression, without its
+# collation, operator class or order.
 _UNIQUE_INDEXES = f"""
-SELECT c.relname, {_names("(i.indkey::int2[])[0:i.indnkeyatts - 1]", "i.indrelid")}
+SELECT c.relname, {_names("(i.indkey::int2[])[0:i.indnkeyatts - 1]", "i.indrelid")}, i.indexprs IS NOT NULL,
+    ARRAY(SELECT pg_catalog.pg_get_indexdef(i.indexrelid, k, true) FROM generate_series(1, i.indnkeyatts) AS k ORDER BY k)
 FROM pg_catalog.pg_index i
 JOIN {_RELATION} ON c.oid = i.indrelid
-WHERE i.indisunique AND i.indisvalid AND i.indimmediate AND i.indpred IS NULL AND i.indexprs IS NULL
+WHERE i.indisunique AND i.indisvalid AND i.indimmediate AND i.indpred IS NULL
     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conindid = i.indexrelid) AND {_TABLES}
 ORDER BY c.relname, i.indexrelid
 """
@@ -124,12 +129,15 @@ class PostgresKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
             for table, column, nullable, data_type in self._rows(_COLUMNS, (schema, list(tables)))
         ]
 
-    def keys(self, catalog: str, schema: str, tables: Sequence[str]) -> list[Key]:
-        keys = [
+    def keys(self, catalog: str, schema: str, tables: Sequence[str]) -> list[Key | ExpressionKey]:
+        keys: list[Key | ExpressionKey] = [
             Key(table, tuple(members), kind == "p")
             for table, kind, members, *_ in self._rows(self._constraints("'p', 'u'"), (schema, list(tables)))
         ]
-        keys.extend(Key(table, tuple(members)) for table, members in self._rows(_UNIQUE_INDEXES, (schema, list(tables))))
+        keys.extend(
+            ExpressionKey(table, tuple(parts)) if expression else Key(table, tuple(members))
+            for table, members, expression, parts in self._rows(_UNIQUE_INDEXES, (schema, list(tables)))
+        )
         return keys
 
     def foreign_keys(self, catalog: str, schema: str, tables: Sequence[str]) -> list[tuple[str, DatabaseForeignKey]]:

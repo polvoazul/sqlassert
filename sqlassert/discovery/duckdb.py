@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from typing import Any, Protocol
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import Expr, exp
 from sqlglot.errors import SqlglotError
 
 from sqlassert.discovery.fetcher import (
@@ -27,7 +27,7 @@ from sqlassert.discovery.fetcher import (
     DatabaseRelationKind,
     DatabaseRelationMetadata,
 )
-from sqlassert.discovery.information_schema import FoundRelation, InformationSchemaKnowledgeFetcher, Key, key_over_columns
+from sqlassert.discovery.information_schema import ExpressionKey, FoundRelation, InformationSchemaKnowledgeFetcher, Key, key_over_columns
 
 _SESSION = "SELECT current_database(), current_schema(), current_setting('search_path')"
 
@@ -71,7 +71,8 @@ ORDER BY table_name, constraint_index
 # Indexes created by CREATE INDEX only: the ones backing a PRIMARY KEY or
 # UNIQUE constraint are not listed, so a key is never read twice. DuckDB has
 # no partial indexes, and an index is checked from its creation, so every
-# unique one enforces uniqueness; one with an expression key part is skipped.
+# unique one enforces uniqueness; one with an expression key part is its key
+# parts' text, which the hydration declares as the same index in SQL.
 _UNIQUE_INDEXES = f"SELECT table_name, sql FROM duckdb_indexes() WHERE is_unique AND {_TABLES} ORDER BY table_name, index_name"
 
 _VIEW = "SELECT sql FROM duckdb_views() WHERE database_name = %s AND schema_name = %s AND view_name = %s"
@@ -132,15 +133,19 @@ class DuckDBKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
             for table, column, nullable, data_type in self._rows(_COLUMNS, lookup)
         ]
 
-    def keys(self, catalog: str, schema: str, tables: Sequence[str]) -> list[Key]:
+    def keys(self, catalog: str, schema: str, tables: Sequence[str]) -> list[Key | ExpressionKey]:
         lookup = (catalog, schema, list(tables))
-        keys = [
+        keys: list[Key | ExpressionKey] = [
             Key(table, tuple(members), kind == "PRIMARY KEY")
             for table, kind, members, *_ in self._rows(_CONSTRAINTS.format(kinds="'PRIMARY KEY', 'UNIQUE'"), lookup)
         ]
         for table, sql in self._rows(_UNIQUE_INDEXES, lookup):
-            if (key := key_over_columns(table, self._index_columns(sql))) is not None:
+            parts = self._index_parts(sql)
+            names = [part.name if isinstance(part, exp.Column) and not part.table else None for part in parts]
+            if (key := key_over_columns(table, names)) is not None:
                 keys.append(key)
+            elif parts:
+                keys.append(ExpressionKey(table, tuple(part.sql(dialect="duckdb") for part in parts)))
         return keys
 
     def foreign_keys(self, catalog: str, schema: str, tables: Sequence[str]) -> list[tuple[str, DatabaseForeignKey]]:
@@ -175,11 +180,11 @@ class DuckDBKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
         return collated
 
     @staticmethod
-    def _index_columns(sql: str | None) -> list[str | None]:
-        """The key parts of a stored `CREATE INDEX`: a column's name, or None
-        for an expression; none when it cannot be parsed, which loses the key,
-        never soundness. `duckdb_indexes().expressions` is a list rendered as
-        text, which does not tell a quoted name from an expression."""
+    def _index_parts(sql: str | None) -> list[Expr]:
+        """The key parts of a stored `CREATE INDEX`, without their order;
+        none when it cannot be parsed, which loses the key, never soundness.
+        `duckdb_indexes().expressions` is a list rendered as text, which does
+        not tell a quoted name from an expression."""
         try:
             create = sqlglot.parse_one(sql or "", read="duckdb")
         except SqlglotError:
@@ -187,10 +192,7 @@ class DuckDBKnowledgeFetcher(InformationSchemaKnowledgeFetcher):
         index = create.this
         params = index.args.get("params") if isinstance(index, exp.Index) else None
         parts = params.args.get("columns") or () if isinstance(params, exp.IndexParameters) else ()
-        return [
-            part.this.name if isinstance(part, exp.Ordered) and isinstance(part.this, exp.Column) and not part.this.table else None
-            for part in parts
-        ]
+        return [(part.this if isinstance(part, exp.Ordered) else part).unnest() for part in parts]
 
     def _rows(self, sql: str, parameters: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
         """The rows of one catalog query, run on the connection (see the module

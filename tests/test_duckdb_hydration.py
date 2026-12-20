@@ -157,22 +157,55 @@ def test_an_enforced_foreign_key_proves_against_the_catalog(connection):
     assert [a.outcome for a in analyze_with(connection, "SELECT * FROM payments /**ASSERT FOREIGN KEY(order_id) REFERENCES users(id)**/").assertions] == [Outcome.UNKNOWN]
 
 
-def test_unique_indexes_over_plain_columns_are_unique_sets(connection):
-    connection.execute("""
-    CREATE TABLE handles (id INTEGER PRIMARY KEY, "Handle" VARCHAR, email VARCHAR, a INTEGER, b INTEGER, c INTEGER UNIQUE);
-    CREATE UNIQUE INDEX handles_handle ON handles ("Handle" DESC);
-    CREATE UNIQUE INDEX handles_email ON handles (lower(email));
-    CREATE UNIQUE INDEX handles_ab ON handles (a, (b + 1));
-    CREATE INDEX handles_b ON handles (b);
-    CREATE UNIQUE INDEX handles_id ON handles (id);
-    CREATE UNIQUE INDEX handles_c ON handles (c);
-    """)
+HANDLES = """
+CREATE TABLE handles (
+    id INTEGER PRIMARY KEY, "Handle" VARCHAR, email VARCHAR, a INTEGER, b INTEGER, c INTEGER UNIQUE, d INTEGER, folded VARCHAR COLLATE NOCASE
+);
+CREATE UNIQUE INDEX handles_handle ON handles ("Handle" DESC);
+CREATE UNIQUE INDEX handles_email ON handles (lower(email));
+CREATE UNIQUE INDEX handles_ab ON handles (a, (b + 1));
+CREATE UNIQUE INDEX handles_d ON handles (nullif(d, 0));
+CREATE UNIQUE INDEX handles_folded ON handles (lower(folded));
+CREATE INDEX handles_b ON handles (b);
+CREATE UNIQUE INDEX handles_id ON handles (id);
+CREATE UNIQUE INDEX handles_c ON handles (c);
+"""
+
+
+def test_unique_indexes_are_read_as_declared(connection):
+    connection.execute(HANDLES)
 
     handles, = DuckDBKnowledgeFetcher(connection).fetch_relation_metadata(("handles",)).values()
 
-    # An expression key part and a non-unique index state nothing; one repeating a key is read once.
+    # A non-unique index states nothing; one repeating a key is read once.
     assert (handles.primary_key, handles.unique_sets) == (("id",), (("c",), ("Handle",)))
-    assert analyze_with(connection, 'SELECT "Handle" FROM handles /**ASSERT UNIQUE("Handle")**/').proved
+    # One with an expression key part is its key parts' text.
+    assert handles.expression_keys == (("a", "b + 1"), ("NULLIF(d, 0)",), ("LOWER(email)",), ("LOWER(folded)",))
+
+
+@pytest.mark.parametrize(
+    ("sql", "outcome"),
+    [
+        ('SELECT "Handle" FROM handles /**ASSERT UNIQUE("Handle")**/', Outcome.PROVED),
+        ("SELECT email FROM handles /**ASSERT UNIQUE(email)**/", Outcome.PROVED),
+        ("SELECT a, b FROM handles /**ASSERT UNIQUE(a, b)**/", Outcome.PROVED),
+        ("SELECT b FROM handles /**ASSERT UNIQUE(b)**/", Outcome.UNKNOWN),
+        # A NULL key part exempts its row: every 0 maps to NULL.
+        ("SELECT d FROM handles /**ASSERT UNIQUE(d)**/", Outcome.UNKNOWN),
+        # Under a collation, equal values may differ.
+        ("SELECT folded FROM handles /**ASSERT UNIQUE(folded)**/", Outcome.UNKNOWN),
+    ],
+)
+def test_a_unique_index_proves_from_the_catalog_as_in_the_sql(connection, sql: str, outcome: Outcome):
+    connection.execute(HANDLES)
+
+    from_catalog = analyze_with(connection, sql)
+    from_sql = analyze(HANDLES + sql)
+
+    assert [assertion.outcome for assertion in from_catalog.assertions] == [outcome]
+    assert [assertion.outcome for assertion in from_sql.assertions] == [outcome]
+    # The catalog's indexes that state nothing are skipped silently, as its partial ones are.
+    assert from_catalog.diagnostics == ()
 
 
 # Column types and enums (issue 30); a COLLATE leaves a column untyped ---------

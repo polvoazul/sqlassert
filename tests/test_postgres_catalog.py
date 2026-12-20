@@ -41,6 +41,13 @@ CHECK_TEXTS = (
     "((status)::text = ANY ((ARRAY['open'::character varying, 'shut'::character varying])::text[]))",
     "(tier = ANY (ARRAY['-1'::integer, 2]))",
 )
+HANDLES = """
+CREATE TABLE handles (id INTEGER, email VARCHAR(20), d INTEGER, code TEXT, a INTEGER, b INTEGER);
+CREATE UNIQUE INDEX handles_email ON handles (lower(email));
+CREATE UNIQUE INDEX handles_ab ON handles (a, (b + 1));
+CREATE UNIQUE INDEX handles_d ON handles (nullif(d, 0));
+CREATE UNIQUE INDEX handles_code ON handles (lower(code)) WHERE id > 0;
+"""
 # One schema per pytest-xdist worker, so workers never drop each other's.
 CATALOG_SCHEMA = f"sqlassert_catalog_{os.environ.get('PYTEST_XDIST_WORKER', 'main')}"
 
@@ -67,6 +74,7 @@ CREATE TABLE parent (id INTEGER PRIMARY KEY);
 CREATE TABLE child () INHERITS (parent);
 CREATE VIEW customer_orders AS SELECT o.id, o.customer_id, c.email FROM orders o JOIN customers c ON c.id = o.customer_id;
 {TICKETS}
+{HANDLES}
 """
 
 
@@ -118,9 +126,10 @@ def test_tables_have_their_columns_types_and_declared_keys(fetcher: PostgresKnow
     found = fetcher.fetch_relation_metadata(("customers", "orders", f"{CATALOG_SCHEMA}.shadow", "unenforced", "parent", "refs", "missing"))
 
     customers, orders = found["customers"], found["orders"]
-    # The partial and the expression unique index are not keys; the one
-    # repeating UNIQUE (email) is read once.
+    # The partial unique index is not a key, the expression one is its key
+    # parts' text; the one repeating UNIQUE (email) is read once.
     assert customers.schema == CATALOG_SCHEMA and customers.primary_key == ("id",) and customers.unique_sets == (("email",),)
+    assert customers.expression_keys == (("lower(name)",),)
     # A deterministic collation ("C") compares by identity: the column keeps its type.
     assert [(column.name, column.nullable, column.data_type) for column in customers.columns] == [
         ("id", False, "integer"), ("email", False, "text"), ("name", True, "text"), ("amount", True, "numeric"),
@@ -189,6 +198,32 @@ def test_checks_prove_what_the_same_checks_in_the_sql_prove(fetcher: PostgresKno
     )
     assert [warning.code for warning in report.warnings] == ["ignored-check-constraint"]  # CHECK (qty > 0)
     assert report.diagnostics == ()
+
+
+@pytest.mark.parametrize(
+    ("sql", "outcome"),
+    [
+        # Stored as lower(email::text): the cast to text is pure and total.
+        ("SELECT email FROM handles /**ASSERT UNIQUE(email)**/", Outcome.PROVED),
+        ("SELECT a, b FROM handles /**ASSERT UNIQUE(a, b)**/", Outcome.PROVED),
+        ("SELECT b FROM handles /**ASSERT UNIQUE(b)**/", Outcome.UNKNOWN),
+        # A NULL key part exempts its row: every 0 maps to NULL.
+        ("SELECT d FROM handles /**ASSERT UNIQUE(d)**/", Outcome.UNKNOWN),
+        # A partial index is unique among some rows only.
+        ("SELECT code FROM handles /**ASSERT UNIQUE(code)**/", Outcome.UNKNOWN),
+    ],
+)
+def test_a_unique_index_proves_from_the_catalog_as_in_the_sql(fetcher: PostgresKnowledgeFetcher, sql: str, outcome: Outcome):
+    handles = fetcher.fetch_relation_metadata(("handles",))["handles"]
+    assert handles.unique_sets == () and handles.expression_keys == (("lower(email::text)",), ("a", "(b + 1)"), ("NULLIF(d, 0)",))
+
+    from_catalog = analyze_database(sql, fetcher, dialect="postgres")
+    from_sql = analyze(HANDLES + sql, dialect="postgres")
+
+    assert [assertion.outcome for assertion in from_catalog.assertions] == [outcome]
+    assert [assertion.outcome for assertion in from_sql.assertions] == [outcome]
+    # The catalog's indexes that state nothing are skipped silently, as its partial ones are.
+    assert from_catalog.diagnostics == () and from_catalog.warnings == ()
 
 
 class _ScriptedCursor:

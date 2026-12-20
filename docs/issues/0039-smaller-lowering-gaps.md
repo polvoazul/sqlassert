@@ -17,8 +17,15 @@ proofs; none is unsound.
 - [ ] Subquery forms not lowered as semi or anti joins: `NOT IN` (NULL
   semantics), tuple `IN`, an EXISTS body with `GROUP BY`, `HAVING`,
   `DISTINCT`, `LIMIT` or `WITH`, and `ANY`/`ALL` comparisons.
-- [ ] A unique index over deterministic expressions implies its columns are
-  unique; it is reported `unsupported-create-statement` today.
+- [x] A unique index over deterministic expressions implies its columns are
+  unique. Done in SQL (pure, total parts over identity-compared columns;
+  partial ones state nothing), for MySQL's inline and added functional key
+  parts, and from the DuckDB, Postgres and MySQL catalogs, which declare it
+  as the same index. Left: Postgres `CREATE UNIQUE INDEX ... NULLS NOT
+  DISTINCT` does not parse (SQLGlot), so in SQL it is `unsupported-statement`
+  while the catalog reads it as a plain unique index; MySQL's arithmetic
+  (`id + 1`, `abs(id)`) is not known total in the function table, so such
+  keys prove nothing there.
 - [ ] Join kinds lowered opaque (each has a TODO in `convert._join_kind`):
   ClickHouse outer, SEMI, ANTI, ANY and ASOF joins (outer joins pad with the
   type's default, not NULL, unless `join_use_nulls` is set), ARRAY JOIN, and
