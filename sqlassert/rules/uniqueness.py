@@ -102,9 +102,11 @@ class KeyGap:
     evidence: Result[bool]
 
 
-def _key_gaps(closure: Result[Closure]) -> list[KeyGap]:
+@cache
+def _key_gaps(closure: Result[Closure]) -> tuple[KeyGap, ...]:
     """Each known key the closure misses, down through every input the
-    closure looked into."""
+    closure looked into. Kept per closure: each join of a chain of views
+    asks it of a closure holding the closures below it."""
     relation = closure.value.relation
     identity = RowIdentity(relation)
     gaps: list[KeyGap] = []
@@ -116,7 +118,7 @@ def _key_gaps(closure: Result[Closure]) -> list[KeyGap]:
     for premise in closure.value.inputs:
         if RowIdentity(premise.value.relation) not in premise.value.columns:
             gaps.extend(_key_gaps(premise))
-    return gaps
+    return tuple(gaps)
 
 
 def _uncovered_keys(closure: Result[Closure]) -> list[Result[bool]]:

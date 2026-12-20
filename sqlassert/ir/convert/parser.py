@@ -137,6 +137,8 @@ class IrParser(_Schema, _Scopes, _Queries, _Sources, _ValueTypes, _Joins, _Selec
     # Every set operation's output column: it refers to its left input only,
     # so the left input's declared type need not describe its values.
     _set_outputs: set[ir.OutputColumn] = field(default_factory=set)
+    # `_declared_type` of each column it walked, with `through_sets`.
+    _passed_types: dict[tuple[ir.OutputColumn, bool], exp.DataType | None] = field(default_factory=dict)
     # The comparisons already checked for a zoned timestamp's text, by id.
     _zone_checked: set[int] = field(default_factory=set)
     _untyped_calls: set[int] = field(default_factory=set)

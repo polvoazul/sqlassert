@@ -67,15 +67,24 @@ class _ValueTypes:
         through every column that passes it on. A set operation passes on its
         left input's type, which hazard checks want; `through_sets=False`
         stops there instead, for a rewrite that the right input's values must
-        also satisfy."""
+        also satisfy. Each column walked keeps the answer, so a chain of
+        views is walked once, not once per view reading it."""
+        walked: list[tuple[ir.OutputColumn, bool]] = []
+        kind: exp.DataType | None = None
         while isinstance(expression, ir.ColumnRef):
             column = expression.column
+            if (column, through_sets) in self._passed_types:
+                kind = self._passed_types[column, through_sets]
+                break
+            walked.append((column, through_sets))
             if not through_sets and column in self._set_outputs:
-                return None
+                break
             if column in self._declared_types:
-                return self._declared_types[column]
+                kind = self._declared_types[column]
+                break
             expression = column.scalar_expr
-        return None
+        self._passed_types.update(dict.fromkeys(walked, kind))
+        return kind
 
 
 @cache
