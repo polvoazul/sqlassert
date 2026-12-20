@@ -73,7 +73,7 @@ def _marker_shapes(sql: str, tokens: list[Token] | None = None) -> list[re.Match
             continue
         index += 1
     text = "".join(masked)
-    return [match for match in _MARKER_SHAPED.finditer(text)]
+    return list(_MARKER_SHAPED.finditer(text))
 
 
 class SqlassertToken(enum.Enum):
@@ -85,77 +85,11 @@ class SqlassertToken(enum.Enum):
     nothing but itself, which also means no rule but ours can consume it.
     """
 
-    SQLASSERT_UNIQUE = enum.auto()
-    SQLASSERT_MANY_TO_ONE = enum.auto()
-    SQLASSERT_ONE_TO_MANY = enum.auto()
-    SQLASSERT_ONE_TO_ONE = enum.auto()
-    SQLASSERT_EXACTLY_ONE = enum.auto()
+    SQLASSERT_JOIN_MARKER = enum.auto()
     SQLASSERT_EXHAUSTIVE = enum.auto()
-    SQLASSERT_UNIQUE_SET_OPEN = enum.auto()
-    SQLASSERT_NON_NULL_UNIQUE_SET_OPEN = enum.auto()
-    SQLASSERT_DECLARED_UNIQUE_SET_OPEN = enum.auto()
-    SQLASSERT_DECLARED_NON_NULL_UNIQUE_SET_OPEN = enum.auto()
-    SQLASSERT_NOT_NULL_OPEN = enum.auto()
-    SQLASSERT_DECLARED_NOT_NULL_OPEN = enum.auto()
-    SQLASSERT_NOT_NULL_ELEMENTS_OPEN = enum.auto()
-    SQLASSERT_DECLARED_NOT_NULL_ELEMENTS_OPEN = enum.auto()
-    SQLASSERT_FOREIGN_KEY_OPEN = enum.auto()
-    SQLASSERT_DECLARED_FOREIGN_KEY_OPEN = enum.auto()
-    SQLASSERT_DETERMINES_OPEN = enum.auto()
-    SQLASSERT_DECLARED_DETERMINES_OPEN = enum.auto()
-    SQLASSERT_ENUM_OPEN = enum.auto()
-    SQLASSERT_DECLARED_ENUM_OPEN = enum.auto()
+    SQLASSERT_COLUMN_MARKER_OPEN = enum.auto()
     SQLASSERT_MARKER_CLOSE = enum.auto()
 
-
-# Every marker sqlassert understands, and the token each becomes. The single
-# source of truth for the join markers and the fixed opening/closing
-# literals of a column marker: the dialect tokenizes exactly these, and
-# `_unrecognized_markers` reports anything else shaped like one.
-#
-# `ASSERT` asks for a proof; `DECLARE` states a trusted Property Declaration.
-# A column marker -- `/**ASSERT UNIQUE(col, ...)**/`, `/**ASSERT NOT NULL(...)**/`,
-# `/**DECLARE NOT NULL UNIQUE(...)**/`, and the rest of `_COLUMN_MARKER_OPENS` --
-# carries a variable column list, so unlike the join marker it cannot be one
-# fixed `KEYWORDS` literal: only its open and close are fixed text; the column
-# list between them is ordinary SQL, parsed with the parser's own
-# identifier-list machinery once the open token is matched
-# (`_Parser._parse_select_query` below). A Foreign Key marker continues its
-# column list with `REFERENCES relation(col, ...)`, pairing columns by position:
-# `/**ASSERT FOREIGN KEY(a, b) REFERENCES t(x, y)**/`. A Functional Dependency
-# marker splits its list with `->`: `/**ASSERT DETERMINES(a, b -> c)**/`. An
-# Enumerated Domain marker names one column and the literals its non-null
-# values are drawn from: `/**ASSERT ENUM(status IN ('new', 'paid'))**/`.
-# `/**ASSERT EXHAUSTIVE**/` is written inside an expression, immediately
-# before the simple `CASE` it marks.
-MARKERS = {
-    "/**ASSERT UNIQUE**/": SqlassertToken.SQLASSERT_UNIQUE,
-    "/**ASSERT NOT MANY TO MANY**/": SqlassertToken.SQLASSERT_UNIQUE,
-    "/**ASSERT MANY TO ONE**/": SqlassertToken.SQLASSERT_MANY_TO_ONE,
-    "/**ASSERT ONE TO MANY**/": SqlassertToken.SQLASSERT_ONE_TO_MANY,
-    "/**ASSERT ONE TO ONE**/": SqlassertToken.SQLASSERT_ONE_TO_ONE,
-    "/**ASSERT EXACTLY ONE**/": SqlassertToken.SQLASSERT_EXACTLY_ONE,
-    "/**ASSERT EXHAUSTIVE**/": SqlassertToken.SQLASSERT_EXHAUSTIVE,
-    "/**ASSERT UNIQUE(": SqlassertToken.SQLASSERT_UNIQUE_SET_OPEN,
-    "/**ASSERT NOT NULL UNIQUE(": SqlassertToken.SQLASSERT_NON_NULL_UNIQUE_SET_OPEN,
-    # `KEY` is a convenience alias for `NOT NULL UNIQUE`: strictly a non-null
-    # superkey, since minimality is not proved, and a relation may carry several.
-    "/**ASSERT KEY(": SqlassertToken.SQLASSERT_NON_NULL_UNIQUE_SET_OPEN,
-    "/**ASSERT NOT NULL(": SqlassertToken.SQLASSERT_NOT_NULL_OPEN,
-    "/**DECLARE UNIQUE(": SqlassertToken.SQLASSERT_DECLARED_UNIQUE_SET_OPEN,
-    "/**DECLARE NOT NULL UNIQUE(": SqlassertToken.SQLASSERT_DECLARED_NON_NULL_UNIQUE_SET_OPEN,
-    "/**DECLARE KEY(": SqlassertToken.SQLASSERT_DECLARED_NON_NULL_UNIQUE_SET_OPEN,
-    "/**DECLARE NOT NULL(": SqlassertToken.SQLASSERT_DECLARED_NOT_NULL_OPEN,
-    "/**ASSERT NOT NULL ELEMENTS(": SqlassertToken.SQLASSERT_NOT_NULL_ELEMENTS_OPEN,
-    "/**DECLARE NOT NULL ELEMENTS(": SqlassertToken.SQLASSERT_DECLARED_NOT_NULL_ELEMENTS_OPEN,
-    "/**ASSERT FOREIGN KEY(": SqlassertToken.SQLASSERT_FOREIGN_KEY_OPEN,
-    "/**DECLARE FOREIGN KEY(": SqlassertToken.SQLASSERT_DECLARED_FOREIGN_KEY_OPEN,
-    "/**ASSERT DETERMINES(": SqlassertToken.SQLASSERT_DETERMINES_OPEN,
-    "/**DECLARE DETERMINES(": SqlassertToken.SQLASSERT_DECLARED_DETERMINES_OPEN,
-    "/**ASSERT ENUM(": SqlassertToken.SQLASSERT_ENUM_OPEN,
-    "/**DECLARE ENUM(": SqlassertToken.SQLASSERT_DECLARED_ENUM_OPEN,
-    "**/": SqlassertToken.SQLASSERT_MARKER_CLOSE,
-}
 
 type JoinMarkerKind = Literal["unique-join", "many-to-one-join", "one-to-many-join", "one-to-one-join", "exactly-one-join"]
 type ColumnMarkerKind = Literal[
@@ -170,12 +104,13 @@ type ColumnMarkerKind = Literal[
 # `NOT MANY TO MANY`) repeats rows of at most one input; "many-to-one-join"
 # none of the left's, "one-to-many-join" none of the right's, "one-to-one-join"
 # neither's; "exactly-one-join" matches every left row exactly once.
-JOIN_MARKER_KINDS: dict[SqlassertToken, JoinMarkerKind] = {
-    SqlassertToken.SQLASSERT_UNIQUE: "unique-join",
-    SqlassertToken.SQLASSERT_MANY_TO_ONE: "many-to-one-join",
-    SqlassertToken.SQLASSERT_ONE_TO_MANY: "one-to-many-join",
-    SqlassertToken.SQLASSERT_ONE_TO_ONE: "one-to-one-join",
-    SqlassertToken.SQLASSERT_EXACTLY_ONE: "exactly-one-join",
+JOIN_MARKERS: dict[str, JoinMarkerKind] = {
+    "/**ASSERT UNIQUE**/": "unique-join",
+    "/**ASSERT NOT MANY TO MANY**/": "unique-join",
+    "/**ASSERT MANY TO ONE**/": "many-to-one-join",
+    "/**ASSERT ONE TO MANY**/": "one-to-many-join",
+    "/**ASSERT ONE TO ONE**/": "one-to-one-join",
+    "/**ASSERT EXACTLY ONE**/": "exactly-one-join",
 }
 
 # How diagnostics name each join marker kind.
@@ -184,8 +119,11 @@ JOIN_MARKER_NOUNS: dict[JoinMarkerKind, str] = {
     "one-to-one-join": "one to one join", "exactly-one-join": "exactly one join",
 }
 
+# Written inside an expression, immediately before the simple `CASE` it marks.
+_EXHAUSTIVE_MARKER = "/**ASSERT EXHAUSTIVE**/"
+
 # The markers written as one fixed literal: the join markers and the case marker.
-_FIXED_MARKER_TOKENS = frozenset({*JOIN_MARKER_KINDS, SqlassertToken.SQLASSERT_EXHAUSTIVE})
+_FIXED_MARKER_TOKENS = frozenset({SqlassertToken.SQLASSERT_JOIN_MARKER, SqlassertToken.SQLASSERT_EXHAUSTIVE})
 
 # Where a resolved case marker's span is recorded on its `Case` node.
 _EXHAUSTIVE_AT = "sqlassert.exhaustive_at"
@@ -201,6 +139,8 @@ _EXHAUSTIVE_AT = "sqlassert.exhaustive_at"
 _COLUMN_MARKER_OPENS: dict[str, ColumnMarkerKind] = {
     "/**ASSERT UNIQUE(": "unique",
     "/**ASSERT NOT NULL UNIQUE(": "key",
+    # `KEY` is a convenience alias for `NOT NULL UNIQUE`: strictly a non-null
+    # superkey, since minimality is not proved, and a relation may carry several.
     "/**ASSERT KEY(": "key",
     "/**ASSERT NOT NULL(": "not-null",
     "/**DECLARE UNIQUE(": "declared-unique",
@@ -217,11 +157,32 @@ _COLUMN_MARKER_OPENS: dict[str, ColumnMarkerKind] = {
     "/**DECLARE ENUM(": "declared-enum",
 }
 
+# Every marker literal sqlassert understands, and the token each becomes: the
+# single source of truth for what a marker is. The dialect tokenizes exactly
+# these, and `_unrecognized_markers` reports anything else shaped like one.
+# One token per family of markers: which marker of the family it is, is the
+# token's text, since the tokenizer writes a keyword as its literal here.
+#
+# `ASSERT` asks for a proof; `DECLARE` states a trusted Property Declaration.
+# A column marker carries a variable column list, so unlike the join marker
+# it cannot be one fixed `KEYWORDS` literal: only its open and close (`**/`)
+# are fixed text; the column list between them is ordinary SQL, parsed with
+# the parser's own identifier-list machinery once the open token is matched
+# (`_Parser._parse_select_query` below). A Foreign Key marker continues its
+# column list with `REFERENCES relation(col, ...)`, pairing columns by position:
+# `/**ASSERT FOREIGN KEY(a, b) REFERENCES t(x, y)**/`. A Functional Dependency
+# marker splits its list with `->`: `/**ASSERT DETERMINES(a, b -> c)**/`. An
+# Enumerated Domain marker names one column and the literals its non-null
+# values are drawn from: `/**ASSERT ENUM(status IN ('new', 'paid'))**/`.
+MARKERS = {
+    **dict.fromkeys(JOIN_MARKERS, SqlassertToken.SQLASSERT_JOIN_MARKER),
+    _EXHAUSTIVE_MARKER: SqlassertToken.SQLASSERT_EXHAUSTIVE,
+    **dict.fromkeys(_COLUMN_MARKER_OPENS, SqlassertToken.SQLASSERT_COLUMN_MARKER_OPEN),
+    "**/": SqlassertToken.SQLASSERT_MARKER_CLOSE,
+}
+
 # Column marker kinds that are Property Declarations rather than Assertions.
-DECLARED_KINDS: frozenset[ColumnMarkerKind] = frozenset({
-    "declared-unique", "declared-key", "declared-not-null", "declared-not-null-elements", "declared-foreign-key",
-    "declared-determines", "declared-enum",
-})
+DECLARED_KINDS: frozenset[ColumnMarkerKind] = frozenset(kind for kind in _COLUMN_MARKER_OPENS.values() if kind.startswith("declared-"))
 
 # Column marker kinds followed by `REFERENCES relation(col, ...)`.
 FOREIGN_KEY_KINDS: frozenset[ColumnMarkerKind] = frozenset({"foreign-key", "declared-foreign-key"})
@@ -270,10 +231,6 @@ _WRITTEN_AT = "sqlassert.written_at"
 # Tokens that end a set operation's operand but not the query: another
 # operator, or the parenthesis around the operand.
 _OPERAND_END_TOKENS = {TokenType.UNION, TokenType.INTERSECT, TokenType.EXCEPT, TokenType.R_PAREN}
-
-_COLUMN_MARKER_OPEN_TOKENS = {
-    MARKERS[open_]: kind for open_, kind in _COLUMN_MARKER_OPENS.items()
-}
 
 
 _INTEGER = re.compile(r"\d+")
@@ -455,18 +412,23 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
             ):
                 instance.meta[_SPAN] = (self._prev.start, self._prev.end + 1)
             return super().expression(instance, token, comments)
+
         def _span(self, token: Token) -> Span:
             """Where `token` is written in the SQL being parsed."""
             return Span.of(self.sql, token.start, token.end + 1)
 
-        def _misplaced_case_marker(self, marker: Token) -> UnattachedMarker:
+        def _record_span(self, node: Expr, start: Token | None) -> None:
+            """`node`'s `_SPAN`: from `start` to the last token consumed."""
+            if start is not None and self._prev is not None:
+                node.meta[_SPAN] = (start.start, self._prev.end + 1)
+
+        def _marker_error(self, marker: Token, problem: str) -> UnattachedMarker:
+            """The marker `marker` is (or opens) has `problem`."""
             span = self._span(marker)
-            return UnattachedMarker(
-                f"the exhaustive assertion on line {span.line} is not followed by CASE; "
-                "it must sit immediately before a simple CASE expression",
-                span,
-                marker.text,
-            )
+            return UnattachedMarker(f"the {_marker_noun(marker)} on line {span.line} {problem}", span, marker.text)
+
+        def _misplaced_case_marker(self, marker: Token) -> UnattachedMarker:
+            return self._marker_error(marker, "is not followed by CASE; it must sit immediately before a simple CASE expression")
 
         def _parse_exhaustive_case(self, marker: Token) -> exp.Case:
             """The simple CASE a case marker precedes.
@@ -475,30 +437,18 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
             literals: each is compared with the operand, so an arm matches a
             domain member exactly when it is that literal.
             """
-            span = self._span(marker)
-
-            def malformed(problem: str) -> UnattachedMarker:
-                return UnattachedMarker(f"the exhaustive assertion on line {span.line} {problem}", span, marker.text)
-
             if not self._match(TokenType.CASE):
                 raise self._misplaced_case_marker(marker)
             case = self._parse_case()
             if not isinstance(case, exp.Case):
                 raise self._misplaced_case_marker(marker)
             if case.this is None:
-                raise malformed("marks a searched CASE; only a simple CASE operand WHEN value ... can be exhaustive")
-            values: list[LiteralValue] = []
-            for arm in case.args.get("ifs") or ():
-                when = arm.this
-                if isinstance(when, exp.Null):
-                    raise malformed("has a WHEN NULL arm, which matches nothing; NOT NULL governs NULL")
-                value = literal_value(when)
-                if value is None:
-                    raise malformed(f"has WHEN {when.sql(dialect=self.dialect)}, which is not a string, numeric, or boolean literal")
-                if value in values:
-                    raise malformed(f"lists WHEN {value.sql()} more than once")
-                values.append(value)
-            case.meta[_EXHAUSTIVE_AT] = span
+                raise self._marker_error(marker, "marks a searched CASE; only a simple CASE operand WHEN value ... can be exhaustive")
+            self._distinct_literals(
+                marker, [arm.this for arm in case.args.get("ifs") or ()],
+                "has a WHEN NULL arm, which matches nothing; NOT NULL governs NULL", "has", "WHEN ",
+            )
+            case.meta[_EXHAUSTIVE_AT] = self._span(marker)
             return case
 
         def _parse_case(self, *args, **kwargs):
@@ -511,42 +461,30 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
             return case
 
         def _parse_join(self, *args, **kwargs):
-            if self._curr is not None and self._curr.token_type is SqlassertToken.SQLASSERT_EXHAUSTIVE:
-                raise self._misplaced_case_marker(self._curr)
-            if self._curr is None or self._curr.token_type not in JOIN_MARKER_KINDS:
-                start = self._curr
-                join = super()._parse_join(*args, **kwargs)
-                # A comma join has no JOIN keyword a marker could precede.
-                if join is not None and start is not None and start.token_type is not TokenType.COMMA:
-                    join.meta[_MARKER_POSITION] = (start.start, start.line)
-                    if self._prev is not None:
-                        join.meta[_SPAN] = (start.start, self._prev.end + 1)
-                        join.meta[_WRITTEN_AT] = Span.of(self.sql, start.start, self._prev.end + 1)
-                return join
-
-            kind = JOIN_MARKER_KINDS[self._curr.token_type]
-            self._advance()
-            span = self._span(self._prev)
-            unattached = UnattachedMarker(
-                f"the {JOIN_MARKER_NOUNS[kind]} marker on line {span.line} is not followed by the JOIN keyword",
-                span,
-                self._prev.text,
-            )
-
-            # A comma join carries no JOIN keyword to mark, and multiplies rows
-            # by definition. Marking one is a mistake, not an assertion.
-            if self._curr is not None and self._curr.token_type is TokenType.COMMA:
-                raise unattached
-
+            marker = self._curr
+            if marker is not None and marker.token_type is SqlassertToken.SQLASSERT_EXHAUSTIVE:
+                raise self._misplaced_case_marker(marker)
+            if marker is not None and marker.token_type is SqlassertToken.SQLASSERT_JOIN_MARKER:
+                self._advance()
+            else:
+                marker = None
             start = self._curr
-            join = super()._parse_join(*args, **kwargs)
-            if join is None:
-                raise unattached
-
-            join.meta[_ASSERTED_AT] = span
-            if start is not None and self._prev is not None:
+            # A comma join has no JOIN keyword a marker could precede, and
+            # multiplies rows by definition: marking one is a mistake, not an assertion.
+            comma = start is not None and start.token_type is TokenType.COMMA
+            join = None if marker is not None and comma else super()._parse_join(*args, **kwargs)
+            if marker is not None:
+                if join is None:
+                    raise self._marker_error(marker, "is not followed by the JOIN keyword")
+                join.meta[_ASSERTED_AT] = self._span(marker)
+                join.meta[_JOIN_MARKER_KIND] = JOIN_MARKERS[marker.text]
+            if join is None or start is None or comma:
+                return join
+            if marker is None:
+                join.meta[_MARKER_POSITION] = (start.start, start.line)
+                self._record_span(join, start)
+            if self._prev is not None:
                 join.meta[_WRITTEN_AT] = Span.of(self.sql, start.start, self._prev.end + 1)
-            join.meta[_JOIN_MARKER_KIND] = kind
             return join
 
         def _parse_select_query(self, *args, **kwargs):
@@ -562,71 +500,62 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
             self._query_starts.append(self._curr)
             from_first = self._curr is not None and self._curr.token_type is TokenType.FROM
             try:
-                result = self._parse_select_query_markers(*args, **kwargs)
+                result = super()._parse_select_query(*args, **kwargs)
+                if isinstance(result, exp.Select) and not kwargs.get("parse_set_operation", True):
+                    # A set operation's right operand: no set operation is tried after it.
+                    self._record_marker_position(result)
+                    self._attach_column_markers(result, operand=True)
+                elif isinstance(result, exp.Select):
+                    self._attach_column_markers(result)
+                    # `super()._parse_select_query` already tried, and gave up, on
+                    # attaching a following UNION/INTERSECT/EXCEPT to this same
+                    # Select before returning -- its own last step runs before a
+                    # trailing marker exists to get in the way, so the marker token
+                    # sitting where it looked for a set-operation keyword reads as
+                    # "no set operation here". Now that the marker is consumed, retry:
+                    # a no-op if nothing follows, since `_parse_set_operations` only
+                    # advances the cursor on an actual match.
+                    result = self._parse_set_operations(result) or result
             finally:
                 self._query_starts.pop()
             if from_first:
                 _hoist_from_first_joins(result)
             return result
 
-        def _parse_select_query_markers(self, *args, **kwargs):
-            result = super()._parse_select_query(*args, **kwargs)
-            if not isinstance(result, exp.Select):
-                return result
-            right_operand = not kwargs.get("parse_set_operation", True)
-            if right_operand:
-                # A set operation's right operand: no set operation is tried after it.
-                self._record_marker_position(result)
-                # A marker after it marks it when another operator, or the
-                # parenthesis closing it, follows; after the last token of the
-                # query, it marks the whole query.
-                index = self._index
-                found = self._parse_column_markers()
-                if found and not (self._curr is not None and self._curr.token_type in _OPERAND_END_TOKENS):
-                    self._retreat(index)
-                    found = []
-                if found:
-                    result.meta[_COLUMN_MARKERS_AT] = found
-                return result
-
+        def _attach_column_markers(self, query: exp.Query, operand: bool = False) -> None:
+            """Consume the column markers at the cursor onto `query`. After a
+            set operation's right `operand`, they mark it only when another
+            operator, or the parenthesis closing it, follows; after the last
+            token of the query, they mark the whole query and are left for it.
+            """
+            index = self._index
             found = self._parse_column_markers()
-            if found:
-                result.meta[_COLUMN_MARKERS_AT] = found
-
-            # `super()._parse_select_query` already tried, and gave up, on
-            # attaching a following UNION/INTERSECT/EXCEPT to this same
-            # Select before returning -- its own last step runs before a
-            # trailing marker exists to get in the way, so the marker token
-            # sitting where it looked for a set-operation keyword reads as
-            # "no set operation here". Now that the marker is consumed, retry:
-            # a no-op if nothing follows, since `_parse_set_operations` only
-            # advances the cursor on an actual match.
-            return self._parse_set_operations(result) or result
+            if operand and found and not (self._curr is not None and self._curr.token_type in _OPERAND_END_TOKENS):
+                self._retreat(index)
+            elif found:
+                query.meta[_COLUMN_MARKERS_AT] = found
 
         def _parse_column_markers(self) -> list[ColumnMarker]:
             """Every column marker at the cursor, consumed."""
             found: list[ColumnMarker] = []
-            while self._curr is not None and self._curr.token_type in _COLUMN_MARKER_OPEN_TOKENS:
-                kind = _COLUMN_MARKER_OPEN_TOKENS[self._curr.token_type]
+            while self._curr is not None and self._curr.token_type is SqlassertToken.SQLASSERT_COLUMN_MARKER_OPEN:
                 open_ = self._curr
-                span = self._span(open_)
+                kind = _COLUMN_MARKER_OPENS[open_.text]
                 self._advance()
 
                 dependent: tuple[str, ...] = ()
                 values: tuple[LiteralValue, ...] = ()
                 if kind in DETERMINES_KINDS:
-                    names, dependent = self._parse_marker_dependency(kind, span)
+                    names, dependent = self._parse_marker_dependency(open_)
                 elif kind in ENUM_KINDS:
-                    names, values = self._parse_marker_domain(kind, span)
+                    names, values = self._parse_marker_domain(open_)
                 else:
-                    names = self._parse_marker_columns(kind, span)
+                    names = self._parse_marker_columns(open_)
                 referenced_relation, referenced_columns = None, ()
                 if kind in FOREIGN_KEY_KINDS:
-                    referenced_relation, referenced_columns = self._parse_marker_reference(kind, span, len(names))
+                    referenced_relation, referenced_columns = self._parse_marker_reference(open_, len(names))
                 if not self._match(SqlassertToken.SQLASSERT_MARKER_CLOSE):
-                    raise UnattachedMarker(
-                        f"the {MARKER_NOUNS[kind]} on line {span.line} is not closed with **/", span, self._prev.text
-                    )
+                    raise self._marker_error(open_, "is not closed with **/")
 
                 whole = Span.of(self.sql, open_.start, self._prev.end + 1)
                 found.append(ColumnMarker(kind, names, whole, referenced_relation, referenced_columns, dependent, values))
@@ -648,9 +577,7 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
                 # After the last token of the query: the whole query's markers.
                 if self._prev is not None:
                     result.meta[_MARKER_POSITION] = (self._prev.end + 1, self._prev.line)
-                found = self._parse_column_markers()
-                if found:
-                    result.meta[_COLUMN_MARKERS_AT] = found
+                self._attach_column_markers(result)
             return result
 
         def _record_marker_position(self, this) -> None:
@@ -666,97 +593,73 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
             function = super()._parse_function(*args, **kwargs)
             # A call written with parentheses: from its name to its `)`, or
             # to the IGNORE or RESPECT NULLS after it.
-            if isinstance(function, Expr) and start is not None and self._prev is not None and self._prev is not start:
-                function.meta[_SPAN] = (start.start, self._prev.end + 1)
+            if isinstance(function, Expr) and self._prev is not start:
+                self._record_span(function, start)
             return function
 
-        def _spanned(self, parse):
-            """`parse(self)`'s `(key, clause)`, the clause's `_SPAN` recorded."""
-            start = self._curr
-            key, clause = parse(self)
-            if isinstance(clause, Expr) and start is not None and self._prev is not None:
-                clause.meta[_SPAN] = (start.start, self._prev.end + 1)
-            return key, clause
-
-        def _marker_identifier(self, identifier: exp.Identifier, span: Span) -> str:
+        def _marker_identifier(self, identifier: exp.Identifier, open_: Token) -> str:
             if base == "postgres" and identifier.quoted and identifier.name != identifier.name.lower():
-                raise UnattachedMarker("case-sensitive quoted PostgreSQL identifiers are not supported", span, self._prev.text)
+                raise UnattachedMarker("case-sensitive quoted PostgreSQL identifiers are not supported", self._span(open_), open_.text)
             return identifier.name
 
-        def _parse_marker_columns(self, kind: ColumnMarkerKind, span: Span) -> tuple[str, ...]:
+        def _distinct_columns(self, open_: Token, names: tuple[str, ...]) -> tuple[str, ...]:
+            if len({name.lower() for name in names}) != len(names):
+                raise self._marker_error(open_, "names the same column more than once")
+            return names
+
+        def _parse_marker_columns(self, open_: Token) -> tuple[str, ...]:
             """A marker's column list after its opening parenthesis, through the closing one."""
             columns = self._parse_csv(self._parse_id_var)
             if not columns:
-                raise UnattachedMarker(f"the {MARKER_NOUNS[kind]} on line {span.line} names no columns", span, self._prev.text)
-            names = tuple(self._marker_identifier(column, span) for column in columns)
-            if len({name.lower() for name in names}) != len(names):
-                raise UnattachedMarker(
-                    f"the {MARKER_NOUNS[kind]} on line {span.line} names the same column more than once",
-                    span,
-                    self._prev.text,
-                )
+                raise self._marker_error(open_, "names no columns")
+            names = self._distinct_columns(open_, tuple(self._marker_identifier(column, open_) for column in columns))
             if not self._match(TokenType.R_PAREN):
-                raise UnattachedMarker(
-                    f"the {MARKER_NOUNS[kind]} on line {span.line} is missing its closing parenthesis",
-                    span,
-                    self._prev.text,
-                )
+                raise self._marker_error(open_, "is missing its closing parenthesis")
             return names
 
-        def _parse_marker_dependency(self, kind: ColumnMarkerKind, span: Span) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        def _parse_marker_dependency(self, open_: Token) -> tuple[tuple[str, ...], tuple[str, ...]]:
             """`determinant -> dependent`, each a column list, through the closing parenthesis."""
-            determinant = tuple(self._marker_identifier(column, span) for column in self._parse_csv(self._parse_id_var))
+            determinant = tuple(self._marker_identifier(column, open_) for column in self._parse_csv(self._parse_id_var))
             if not determinant or not self._match(TokenType.ARROW):
-                raise UnattachedMarker(
-                    f"the {MARKER_NOUNS[kind]} on line {span.line} must list columns, then ->, then the columns they determine",
-                    span,
-                    self._prev.text,
-                )
-            dependent = self._parse_marker_columns(kind, span)
-            if len({name.lower() for name in determinant}) != len(determinant):
-                raise UnattachedMarker(
-                    f"the {MARKER_NOUNS[kind]} on line {span.line} names the same column more than once",
-                    span,
-                    self._prev.text,
-                )
-            return determinant, dependent
+                raise self._marker_error(open_, "must list columns, then ->, then the columns they determine")
+            dependent = self._parse_marker_columns(open_)
+            return self._distinct_columns(open_, determinant), dependent
 
-        def _parse_marker_domain(self, kind: ColumnMarkerKind, span: Span) -> tuple[tuple[str, ...], tuple[LiteralValue, ...]]:
-            """`column IN (literal, ...)`, through the marker's closing parenthesis.
-
-            Members are distinct, non-null string, numeric, and boolean literals.
-            """
-
-            def malformed(problem: str) -> UnattachedMarker:
-                return UnattachedMarker(f"the {MARKER_NOUNS[kind]} on line {span.line} {problem}", span, self._prev.text)
-
+        def _parse_marker_domain(self, open_: Token) -> tuple[tuple[str, ...], tuple[LiteralValue, ...]]:
+            """`column IN (literal, ...)`, through the marker's closing parenthesis."""
             column = self._parse_id_var(any_token=False)
             if column is None or not self._match(TokenType.IN) or not self._match(TokenType.L_PAREN):
-                raise malformed("must be written as ENUM(column IN ('value', ...))")
+                raise self._marker_error(open_, "must be written as ENUM(column IN ('value', ...))")
             expressions = tuple(self._parse_csv(self._parse_bitwise))
             if not self._match(TokenType.R_PAREN) or not self._match(TokenType.R_PAREN):
-                raise malformed("must be written as ENUM(column IN ('value', ...))")
+                raise self._marker_error(open_, "must be written as ENUM(column IN ('value', ...))")
             if not expressions:
-                raise malformed("lists no values")
+                raise self._marker_error(open_, "lists no values")
+            values = self._distinct_literals(
+                open_, expressions,
+                "lists NULL; NULL is never in an Enumerated Domain, and NOT NULL governs it", "lists", "",
+            )
+            return (self._marker_identifier(column, open_),), values
+
+        def _distinct_literals(self, marker: Token, expressions, on_null: str, verb: str, item: str) -> tuple[LiteralValue, ...]:
+            """Each of `expressions` as a distinct, non-null string, numeric, or
+            boolean literal; else `marker`'s error: `on_null`, or `verb` and the
+            expression written as `item` (`WHEN 1`)."""
             values: list[LiteralValue] = []
             for expression in expressions:
                 if isinstance(expression, exp.Null):
-                    raise malformed("lists NULL; NULL is never in an Enumerated Domain, and NOT NULL governs it")
+                    raise self._marker_error(marker, on_null)
                 value = literal_value(expression)
                 if value is None:
-                    raise malformed(f"lists {expression.sql(dialect=self.dialect)}, which is not a string, numeric, or boolean literal")
+                    raise self._marker_error(marker, f"{verb} {item}{expression.sql(dialect=self.dialect)}, which is not a string, numeric, or boolean literal")
                 if value in values:
-                    raise malformed(f"lists {value.sql()} more than once")
+                    raise self._marker_error(marker, f"lists {item}{value.sql()} more than once")
                 values.append(value)
-            return (self._marker_identifier(column, span),), tuple(values)
+            return tuple(values)
 
-        def _parse_marker_reference(self, kind: ColumnMarkerKind, span: Span, count: int) -> tuple[str, tuple[str, ...]]:
+        def _parse_marker_reference(self, open_: Token, count: int) -> tuple[str, tuple[str, ...]]:
             """`REFERENCES relation(col, ...)`, pairing `count` columns by position."""
-            missing = UnattachedMarker(
-                f"the {MARKER_NOUNS[kind]} on line {span.line} must continue with REFERENCES relation(column, ...)",
-                span,
-                self._prev.text,
-            )
+            missing = self._marker_error(open_, "must continue with REFERENCES relation(column, ...)")
             if not self._match(TokenType.REFERENCES):
                 raise missing
             parts = [self._parse_id_var(any_token=False)]
@@ -764,18 +667,13 @@ def sqlassert_dialect(base: str) -> type[Dialect]:
                 parts.append(self._parse_id_var(any_token=False))
             if None in parts or not self._match(TokenType.L_PAREN):
                 raise missing
-            names = [self._marker_identifier(part, span) for part in parts if part is not None]
+            names = [self._marker_identifier(part, open_) for part in parts if part is not None]
             if any("." in name for name in names):
-                raise UnattachedMarker("dots inside quoted relation identifiers are not supported", span, self._prev.text)
+                raise UnattachedMarker("dots inside quoted relation identifiers are not supported", self._span(open_), open_.text)
             relation = ".".join(names)
-            columns = self._parse_marker_columns(kind, span)
+            columns = self._parse_marker_columns(open_)
             if len(columns) != count:
-                raise UnattachedMarker(
-                    f"the {MARKER_NOUNS[kind]} on line {span.line} pairs {count} column(s) with {len(columns)} "
-                    f"referenced column(s) of {relation}",
-                    span,
-                    self._prev.text,
-                )
+                raise self._marker_error(open_, f"pairs {count} column(s) with {len(columns)} referenced column(s) of {relation}")
             return relation, columns
 
     return type(
@@ -815,34 +713,29 @@ class SqlParser:
         # Reported first, and on every path: a mistyped marker is invisible to
         # the grammar, so nothing later in parsing can notice it.
         dialect = self.dialect_class()
+        tokens: list[Token] = []
         try:
             tokens = dialect.tokenize(sql)
-        except SqlglotError as error:
-            return ParsedProgram(diagnostics=(*_unrecognized_markers(sql, _marker_shapes(sql)), self._unparseable(sql, error)))
-        shapes = _marker_shapes(sql, tokens)
-        diagnostics = _unrecognized_markers(sql, shapes)
-        try:
             statements = [statement for statement in dialect.parser().parse(tokens, sql) if statement]
         except UnattachedMarker as error:
-            return ParsedProgram(diagnostics=(*diagnostics, self._unattached(error)))
+            failure = Diagnostic(diag.UNATTACHED_MARKER, str(error), Origin.marked(error.text, error.span))
+            return ParsedProgram(diagnostics=(*_unrecognized_markers(sql, _marker_shapes(sql, tokens)), failure))
         except SqlglotError as error:
-            return ParsedProgram(diagnostics=(*diagnostics, self._unparseable(sql, error)))
+            return ParsedProgram(diagnostics=(*_unrecognized_markers(sql, _marker_shapes(sql, tokens)), _unparseable(sql, error, tokens)))
+        shapes = _marker_shapes(sql, tokens)
+        diagnostics = _unrecognized_markers(sql, shapes)
 
         creates: list[Expr] = []
         selects: list[exp.Query] = []
-
         for statement in statements:
             if isinstance(statement, exp.Create) or _is_alter_table(statement):
                 creates.append(statement)
             elif isinstance(statement, exp.Query):
                 selects.append(statement)
             else:
-                diagnostics.append(
-                    Diagnostic(
-                        diag.UNSUPPORTED_STATEMENT,
-                        f"statement is not a create statement or a root select: {statement.sql(dialect=self.dialect)}",
-                    )
-                )
+                diagnostics.append(Diagnostic(
+                    diag.UNSUPPORTED_STATEMENT, f"statement is not a create statement or a root select: {statement.sql(dialect=self.dialect)}",
+                ))
 
         # A marker only becomes an assertion if the dialect recognised it, so
         # reconcile what the source contains against what parsing produced.
@@ -854,46 +747,29 @@ class SqlParser:
             )
             for statement in statements for join in statement.find_all(exp.Join) if join.args.get("method") == "NATURAL"
         )
-
         if len(selects) > 1:
-            diagnostics.append(
-                Diagnostic(
-                    diag.MULTIPLE_ROOT_SELECTS,
-                    f"a SQL program allows at most one root select, found {len(selects)}",
-                )
-            )
-            return ParsedProgram(tuple(creates), None, tuple(diagnostics), sql, tuple(tokens))
+            diagnostics.append(Diagnostic(diag.MULTIPLE_ROOT_SELECTS, f"a SQL program allows at most one root select, found {len(selects)}"))
+        return ParsedProgram(tuple(creates), selects[0] if len(selects) == 1 else None, tuple(diagnostics), sql, tuple(tokens))
 
-        return ParsedProgram(tuple(creates), selects[0] if selects else None, tuple(diagnostics), sql, tuple(tokens))
 
-    def _unattached(self, error: UnattachedMarker) -> Diagnostic:
-        return Diagnostic(diag.UNATTACHED_MARKER, str(error), Origin.marked(error.text, error.span))
+def _unparseable(sql: str, error: SqlglotError, tokens: list[Token]) -> Diagnostic:
+    """A parse failure, naming a marker when the program contains one.
 
-    def _unparseable(self, sql: str, error: SqlglotError) -> Diagnostic:
-        """A parse failure, naming a marker when the program contains one.
+    A marker somewhere its rule never runs breaks the grammar outright,
+    and the reader should not have to hunt for SQL that is not broken.
+    """
+    marker = next((token for token in tokens if token.token_type in _FIXED_MARKER_TOKENS), None)
+    if marker is None:
+        return Diagnostic(diag.SQL_PARSE_FAILED, f"SQL could not be parsed: {error}")
+    span = Span.of(sql, marker.start, marker.end + 1)
+    return Diagnostic(
+        diag.SQL_PARSE_FAILED, f"SQL could not be parsed, and a marker is on line {span.line}: {error}", Origin.marked(marker.text, span),
+    )
 
-        A marker somewhere its rule never runs breaks the grammar outright,
-        and the reader should not have to hunt for SQL that is not broken.
-        """
-        marker = self._marker_token(sql)
-        if marker is None:
-            return Diagnostic(diag.SQL_PARSE_FAILED, f"SQL could not be parsed: {error}")
-        span = Span.of(sql, marker.start, marker.end + 1)
-        return Diagnostic(
-            diag.SQL_PARSE_FAILED,
-            f"SQL could not be parsed, and a marker is on line {span.line}: {error}",
-            Origin.marked(marker.text, span),
-        )
 
-    def _marker_token(self, sql: str) -> Token | None:
-        try:
-            tokens = self.dialect_class.Tokenizer().tokenize(sql)  # ty: ignore[missing-attribute]
-        except SqlglotError:
-            return None
-        return next(
-            (token for token in tokens if token.token_type in _FIXED_MARKER_TOKENS),
-            None,
-        )
+def _normalized(marker: str) -> str:
+    """`marker` as the tokenizer matches a literal: upper case, each whitespace run one space."""
+    return re.sub(r"\s+", " ", marker.upper())
 
 
 def _is_recognized_marker(text: str) -> bool:
@@ -906,7 +782,7 @@ def _is_recognized_marker(text: str) -> bool:
     Whitespace runs collapse to one space because the tokenizer matches a
     multi-word literal such as `ASSERT UNIQUE` across any whitespace run.
     """
-    upper = re.sub(r"\s+", " ", text.upper())
+    upper = _normalized(text)
     if upper in MARKERS:
         return True
     return upper.endswith("**/") and any(upper.startswith(open_) for open_ in _COLUMN_MARKER_OPENS)
@@ -925,7 +801,7 @@ def _unrecognized_markers(sql: str, shapes: list[re.Match[str]]) -> list[Diagnos
     # whole shapes: the bare join markers, and each parameterized marker's
     # full open-to-close form.
     recognized = ", ".join(
-        sorted(literal for literal, token in MARKERS.items() if token in _FIXED_MARKER_TOKENS)
+        sorted([*JOIN_MARKERS, _EXHAUSTIVE_MARKER])
         + sorted(_marker_shape(open_, kind) for open_, kind in _COLUMN_MARKER_OPENS.items())
     )
     return [
@@ -951,7 +827,7 @@ def _marker_shape(open_: str, kind: ColumnMarkerKind) -> str:
 def _marker_hint(text: str) -> str:
     """Point a marker written without `ASSERT`, or a `DECLARE` that only an
     Assertion can be, at its explicit spelling."""
-    if re.sub(r"\s+", " ", text.upper()) == "/**DECLARE EXHAUSTIVE**/":
+    if _normalized(text) == "/**DECLARE EXHAUSTIVE**/":
         return "exhaustiveness can only be asserted, as in '/**ASSERT EXHAUSTIVE**/', never declared; "
     explicit = "/**ASSERT " + text[3:]
     if _is_recognized_marker(explicit):
@@ -969,19 +845,8 @@ def _unresolved_markers(sql: str, statements: list[Expr], shapes: list[re.Match[
     """
     written = [match for match in shapes if _is_recognized_marker(match.group(0))]
     resolved = sum(
-        1
-        for statement in statements
-        for join in statement.find_all(exp.Join)
-        if assertion_span(join) is not None
-    ) + sum(
-        len(select.meta.get(_COLUMN_MARKERS_AT, ()))
-        for statement in statements
-        for select in statement.find_all(exp.Select, exp.SetOperation)
-    ) + sum(
-        1
-        for statement in statements
-        for case in statement.find_all(exp.Case)
-        if exhaustive_span(case) is not None
+        (_ASSERTED_AT in node.meta) + (_EXHAUSTIVE_AT in node.meta) + len(node.meta.get(_COLUMN_MARKERS_AT, ()))
+        for statement in statements for node in statement.walk()
     )
     if len(written) <= resolved:
         return []
@@ -1004,7 +869,7 @@ def assertion_span(join: exp.Join) -> Span | None:
 
 
 def join_marker_kind(join: exp.Join) -> JoinMarkerKind | None:
-    """The kind (a value of `JOIN_MARKER_KINDS`) of the marker on this join, if any."""
+    """The kind (a value of `JOIN_MARKERS`) of the marker on this join, if any."""
     return join.meta.get(_JOIN_MARKER_KIND)
 
 
@@ -1025,7 +890,25 @@ def _is_alter_table(statement: Expr) -> bool:
 
 
 def _spanned_modifier(parse):
-    return lambda self: self._spanned(parse)
+    """A query clause parser, `parse`, that records where its clause is written."""
+
+    def spanned(self):
+        start = self._curr
+        key, clause = parse(self)
+        if isinstance(clause, Expr):
+            self._record_span(clause, start)
+        return key, clause
+
+    return spanned
+
+
+def _marker_noun(marker: Token) -> str:
+    """How diagnostics name the marker `marker` is, or opens."""
+    if marker.token_type is SqlassertToken.SQLASSERT_JOIN_MARKER:
+        return f"{JOIN_MARKER_NOUNS[JOIN_MARKERS[marker.text]]} marker"
+    if marker.token_type is SqlassertToken.SQLASSERT_EXHAUSTIVE:
+        return "exhaustive assertion"
+    return MARKER_NOUNS[_COLUMN_MARKER_OPENS[marker.text]]
 
 
 def _hoist_from_first_joins(query: Expr | None) -> None:
@@ -1037,10 +920,10 @@ def _hoist_from_first_joins(query: Expr | None) -> None:
     set operation."""
     while isinstance(query, exp.SetOperation):
         query = query.this
-    from_ = query.args.get("from_") if isinstance(query, exp.Select) else None
-    source = from_.this if isinstance(from_, exp.From) else None
-    if isinstance(source, Expr) and source.args.get("joins") and isinstance(query, exp.Select):
-        joins = source.args["joins"]
+    if not isinstance(query, exp.Select) or not isinstance(from_ := query.args.get("from_"), exp.From):
+        return
+    source = from_.this
+    if isinstance(source, Expr) and (joins := source.args.get("joins")):
         source.set("joins", None)
         query.set("joins", [*joins, *(query.args.get("joins") or ())])
 
