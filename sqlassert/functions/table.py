@@ -246,6 +246,42 @@ def STRICT_UNLESS_EMPTY_IS_NULL(shape: Shape, meaning: DialectSemantics) -> ir.B
     return _constant(shape, True, None if meaning.empty_string_is_null else True, (True, True))
 
 
+def STRICT_TEXT(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """Text cut by a number (`substring(s, 2)`, `left(s, 2)`): strict, and
+    total unless an empty string is NULL (`left(s, 0)` is '', so NULL in
+    Oracle) or a failed implicit cast of the number is NULL (`casts_raise`;
+    Hive's `substr('abc', 'x')`). An out-of-range number gives '' or raises."""
+    total = not meaning.empty_string_is_null and meaning.casts_raise
+    return _constant(shape, True, True if total else None, (True, True))
+
+
+def STRICT_GROWING(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """Text made longer (`lpad(s, 5, '0')`, MySQL's
+    `concat`): `STRICT_TEXT`, and total only where a result past the
+    engine's limit raises (`text_overflow_is_null`: MySQL's is NULL)."""
+    total = not meaning.empty_string_is_null and meaning.casts_raise and not meaning.text_overflow_is_null
+    return _constant(shape, True, True if total else None, (True, True))
+
+
+def REPLACE(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """`replace(s, from, to)`: strict, and total unless a long result is NULL
+    (`text_overflow_is_null`). Where an empty string is NULL (Oracle), a
+    NULL `from` or `to` is '': `replace('ab', 'a', NULL)` is 'b', so it is
+    strict in `s` alone, and an empty result is NULL."""
+    if meaning.empty_string_is_null:
+        return ir.Builtin.constant(shape.name, (True,) + (False,) * (shape.arity - 1), None)
+    return _constant(shape, True, None if meaning.text_overflow_is_null else True, (True, True))
+
+
+def DATE_PART(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
+    """A field of a date or time (`year(d)`, `hour(ts)`, `dayname(d)`):
+    strict, and total where an argument that is no date is cast to one that
+    raises if it fails (`checked_cast` and `casts_raise`): MySQL's
+    `year('x')` is NULL. (NULL reasoning sees no argument's type, so a
+    date's own field is not told apart.)"""
+    return _constant(shape, True, True if meaning.checked_cast and meaning.casts_raise else None, (True, True))
+
+
 def STRICT_IN_FIRST(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
     """NULL for a NULL first argument and, through the others, only sometimes:
     `nullif(a, b)` is NULL when its arguments are equal, `xs[i]` when `i` is
@@ -288,8 +324,9 @@ def LENIENT(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
 
 def SEPARATOR_STRICT(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
     """`concat_ws(sep, value, ...)` skipping NULL values: strict and total in
-    the separator alone, `concat_ws(',', NULL)` is ''."""
-    return ir.Builtin.constant(shape.name, (True,), (True,), repeated=(False, False))
+    the separator alone, `concat_ws(',', NULL)` is ''; not total where a
+    long result is NULL (`text_overflow_is_null`)."""
+    return ir.Builtin.constant(shape.name, (True,), None if meaning.text_overflow_is_null else (True,), repeated=(False, False))
 
 
 def one_to_one(*families: ir.TypeFamily) -> Properties:
@@ -342,7 +379,11 @@ def SUM(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
     """`+`, `-` or negation: strict, total where arithmetic is checked, and
     over exact numbers one-to-one in each operand, the others fixed (`a + 1`,
     `10 - a`, `-a`). A float rounds (1e16 + 1 = 1e16). It respects equality
-    over any numbers (`_numeric`). Values are assumed to stay in range (ADR 0007)."""
+    over any numbers (`_numeric`). Values are assumed to stay in range (ADR
+    0007). MySQL's date arithmetic may be NULL (`DATE '9999-12-31' +
+    INTERVAL 1 DAY`), but only through an INTERVAL operand, which is never
+    known to be non-null (no entry models it; `builtin_strictness.sqltest`
+    pins it)."""
     name, arity, checked = shape.name, shape.arity, meaning.checked_arithmetic
     strict = (True,) * arity
 
@@ -408,8 +449,8 @@ def DIVISION(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
 
 
 def CAST(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
-    """CAST: strict, total where arithmetic is checked (SQLite turns a NaN into
-    NULL, MySQL a bad date CAST), and one-to-one in its operand where the
+    """CAST: strict, total where a bad CAST raises (`checked_cast`: SQLite
+    turns a NaN into NULL, MySQL a bad date CAST), and one-to-one in its operand where the
     dialect's cast table (`DialectSemantics.casts`) says the cast from the
     operand's type to the target keeps different values different (widening
     or injective), into a type compared by identity: `CAST(id AS TEXT)` of an
@@ -419,7 +460,7 @@ def CAST(shape: Shape, meaning: DialectSemantics) -> ir.Builtin:
     `-0.0 = 0.0` in both); not from a DOUBLE into text, where `-0.0 = 0.0` but
     '-0.0' <> '0.0'. The target is the call's own type (`target`)."""
     table = cast_table(meaning)
-    checked = meaning.checked_arithmetic
+    checked = meaning.checked_cast
 
     def properties(arguments: tuple[ir.Argument, ...], result: ir.ValueTyping | None) -> ir.CallProperties:
         source = arguments[0].typing
@@ -1064,7 +1105,7 @@ FUNCTIONS: tuple[Function, ...] = (
     Function(exp.Concat, PER_DIALECT, signatures=[("*expressions",)], example="concat('a', 'b')",
         duckdb=(Unmodelled(Reason.OVERLOADED), NEVER_NULL),  # of a list
         postgres=("TEXT", NEVER_NULL),
-        mysql=(Unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS), STRICT),
+        mysql=(Unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS), STRICT_GROWING),  # NULL past max_allowed_packet
         snowflake=(OnArg(0, {TEXT: "VARCHAR"}, otherwise=Unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)), STRICT),
         bigquery=(Keep(0), STRICT),
         redshift=("VARCHAR", CONSERVATIVE),
@@ -1103,7 +1144,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse=("String", CONSERVATIVE),
         oracle=(OnArg(0, {TEXT: Keep(0)}, otherwise=Unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)), CONSERVATIVE),
         trino=(OnArg(0, {TEXT: "VARCHAR"}, otherwise=Unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)), STRICT)),  # unlike Postgres, a NULL array or element operand makes `||` NULL too
-    Function(exp.Replace, CONSERVATIVE, signatures=[("this", "expression", "replacement")], example="replace('ab', 'a', 'c')",
+    Function(exp.Replace, REPLACE, signatures=[("this", "expression", "replacement")], example="replace('ab', 'a', 'c')",
         duckdb="VARCHAR",
         postgres="TEXT",
         mysql=Unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
@@ -1117,7 +1158,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="String",
         oracle=Keep(0),
         trino="VARCHAR"),
-    Function(exp.Left, CONSERVATIVE, signatures=[("this", "expression")], example="left('abc', 2)",
+    Function(exp.Left, STRICT_TEXT, signatures=[("this", "expression")], example="left('abc', 2)",
         duckdb="VARCHAR",
         postgres="TEXT",
         mysql=Unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
@@ -1131,7 +1172,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="String",
         oracle=ABSENT,
         trino=ABSENT),
-    Function(exp.Right, CONSERVATIVE, signatures=[("this", "expression")], example="right('abc', 2)",
+    Function(exp.Right, STRICT_TEXT, signatures=[("this", "expression")], example="right('abc', 2)",
         duckdb="VARCHAR",
         postgres="TEXT",
         mysql=Unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
@@ -1145,7 +1186,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="String",
         oracle=ABSENT,
         trino=ABSENT),
-    Function(exp.Substring, CONSERVATIVE, signatures=[("this", "start", "length")], example="substring('abcd', 2, 2)",
+    Function(exp.Substring, STRICT_TEXT, signatures=[("this", "start", "length"), ("this", "start")], example="substring('abcd', 2, 2)",
         duckdb="VARCHAR",
         postgres=OnArg(0, {BYTES: "BYTEA"}, otherwise="TEXT"),
         mysql=Unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
@@ -1159,7 +1200,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="String",
         oracle=Keep(0),
         trino=Keep(0)),
-    Function(exp.Pad, CONSERVATIVE, signatures=[("this", "expression", "fill_pattern")], example="lpad('a', 3, '0')",
+    Function(exp.Pad, STRICT_GROWING, signatures=[("this", "expression", "fill_pattern"), ("this", "expression")], example="lpad('a', 3, '0')",
         duckdb="VARCHAR",
         postgres="TEXT",
         mysql=Unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
@@ -1187,7 +1228,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="String",
         oracle=ABSENT,
         trino=Unmodelled(Reason.OVERLOADED)),  # repeat is an array function
-    Function(exp.Reverse, CONSERVATIVE, signatures=[("this",)], example="reverse('ab')",
+    Function(exp.Reverse, STRICT_UNLESS_EMPTY_IS_NULL, signatures=[("this",)], example="reverse('ab')",
         duckdb="VARCHAR",
         postgres=OnArg(0, {BYTES: "BYTEA"}, otherwise="TEXT"),
         mysql=Unmodelled(Reason.KEEPS_ARGUMENT_PARAMETERS),  # a text result carries its argument's length and collation
@@ -1201,7 +1242,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="String",
         oracle=ABSENT,
         trino=Keep(0)),
-    Function(exp.Initcap, CONSERVATIVE, signatures=[("this", "expression")], example="initcap('ab')",
+    Function(exp.Initcap, STRICT_UNLESS_EMPTY_IS_NULL, signatures=[("this",)], example="initcap('ab')",
         duckdb=ABSENT,
         postgres="TEXT",
         mysql=ABSENT,
@@ -1229,7 +1270,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="String",
         oracle=ABSENT,
         trino="VARCHAR"),
-    Function(exp.Translate, CONSERVATIVE, signatures=[("this", "from_", "to")], example="translate('ab', 'a', 'c')",
+    Function(exp.Translate, STRICT_UNLESS_EMPTY_IS_NULL, signatures=[("this", "from_", "to")], example="translate('ab', 'a', 'c')",
         duckdb="VARCHAR",
         postgres="TEXT",
         mysql=ABSENT,
@@ -1425,7 +1466,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse=ABSENT,
         oracle=ABSENT,
         trino=UNREACHABLE),
-    Function(exp.StrPosition, CONSERVATIVE, signatures=[("this", "substr", "position", "occurrence")], example="strpos('abc', 'b')",
+    Function(exp.StrPosition, STRICT, signatures=[("this", "substr")], example="strpos('abc', 'b')",
         duckdb="BIGINT",
         postgres="INTEGER",
         mysql="INT",
@@ -1581,7 +1622,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse=(Common(0, 1), CONSERVATIVE),
         oracle=(Common(0, 1), CONSERVATIVE),
         trino=(Common(0, 1), NULL_IF_ANY)),
-    Function(exp.Sign, CONSERVATIVE, signatures=[("this",)], example="sign(1)",
+    Function(exp.Sign, STRICT_CHECKED, signatures=[("this",)], example="sign(1)",
         duckdb="TINYINT",
         postgres=OnArg(0, {INT: "DOUBLE PRECISION", DECIMAL: "NUMERIC", FLOAT: "DOUBLE PRECISION"}, otherwise=Unmodelled(Reason.ARGUMENT_TYPE_UNLISTED)),
         mysql="BIGINT",
@@ -1769,7 +1810,7 @@ FUNCTIONS: tuple[Function, ...] = (
         trino="DOUBLE"),
 
     # datetime
-    Function(exp.Year, CONSERVATIVE, signatures=[("this",)], example="year(DATE '2020-01-01')",
+    Function(exp.Year, DATE_PART, signatures=[("this",)], example="year(DATE '2020-01-01')",
         duckdb="BIGINT",
         postgres=ABSENT,  # Postgres has no `year`
         mysql="YEAR",  # `year()` is a YEAR
@@ -1783,7 +1824,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="UInt16",
         oracle=ABSENT,
         trino="BIGINT"),
-    Function(exp.Month, CONSERVATIVE, signatures=[("this",)], example="month(DATE '2020-01-01')",
+    Function(exp.Month, DATE_PART, signatures=[("this",)], example="month(DATE '2020-01-01')",
         duckdb="BIGINT",
         postgres=ABSENT,
         mysql="INT",
@@ -1797,7 +1838,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="UInt8",
         oracle=ABSENT,
         trino="BIGINT"),
-    Function(exp.Day, CONSERVATIVE, signatures=[("this",)], example="day(DATE '2020-01-01')",
+    Function(exp.Day, DATE_PART, signatures=[("this",)], example="day(DATE '2020-01-01')",
         duckdb="BIGINT",
         postgres=ABSENT,
         mysql="INT",
@@ -1811,7 +1852,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="UInt8",
         oracle=ABSENT,
         trino="BIGINT"),
-    Function(exp.Hour, CONSERVATIVE, signatures=[("this",)], example="hour(TIMESTAMP '2020-01-01 10:00')",
+    Function(exp.Hour, DATE_PART, signatures=[("this",)], example="hour(TIMESTAMP '2020-01-01 10:00')",
         duckdb="BIGINT",
         postgres=ABSENT,
         mysql="INT",
@@ -1825,7 +1866,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="UInt8",
         oracle=ABSENT,
         trino="BIGINT"),
-    Function(exp.Minute, CONSERVATIVE, signatures=[("this",)], example="minute(TIMESTAMP '2020-01-01 10:00')",
+    Function(exp.Minute, DATE_PART, signatures=[("this",)], example="minute(TIMESTAMP '2020-01-01 10:00')",
         duckdb="BIGINT",
         postgres=ABSENT,
         mysql="INT",
@@ -1839,7 +1880,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="UInt8",
         oracle=ABSENT,
         trino="BIGINT"),
-    Function(exp.Second, CONSERVATIVE, signatures=[("this",)], example="second(TIMESTAMP '2020-01-01 10:00')",
+    Function(exp.Second, DATE_PART, signatures=[("this",)], example="second(TIMESTAMP '2020-01-01 10:00')",
         duckdb="BIGINT",
         postgres=ABSENT,
         mysql="INT",
@@ -1853,7 +1894,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="UInt8",
         oracle=ABSENT,
         trino="BIGINT"),
-    Function(exp.Quarter, CONSERVATIVE, signatures=[("this",)], example="quarter(DATE '2020-01-01')",
+    Function(exp.Quarter, DATE_PART, signatures=[("this",)], example="quarter(DATE '2020-01-01')",
         duckdb="BIGINT",
         postgres=ABSENT,
         mysql="INT",
@@ -1867,7 +1908,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="UInt8",
         oracle=ABSENT,
         trino="BIGINT"),
-    Function(exp.Week, CONSERVATIVE, signatures=[("this", "mode")], example="week(DATE '2020-01-01')",
+    Function(exp.Week, DATE_PART, signatures=[("this",)], example="week(DATE '2020-01-01')",
         duckdb="BIGINT",
         postgres=ABSENT,
         mysql="INT",
@@ -1881,7 +1922,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="UInt8",
         oracle=ABSENT,
         trino=UNREACHABLE),
-    Function(exp.DayOfWeek, CONSERVATIVE, signatures=[("this",)], example="dayofweek(DATE '2020-01-01')",
+    Function(exp.DayOfWeek, DATE_PART, signatures=[("this",)], example="dayofweek(DATE '2020-01-01')",
         duckdb="BIGINT",
         postgres=ABSENT,
         mysql="INT",
@@ -1895,7 +1936,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="UInt8",
         oracle=ABSENT,
         trino="BIGINT"),
-    Function(exp.DayOfYear, CONSERVATIVE, signatures=[("this",)], example="dayofyear(DATE '2020-01-01')",
+    Function(exp.DayOfYear, DATE_PART, signatures=[("this",)], example="dayofyear(DATE '2020-01-01')",
         duckdb="BIGINT",
         postgres=ABSENT,
         mysql="INT",
@@ -1909,7 +1950,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="UInt16",
         oracle=ABSENT,
         trino="BIGINT"),
-    Function(exp.DayOfWeekIso, CONSERVATIVE, signatures=[("this",)], example="isodow(DATE '2020-01-01')",
+    Function(exp.DayOfWeekIso, DATE_PART, signatures=[("this",)], example="isodow(DATE '2020-01-01')",
         duckdb="BIGINT",
         postgres=ABSENT,
         mysql=ABSENT,
@@ -1923,7 +1964,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="UInt8",
         oracle=ABSENT,
         trino="BIGINT"),
-    Function(exp.Dayname, CONSERVATIVE, signatures=[("this",)], example="dayname(DATE '2020-01-01')",
+    Function(exp.Dayname, DATE_PART, signatures=[("this",)], example="dayname(DATE '2020-01-01')",
         duckdb="VARCHAR",
         postgres=ABSENT,  # Postgres has no `dayname`
         mysql="VARCHAR",
@@ -1937,7 +1978,7 @@ FUNCTIONS: tuple[Function, ...] = (
         clickhouse="String",
         oracle=ABSENT,
         trino=ABSENT),
-    Function(exp.Monthname, CONSERVATIVE, signatures=[("this",)], example="monthname(DATE '2020-01-01')",
+    Function(exp.Monthname, DATE_PART, signatures=[("this",)], example="monthname(DATE '2020-01-01')",
         duckdb="VARCHAR",
         postgres=ABSENT,
         mysql=UNREACHABLE,

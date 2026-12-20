@@ -79,7 +79,8 @@ function whose properties differ by dialect (`||`, `concat`).
 
 | | DuckDB | Postgres | MySQL | Snowflake | BigQuery | Databricks / Spark | Redshift | Trino |
 |---|---|---|---|---|---|---|---|---|
-| `+ - * CAST` never NULL (`checked_arithmetic`) | yes | yes | no (`-x` of the least BIGINT is an exact DECIMAL, not an error) | no (overflow not documented to raise) | yes | yes (ANSI mode) | yes | yes |
+| `+ - *` and numeric functions never NULL (`checked_arithmetic`) | yes | yes | yes (overflow raises; text reads as a number) | yes (tentative) | yes | yes (ANSI mode) | yes | yes |
+| CAST, and a date function's implicit cast, never NULL (`checked_cast`) | yes | yes | no (`CAST('x' AS DATE)`, `year('x')` are NULL) | yes (tentative) | yes | yes (ANSI mode) | yes | yes |
 | `/ // %` never NULL (`checked_division`) | no (`n % 0` is NULL) | yes | no | yes | yes | Databricks yes; Spark no (its docs: `div` by zero is NULL) | yes | yes |
 | `sum`, `avg` of non-null values never NULL (`checked_sum`) | yes | yes | yes (an integer sum is an exact DECIMAL; no infinity or NaN) | no (not documented) | yes | Spark yes; Databricks no (NaN not documented) | no (not documented) | yes |
 | comparisons never NULL (`casts_raise`) | yes | yes | yes (strict `sql_mode`) | yes | yes | Databricks yes; Spark no (not documented) | yes | yes (no implicit casts) |
@@ -87,7 +88,7 @@ function whose properties differ by dialect (`||`, `concat`).
 | zoned timestamp compared by identity (`zoned_timestamp_is_instant`) | yes | yes | yes (`TIMESTAMP`) | no (`TIMESTAMP_TZ` keeps the zone) | yes (`TIMESTAMP`) | yes (`TIMESTAMP`) | yes | no (keeps the zone) |
 | casts that keep values apart (`casts`; ADR 0011): an integer, decimal or boolean as text, a boolean as an integer, a DATE as its midnight in a TIMESTAMP, and | a date, time, timestamp or UUID as text; a DATE as TIMESTAMPTZ; VARCHAR(n) ignores its length (probed) | a date, time, timestamp or uuid as text; a date as timestamptz (not varchar(n): it truncates) | a date, time or timestamp as text (a CHAR, compared ignoring case, so no key); not a DATE as TIMESTAMP (compared as local time) | a date as text (not a time or timestamp: the output formats drop digits); VARCHAR(n) raises for a longer value | a date, time or timestamp as text; STRING(n) raises for a longer value (not a DATE as TIMESTAMP) | a date, time or timestamp as text; a DATE as TIMESTAMP (an instant) | a date, time or timestamp as text; a DATE as TIMESTAMPTZ | a date, time, timestamp or UUID as text (not varchar(n): it truncates) |
 | `\|\|` | strict | lenient (`ARRAY[1] \|\| NULL` is `{1}`) | OR | strict | strict | strict | strict | strict (arrays too) |
-| `concat()` | skips NULL | skips NULL | strict | strict | strict | strict | not modelled | strict |
+| `concat()` | skips NULL | skips NULL | strict (NULL past `max_allowed_packet`) | strict | strict | strict | not modelled | strict |
 | `concat_ws()` | skips NULL | skips NULL | skips NULL | strict | none | skips NULL | none | not modelled (array overload) |
 | `greatest()`, `least()` | skip NULL | skip NULL | strict | not modelled | not modelled | Spark skip NULL; Databricks not modelled | not modelled | strict |
 | `xs[i]` NULL for a NULL `xs` | yes | yes | no (no subscripts) | no | no | Spark yes; Databricks no | no | yes |
@@ -116,17 +117,32 @@ and any expression stay untyped.
 Also: SQLite primary keys may be NULL (only an `INTEGER PRIMARY KEY` may
 not, and SQLGlot reads `INT` and `INTEGER` alike, so none is taken to be
 non-null). ClickHouse's `concat_ws` is NULL for a NULL value, as
-Snowflake's. Hive has no checked arithmetic, and its `concat_ws` is not
-modelled.
+Snowflake's. ClickHouse arithmetic and division are checked (`1 / 0` is
+`inf`, `1 % 0` raises), but not its CAST (`CAST('x' AS Nullable(Int64))` is
+NULL). Oracle arithmetic, division and CAST are checked (tentative). Hive has
+no checked arithmetic, and its `concat_ws` is not modelled.
 `lower`, `upper` and `length` are strict and never NULL for a non-null
 argument in every dialect; so is `trim`, except where `''` is NULL (Oracle:
 `trim(' ')` is NULL). `abs`, `floor` and `ceil` are strict, and never NULL
 for a non-null argument only where `checked_arithmetic` holds: they read text
 as a number, which SQLite turns into NULL (`floor('x')`) although its
-comparisons raise. `/`, `//` and `%` by a non-zero literal are never NULL
+comparisons raise. `round` and `sign` are the same.
+`/`, `//` and `%` by a non-zero literal are never NULL
 for a non-null dividend where `checked_arithmetic` holds, even without
-`checked_division` (DuckDB's `n % 2`). `nullif(a, b)` is strict in `a` only. A call with more
-arguments (`trim(x, chars)`, `floor(x, 2)`) is not modelled.
+`checked_division` (DuckDB's `n % 2`). `nullif(a, b)` is strict in `a` only.
+`left`, `right`, `substring`, `replace`, `reverse`, `translate`, `initcap`,
+`lpad`/`rpad` and `strpos` are strict; a text cut (`left`, `substring`) is
+never NULL for non-null arguments where `''` is not NULL and comparisons
+raise (Hive and Spark read `substring(s, 'x')` as NULL), and text made longer
+(`lpad`, `replace`, MySQL's `concat` and `concat_ws`) only where no result
+is NULL for its length (`text_overflow_is_null`: MySQL past
+`max_allowed_packet`). Where `''` is NULL, `replace(s, a, NULL)` removes `a`,
+so it is strict in `s` alone. Date parts (`year`, `month`, `day`, `hour`,
+`dayname`, ...) are strict, and never NULL for a non-null argument where
+`checked_cast` holds and comparisons raise. A call with more
+arguments (`trim(x, chars)`, `floor(x, 2)`, `week(d, mode)`) is not modelled.
+`repeat` (Trino's is an array function), `split_part`, `extract` and
+`date_add` are not modelled yet.
 `set_operations_all` only gates suggesting `EXCEPT ALL` and `INTERSECT ALL`
 (`suggest`): a wrong value suggests SQL the engine rejects, never a wrong
 proof, so it is no fact and is not certified. It is off for SQLite, Oracle

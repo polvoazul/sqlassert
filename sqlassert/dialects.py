@@ -33,10 +33,18 @@ type StarModifier = Literal["except", "replace", "rename"]
 
 @dataclass(frozen=True)
 class DialectSemantics:
-    # `+`, `-`, `*`, unary `-` and CAST of non-null values are never NULL: a
-    # bad value raises an error. Only NULL reasoning reads it: types and
+    # `+`, `-`, `*`, unary `-` and the numeric functions (`abs`, `floor`,
+    # `sign`, ...) of non-null values are never NULL: a bad value raises an
+    # error (or, MySQL, reads as 0). Only NULL reasoning reads it: types and
     # injectivity assume values stay in range in every dialect (ADR 0007).
+    # MySQL's `DATE '9999-12-31' + INTERVAL 1 DAY` is NULL, but its INTERVAL
+    # operand is never known to be non-null (`functions/table.py`, SUM).
     checked_arithmetic: bool = False
+    # CAST, and a date function's implicit cast of its argument, of non-null
+    # values are never NULL: a bad value raises. Not MySQL (`CAST('x' AS
+    # DATE)` and `year('x')` are NULL, probed on 8.4) nor ClickHouse
+    # (`CAST('x' AS Nullable(Int64))` is NULL, probed on 26.10).
+    checked_cast: bool = False
     # `/`, integer division and `%` by zero raise an error rather than return NULL.
     checked_division: bool = False
     # `sum` and `avg` of non-null values are never NULL: an overflow raises
@@ -107,6 +115,11 @@ class DialectSemantics:
     enum_strips_trailing_spaces: bool = False
     # A zero-length string is NULL (Oracle): the literal '' is NULL.
     empty_string_is_null: bool = False
+    # A text function whose result would be longer than a limit, or whose
+    # length argument is out of range, is NULL rather than an error (MySQL:
+    # `repeat`, `concat`, `replace` and `lpad` over max_allowed_packet, and
+    # `lpad('a', -1, 'b')`, probed on 8.4).
+    text_overflow_is_null: bool = False
     # `EXCEPT ALL` and `INTERSECT ALL` exist. Only gates suggesting them, so
     # it is no soundness claim and is not certified: a wrong True suggests SQL
     # the engine rejects, never a wrong proof.
@@ -181,6 +194,7 @@ _SIZED_TEXT_KEEPS: tuple[TypeFamily, CastTarget, CastKind] = ("text", "sized tex
 # both raise (docs/dialect-provenance.json).
 _SPARK = DialectSemantics(
     checked_arithmetic=True,
+    checked_cast=True,
     casts_raise=False,
     text_is_binary=True,  # UTF8_BINARY is the default collation.
     zoned_timestamp_is_instant=True,
@@ -212,6 +226,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # its length.
         casts=(*_CASTS, _DATE_TO_INSTANT, _UUID_TO_TEXT, _SIZED_TEXT_KEEPS),
         checked_arithmetic=True,
+        checked_cast=True,
         checked_sum=True,
         text_is_binary=True,
         zoned_timestamp_is_instant=True,
@@ -231,6 +246,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # into varchar(n) truncates silently, so it is not listed.
         casts=(*_CASTS, _DATE_TO_INSTANT, _UUID_TO_TEXT),
         checked_arithmetic=True,
+        checked_cast=True,
         checked_division=True,
         checked_sum=True,
         text_is_binary=True,
@@ -267,9 +283,14 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # `*` over USING: the USING columns first, in the left input's order (probed, 8.4).
         using_star_order="left_order",
         # MySQL under its default strict sql_mode only (docs/dialects.md), so
-        # a comparison of non-null operands is non-null. Not `checked_arithmetic`:
-        # `-x` of the least BIGINT is an exact DECIMAL rather than an error, and
-        # division by zero is NULL in any mode.
+        # a comparison of non-null operands is non-null. Arithmetic is checked
+        # (probed on 8.4): overflow raises ("BIGINT value is out of range",
+        # "DOUBLE value is out of range"), and text that is no number reads as
+        # 0 (`'x' + 1` is 1, `abs('x')` is 0). Not `checked_cast`: a bad CAST
+        # to a date is NULL. Not `checked_division`: division by zero is NULL
+        # in any mode.
+        checked_arithmetic=True,
+        text_overflow_is_null=True,
         # `sum` of integers is an exact DECIMAL, and a DOUBLE holds no
         # infinity or NaN (a DOUBLE sum that overflows is 0).
         checked_sum=True,
@@ -290,7 +311,11 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # time or timestamp as text: the default output formats drop digits
         # (`HH24:MI:SS`, `.FF3`). A cast into VARCHAR(n) raises for a longer value.
         casts=(*(entry for entry in _CASTS if entry[0] not in ("time", "timestamp")), _SIZED_TEXT_KEEPS),
-        # Not `checked_arithmetic`: its docs never say integer overflow raises.
+        # Tentative, from memory: overflow raises ("Number out of
+        # representable range"), and so does a bad CAST ("Numeric value 'x'
+        # is not recognized"; TRY_CAST is the one that gives NULL).
+        checked_arithmetic=True,
+        checked_cast=True,
         checked_division=True,
         text_is_binary=True,  # With no COLLATE, text compares by its UTF-8 representation.
         # VARCHAR or BINARY, as the argument is.
@@ -303,6 +328,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # STRING(n) raises for a longer value.
         casts=(*_CASTS, _SIZED_TEXT_KEEPS),
         checked_arithmetic=True,
+        checked_cast=True,
         checked_division=True,
         # Its docs: overflow raises, and NaN or an infinity makes NaN or an infinity.
         checked_sum=True,
@@ -318,6 +344,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # A cast into VARCHAR(n) truncates.
         casts=(*_CASTS, _DATE_TO_INSTANT),
         checked_arithmetic=True,
+        checked_cast=True,
         checked_division=True,
         # Not `checked_sum`: its docs say nothing of a sum that overflows or meets NaN.
         # Not `text_is_binary`: a comparison ignores trailing spaces, in VARCHAR too.
@@ -356,6 +383,12 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # (probed); APPLY and COLUMNS('re') are opaque.
         star_modifiers=("except", "replace"),
         case_sensitive_names=True,
+        # Arithmetic of non-null values is never NULL (probed on 26.10:
+        # integers wrap, text is no number), nor division: `1 / 0` is inf,
+        # `1 % 0` and `intDiv(1, 0)` raise. Not `checked_cast`: a CAST to a
+        # Nullable type is NULL for a bad value.
+        checked_arithmetic=True,
+        checked_division=True,
         # Tentative: a Date beside a DateTime or DateTime64 is its midnight. Not a
         # Time as text: a Time with a fraction of a second is no Time value
         # (probed on 26.10: casting '10:00:00.001' to it fails).
@@ -369,6 +402,12 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # two digits of the year.
         casts=tuple(entry for entry in _CASTS if entry[0] not in ("date", "time", "timestamp") or entry[1] != "text"),
         empty_string_is_null=True,
+        # Tentative, from memory: overflow raises (ORA-01426), so do a
+        # division by zero (ORA-01476) and a bad CAST or implicit conversion
+        # (ORA-01722, ORA-01858).
+        checked_arithmetic=True,
+        checked_cast=True,
+        checked_division=True,
         # A number literal without an `f` or `d` suffix is a NUMBER, point or exponent alike.
         literal_types=(("decimal", "NUMBER"), ("exponent", "NUMBER")),
     ),
@@ -380,6 +419,7 @@ _SEMANTICS: dict[str, DialectSemantics] = {
         # truncates.
         casts=(*_CASTS, _UUID_TO_TEXT),
         checked_arithmetic=True,
+        checked_cast=True,
         checked_division=True,
         checked_sum=True,
         # VARCHAR compares by code point and Trino has no collations.

@@ -1,0 +1,138 @@
+-- Built-in functions are strict (NULL for a NULL argument) and total (non-null
+-- for non-null arguments) where the dialect guarantees it
+-- (`sqlassert/functions/table.py`, issue 39). A strict function rejects NULL:
+-- `WHERE f(x) = 1` keeps no row whose `x` is NULL. A function not modelled is
+-- neither, and an argument that may be NULL leaves the value unknown.
+
+CREATE TABLE t (id INTEGER PRIMARY KEY, s VARCHAR NOT NULL, m VARCHAR, n INTEGER NOT NULL, k INTEGER, d DATE NOT NULL, e DATE, ts TIMESTAMP NOT NULL);
+
+-- case: text_functions_of_non_null_arguments_are_non_null
+SELECT left(s, 2) AS a, right(s, 2) AS b, substring(s, 2) AS c, substring(s, 2, 3) AS f,
+    replace(s, 'a', 'b') AS g, reverse(s) AS h, translate(s, 'a', 'b') AS i, lpad(s, 5, '0') AS j, rpad(s, 5, ' ') AS l,
+    strpos(s, 'a') AS o
+FROM t /**ASSERT NOT NULL(a, b, c, f, g, h, i, j, l, o)**/  --~ PROVED
+
+-- case: a_text_function_of_a_nullable_argument_may_be_null
+SELECT left(m, 2) AS a, substring(s, k) AS b, replace(s, 'a', m) AS c FROM t
+/**ASSERT NOT NULL(a)**/  --~ UNKNOWN
+/**ASSERT NOT NULL(b)**/  --~ UNKNOWN
+/**ASSERT NOT NULL(c)**/  --~ UNKNOWN
+
+-- case: a_text_function_rejects_a_null_argument
+SELECT m, k FROM t WHERE left(m, 1) = 'a' AND substring(s, k) = 'b'
+/**ASSERT NOT NULL(m, k)**/  --~ PROVED
+
+-- case: sign_of_a_non_null_number_is_non_null
+SELECT sign(n) AS v FROM t /**ASSERT NOT NULL(v)**/  --~ PROVED
+
+-- case: sign_rejects_a_null_argument
+SELECT k FROM t WHERE sign(k) = 1 /**ASSERT NOT NULL(k)**/  --~ PROVED
+
+-- case: date_parts_of_a_non_null_date_are_non_null
+SELECT year(d) AS y, month(d) AS mo, day(d) AS dd, quarter(d) AS q, dayofweek(d) AS w, dayofyear(d) AS dy,
+    dayname(d) AS dn, monthname(d) AS mn, hour(ts) AS h, minute(ts) AS mi, second(ts) AS sec
+FROM t /**ASSERT NOT NULL(y, mo, dd, q, w, dy, dn, mn, h, mi, sec)**/  --~ PROVED
+
+-- case: a_date_part_rejects_a_null_argument
+SELECT e FROM t WHERE year(e) = 2020 /**ASSERT NOT NULL(e)**/  --~ PROVED
+
+-- case: a_date_part_of_a_nullable_date_may_be_null
+SELECT month(e) AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
+
+-- case: date_arithmetic_with_an_interval_is_not_modelled
+SELECT d + INTERVAL 1 DAY AS v FROM t /**ASSERT NOT NULL(v)**/  --~ UNKNOWN
+
+-- MySQL: arithmetic is checked (overflow raises, text reads as 0), but date
+-- arithmetic and a CAST may be NULL, and a text function whose result passes
+-- max_allowed_packet is NULL.
+
+-- case: mysql_arithmetic_of_non_null_numbers_is_non_null
+-- dialect: mysql
+SELECT n + 1 AS a, n - k * 0 AS b, -n AS c, n * 2 AS f, abs(n) AS g, floor(n) AS h, round(n) AS i, sign(n) AS j
+FROM t WHERE k IS NOT NULL /**ASSERT NOT NULL(a, b, c, f, g, h, i, j)**/  --~ PROVED
+
+-- case: mysql_division_by_a_non_zero_literal_is_non_null
+-- dialect: mysql
+SELECT n / 2 AS a, n % 2 AS b, n DIV 2 AS c FROM t /**ASSERT NOT NULL(a, b, c)**/  --~ PROVED
+
+-- case: mysql_division_by_a_column_may_be_null
+-- dialect: mysql
+SELECT 1 / n AS a FROM t /**ASSERT NOT NULL(a)**/  --~ UNKNOWN
+
+-- case: mysql_date_arithmetic_may_be_null
+-- `DATE '9999-12-31' + INTERVAL 1 DAY` is NULL.
+-- dialect: mysql
+SELECT d + INTERVAL 1 DAY AS a FROM t /**ASSERT NOT NULL(a)**/  --~ UNKNOWN
+
+-- case: mysql_arithmetic_on_a_date_is_non_null
+-- `DATE '9999-12-31' + 1` is the number 99991232.
+-- dialect: mysql
+SELECT d + 1 AS a FROM t /**ASSERT NOT NULL(a)**/  --~ PROVED
+
+-- case: mysql_a_cast_may_be_null
+-- `CAST('x' AS DATE)` is NULL; a CAST to text is not, but no CAST is modelled as non-null.
+-- dialect: mysql
+SELECT CAST(s AS DATE) AS a, CAST(n AS CHAR) AS b FROM t /**ASSERT NOT NULL(a)**/  --~ UNKNOWN
+/**ASSERT NOT NULL(b)**/  --~ UNKNOWN
+
+-- case: mysql_a_date_part_of_a_date_is_not_modelled_as_non_null
+-- Missing proof: `year(d)` of a DATE is never NULL, but NULL reasoning sees
+-- no argument's type, and `year('x')` is NULL.
+-- dialect: mysql
+SELECT year(d) AS a, hour(ts) AS b FROM t /**ASSERT NOT NULL(a)**/  --~ UNKNOWN
+/**ASSERT NOT NULL(b)**/  --~ UNKNOWN
+
+-- case: mysql_a_date_part_of_text_may_be_null
+-- `year('x')` is NULL.
+-- dialect: mysql
+SELECT year(s) AS a FROM t /**ASSERT NOT NULL(a)**/  --~ UNKNOWN
+
+-- case: mysql_text_cut_is_non_null
+-- dialect: mysql
+SELECT left(s, 2) AS a, substring(s, 2) AS b, reverse(s) AS c FROM t /**ASSERT NOT NULL(a, b, c)**/
+--~ PROVED, unknown-function "left()", unknown-function "substring()", unknown-function "reverse()"
+
+-- case: mysql_text_made_longer_may_be_null
+-- Past max_allowed_packet (64 MB) `concat`, `replace` and `lpad` are NULL, and `lpad(s, -1, '0')` is.
+-- dialect: mysql
+SELECT concat(s, 'x') AS a, replace(s, 'a', 'bb') AS b, lpad(s, 5, '0') AS c, concat_ws(',', s, m) AS f FROM t
+--~ unknown-function "concat()", unknown-function "replace()", unknown-function "pad()", unknown-function "concat_ws()"
+/**ASSERT NOT NULL(a)**/  --~ UNKNOWN
+/**ASSERT NOT NULL(b)**/  --~ UNKNOWN
+/**ASSERT NOT NULL(c)**/  --~ UNKNOWN
+/**ASSERT NOT NULL(f)**/  --~ UNKNOWN
+
+-- case: mysql_text_made_longer_still_rejects_null
+-- dialect: mysql
+SELECT m FROM t WHERE concat(m, 'x') = 'ax' AND lpad(m, 3, '0') = '00a' /**ASSERT NOT NULL(m)**/
+--~ PROVED, unknown-function "concat()", unknown-function "pad()"
+
+-- Oracle: '' is NULL, so a function whose result may be empty may be NULL,
+-- and `replace(s, 'a', NULL)` removes each 'a'.
+
+-- case: oracle_text_cut_may_be_empty_so_null
+-- dialect: oracle
+SELECT substr(s, 2) AS a FROM t /**ASSERT NOT NULL(a)**/  --~ UNKNOWN
+
+-- case: oracle_replace_by_null_is_no_null
+-- dialect: oracle
+SELECT m FROM t WHERE replace(s, 'a', m) = 'b' /**ASSERT NOT NULL(m)**/  --~ UNKNOWN
+
+-- case: oracle_arithmetic_is_checked
+-- dialect: oracle
+SELECT n + 1 AS a, n / k AS b FROM t WHERE k IS NOT NULL /**ASSERT NOT NULL(a, b)**/  --~ PROVED
+
+-- ClickHouse: arithmetic and division of non-null numbers are non-null (`1 /
+-- 0` is inf, `1 % 0` raises), but a CAST to a Nullable type is NULL for a bad value.
+
+-- case: clickhouse_arithmetic_and_division_are_non_null
+-- dialect: clickhouse
+SELECT n + 1 AS a, n % k AS b FROM t WHERE k IS NOT NULL /**ASSERT NOT NULL(a, b)**/  --~ PROVED
+
+-- case: clickhouse_a_cast_may_be_null
+-- dialect: clickhouse
+SELECT CAST(s AS Nullable(Int64)) AS a FROM t /**ASSERT NOT NULL(a)**/  --~ UNKNOWN
+
+-- case: snowflake_arithmetic_is_checked
+-- dialect: snowflake
+SELECT n + 1 AS a, CAST(s AS INT) AS b FROM t /**ASSERT NOT NULL(a, b)**/  --~ PROVED
