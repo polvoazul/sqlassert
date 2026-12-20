@@ -39,7 +39,7 @@ def terminal(draw, box, title):
 
 def render(directory):
     marker = "/**ASSERT MANY TO ONE**/ JOIN refunds r ON r.order_id = o.id"
-    query = (directory / "fan-trap.sql").read_text()
+    query = (directory / "inflated-aggregate.sql").read_text()
     with tempfile.TemporaryDirectory() as scratch:
         (Path(scratch) / "refund-check.sql").write_text(
             query.replace("JOIN refunds r ON r.order_id = o.id", marker)
@@ -68,5 +68,5 @@ def render(directory):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path, help="directory containing fan-trap.sql and receiving the preview")
+    parser.add_argument("directory", type=Path, help="directory containing inflated-aggregate.sql and receiving the preview")
     render(parser.parse_args().directory.resolve())

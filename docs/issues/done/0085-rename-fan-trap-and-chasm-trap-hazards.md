@@ -1,11 +1,11 @@
 # 85. Rename the Fan Trap and Chasm Trap hazards: they fire on one join, the textbook traps need two
 
-- **State:** open
+- **State:** done (2026-12-20)
 - **Priority:** P3 (needs decision): Naming only, but a user who knows the textbook terms reads the hazard wrong.
 - **Theme:** suggestions
 - **Labels:** naming, ux
 - **Created:** 2026-12-06
-- **Related:** [68: name suggestion types by what they mean to the user](0068-name-suggestion-types-by-severity.md), [70: hidden join fanout](0070-decide-whether-to-warn-on-hidden-join-fanout-by-default.md)
+- **Related:** [68: name suggestion types by what they mean to the user](../0068-name-suggestion-types-by-severity.md), [70: hidden join fanout](../0070-decide-whether-to-warn-on-hidden-join-fanout-by-default.md)
 
 ## Why
 
@@ -15,7 +15,7 @@ trap** is a fork: two one-to-many branches off one table, which multiply each
 other. Both need two joins.
 
 Our hazards of the same names fire on a single join
-([CONTEXT.md](../../CONTEXT.md), [cli.md](../site/cli.md)):
+([CONTEXT.md](../../../CONTEXT.md), [cli.md](../../site/cli.md)):
 
 - **Fan Trap**: an aggregate whose argument comes from rows a join may repeat,
   through a join not proved to be a Unique Join. Example: `sum(p.amount)` over
@@ -53,3 +53,19 @@ Rename in the same change, no old names kept (AGENTS.md: no backwards
 compatibility in alpha): `sqlassert/hazards.py` (`Concern`), the hazards table in
 `docs/site/cli.md` and the other docs-site mentions, `CONTEXT.md` (Fan Trap,
 Chasm Trap), `sqlassert-dbt suggest` output, and the tests that name them.
+
+## Resolution
+
+Two concerns, named by what is known about the join:
+
+- **Possibly inflated aggregate** (was Fan Trap): the join is not proved a
+  Unique Join, so which input repeats is not known; the aggregate may count a
+  value more than once.
+- **Inflated aggregate** (was Chasm Trap): the join is proved One To Many and
+  the argument is on the side with one row per key, so that side is known to
+  repeat once per match.
+
+Kept as two `Concern` values (`POSSIBLY_INFLATED_AGGREGATE`,
+`INFLATED_AGGREGATE`): the name alone tells the reader how much is proved.
+The Many-to-many join hazard stays as is. True two-join (chain, fork) hazards
+are not added. CONTEXT.md lists fan trap and chasm trap under _Avoid_.

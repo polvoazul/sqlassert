@@ -73,11 +73,15 @@ sqlassert does not see through). Read from the analyses the proof ran: never
 a Disproof, and it never changes an outcome. Every UNKNOWN assertion has one.
 _Avoid_: Blame, root cause, error
 
-**Fan Trap**, **Chasm Trap**:
-An aggregate whose argument's rows a join may repeat (a Hazard). A Fan Trap
-is through a join that is not proved to be a Unique Join; a Chasm Trap through
-a One To Many (or Many To One) Join whose argument is on the side with one row
-per key.
+**Inflated Aggregate**, **Possibly Inflated Aggregate**:
+An aggregate whose argument's rows a join may repeat (a Hazard). A Possibly
+Inflated Aggregate is through a join that is not proved to be a Unique Join
+(which input repeats is not known); an Inflated Aggregate through a One To
+Many (or Many To One) Join whose argument is on the side with one row per key
+(that side is known to repeat, once per match). One join is enough for
+either.
+_Avoid_: Fan trap, chasm trap (the textbook traps need two joins: a chain or
+a fork of one-to-many joins)
 
 **Exact Comparison**:
 An equality `left = right` that is equal: a TRUE comparison means both sides
@@ -379,7 +383,8 @@ ones an optimizer adds), subsumed predicate, tautology
 
 **Hazard**:
 A place whose result the SQL leaves unspecified or likely wrong, with the
-failed Proof that would have pinned it: a Fan Trap or Chasm Trap, an unmarked
+failed Proof that would have pinned it: an Inflated Aggregate or Possibly
+Inflated Aggregate, an unmarked
 join that may be many to many, a `LIMIT`
 that picks arbitrary rows among ties, a scalar subquery that may return more
 than one row, an equality that is not an Exact Comparison, because it casts

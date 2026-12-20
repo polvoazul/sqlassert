@@ -9,7 +9,7 @@
 
 **sqlassert adds asserts and static proofs to your SQL, without touching your data, to catch common mistakes before they ship.**
 
-[![Open the interactive demo showing highlighted SQL and a Fan Trap finding](docs/assets/sqlassert-demo-preview.png)](https://polvoazul.github.io/sqlassert/demo.html)
+[![Open the interactive demo showing highlighted SQL and a Possibly Inflated Aggregate finding](docs/assets/sqlassert-demo-preview.png)](https://polvoazul.github.io/sqlassert/demo.html)
 
 [Open the interactive demo](https://polvoazul.github.io/sqlassert/demo.html)
 
@@ -46,7 +46,7 @@ join.sql:6:1: error unproved-many-to-one-join: /**ASSERT MANY TO ONE**/ is not p
 
 Nothing makes `user_emails.user_id` unique, so the join may fan out, and `--explain` says exactly that: "No known unique set on this relation — user_emails AS e". Add the key (or a `GROUP BY`, `DISTINCT`, or `QUALIFY row_number() = 1`) and it is `PROVED`. From then on, a change that breaks it fails CI rather than corrupting a dashboard.
 
-### Fan traps: sums counted twice
+### Inflated aggregates: sums counted twice
 
 Two one-to-many joins from the same row, then a `sum`: each order is counted once per payment.
 
@@ -61,11 +61,11 @@ group by c.id;
 ```console
 $ sqlassert suggest revenue.sql
 ...
-low  line 9  Root Select  Fan trap  SUM(o.amount) reads rows that JOIN payments AS p may repeat: the join is not proved to repeat rows of only one input (fan trap), so a value may be counted more than once
-low  line 9  Root Select  Fan trap  SUM(p.amount) reads rows that JOIN payments AS p may repeat: ...
+hazard  line 9  Root Select  Possibly inflated aggregate  SUM(o.amount) reads rows that JOIN payments AS p may repeat: the join is not proved to repeat rows of only one input, so a value may be counted more than once
+hazard  line 9  Root Select  Possibly inflated aggregate  SUM(p.amount) reads rows that JOIN payments AS p may repeat: ...
 ```
 
-Chasm traps (`sum(c.credit)` over `customers JOIN orders`), scalar subqueries that can return two rows, and implicit casts in join keys are flagged the same way.
+An aggregate over a proved one-to-many join, on the side with one row per key (`sum(c.credit)` over `customers JOIN orders`, an Inflated aggregate), scalar subqueries that can return two rows, and implicit casts in join keys are flagged the same way.
 
 ### Joins that do nothing, and LIMITs that pick random rows
 
@@ -160,7 +160,7 @@ Every marker is a SQL comment (`/**ASSERT ...**/`), so annotated SQL still runs 
 | [`analyze(sql)`](https://polvoazul.github.io/sqlassert/python/) | Python API: prove a SQL Program's markers from its `CREATE` statements, in your test suite. |
 | [`analyze_database`](https://polvoazul.github.io/sqlassert/python/) | The same, with tables, keys and views read from a live catalog (metadata only, never rows). |
 | [`sqlassert check`](https://polvoazul.github.io/sqlassert/cli/#sqlassert-check) | CLI for CI: text, JSON, SARIF and GitHub annotation output, `pyproject.toml` config. |
-| [`sqlassert suggest`](https://polvoazul.github.io/sqlassert/cli/#sqlassert-suggest) | Lists provable markers, proved rewrites, and hazards (fan traps, chasm traps, arbitrary LIMIT, ...). |
+| [`sqlassert suggest`](https://polvoazul.github.io/sqlassert/cli/#sqlassert-suggest) | Lists provable markers, proved rewrites, and hazards (inflated aggregates, arbitrary LIMIT, ...). |
 | [`sqlassert-dbt`](https://github.com/polvoazul/sqlassert/tree/main/integrations/dbt#readme) | Checks a dbt project from its manifest and skips the tests the SQL proves. |
 
 | Dialect | Catalog fetcher | Support |

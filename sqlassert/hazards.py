@@ -9,10 +9,11 @@ the proof that would have pinned it, which failed:
   in an arbitrary order, so which rows are kept may change from run to run
   (Kossmann's "unstable sorting", read the other way round).
 - An aggregate over a join that can repeat the rows its argument comes from
-  (issue 41): a fan trap when the join is many to many, a chasm trap when it
-  is one to many and the argument is on the side with one row per key. Every
+  (issues 41, 85): a Possibly Inflated Aggregate when the join is not proved
+  to be a Unique Join, an Inflated Aggregate when it is proved one to many
+  and the argument is on the side with one row per key. Every
   aggregate counts, `min` and `max` included: the join is wrong either way.
-  `count(*)` has no argument, so only a many-to-many join is a trap for it.
+  `count(*)` has no argument, so only a join not proved unique inflates it.
   Silent when the input whose rows are repeated has no known Unique Set.
 - A Lossy Comparison: an equality (`=`, `<>`, `IS [NOT] DISTINCT FROM`, an
   IN list or subquery) that is not an `exact_comparison`
@@ -100,8 +101,8 @@ from sqlassert.sql_parse import assertion_span
 
 class Concern(Enum):
     ARBITRARY_LIMIT = "Arbitrary LIMIT"
-    FAN_TRAP = "Fan trap"
-    CHASM_TRAP = "Chasm trap"
+    POSSIBLY_INFLATED_AGGREGATE = "Possibly inflated aggregate"
+    INFLATED_AGGREGATE = "Inflated aggregate"
     SCALAR_SUBQUERY = "Scalar subquery"
     LOSSY_COMPARISON = "Lossy comparison"
     ALWAYS_EMPTY = "Always empty"
@@ -142,7 +143,7 @@ def hazards(
         aggregate = relation.input if isinstance(relation, ir.Limit) else relation
         grouped = _grouped(aggregate)
         if grouped is not None and grouped in reachable:
-            found.extend(_traps(site, grouped, join_labels))
+            found.extend(_inflated_aggregates(site, grouped, join_labels))
             if site.trailing and isinstance(node, exp.Select) and _rows_are_read(node) and not _has_star(node):
                 found.extend(_unselected_grouping(site, grouped))  # A star may select the key.
         if site.trailing and aggregate in reachable and isinstance(node, exp.Select):
@@ -398,7 +399,7 @@ def _many_to_many(site: AttachmentSite, join: ir.Join) -> list[Hazard]:
 def _deduplicated_joins(program: ir.Program) -> set[ir.Join]:
     """The joins in the FROM of a Select whose DISTINCT or GROUP BY merges
     the rows they repeat: repeats never reach its result, and what they do to
-    an aggregate is a trap of its own."""
+    an aggregate is an Inflated Aggregate hazard of its own."""
     found: set[ir.Join] = set()
     for site, relation in program.attachment_sites:
         stage = relation.input if isinstance(relation, ir.Limit) else relation
@@ -554,10 +555,10 @@ def _scalar_subquery(site: AttachmentSite, join: ir.Join) -> list[Hazard]:
     return [Hazard(site, Concern.SCALAR_SUBQUERY, message, proof)]
 
 
-# Join traps ------------------------------------------------------------------
+# Inflated aggregates ------------------------------------------------------------------
 
 
-def _traps(site: AttachmentSite, aggregate: ir.Aggregate, join_labels: dict[ir.Join, str]) -> list[Hazard]:
+def _inflated_aggregates(site: AttachmentSite, aggregate: ir.Aggregate, join_labels: dict[ir.Join, str]) -> list[Hazard]:
     """Each aggregate call whose input rows a join may repeat."""
     found: list[Hazard] = []
     for call in aggregate.calls:
@@ -572,9 +573,9 @@ def _traps(site: AttachmentSite, aggregate: ir.Aggregate, join_labels: dict[ir.J
                     continue
                 message = (
                     f"{call.description} counts the rows of {_label(join, join_labels)}, which is not proved "
-                    "to repeat rows of only one input (a fan trap): rows may be counted more than once"
+                    "to repeat rows of only one input: rows may be counted more than once"
                 )
-                found.append(Hazard(site, Concern.FAN_TRAP, message, proof))
+                found.append(Hazard(site, Concern.POSSIBLY_INFLATED_AGGREGATE, message, proof))
             continue
         repeated = _repeating_join(aggregate.input, columns)
         if repeated is None:
@@ -583,12 +584,12 @@ def _traps(site: AttachmentSite, aggregate: ir.Aggregate, join_labels: dict[ir.J
         if _unrepeated(aggregate.input, side, path):
             continue  # A filter keeps one row per key after all (`WHERE o.id = 1`).
         if unique_join(join).value:
-            concern, why = Concern.CHASM_TRAP, "is one to many, and the argument is on the side with one row per key"
+            concern, why = Concern.INFLATED_AGGREGATE, "is one to many, and the argument is on the side with one row per key"
         else:
-            concern, why = Concern.FAN_TRAP, "is not proved to repeat rows of only one input"
+            concern, why = Concern.POSSIBLY_INFLATED_AGGREGATE, "is not proved to repeat rows of only one input"
         message = (
-            f"{call.description} reads rows that {_label(join, join_labels)} may repeat: the join {why} "
-            f"({concern.value.lower()}), so a value may be counted more than once"
+            f"{call.description} reads rows that {_label(join, join_labels)} may repeat: the join {why}, "
+            "so a value may be counted more than once"
         )
         found.append(Hazard(site, concern, message, proof))
     return found
